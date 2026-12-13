@@ -96,9 +96,9 @@ router.get('/', (req, res) => {
   const unfolderedCount = db.prepare('SELECT COUNT(*) AS c FROM images WHERE folder_id IS NULL').get().c;
 
   let videoCount = 0;
-  try { videoCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE loop_job_id IS NULL').get().c; } catch (_) {}
+  try { videoCount = db.prepare('SELECT COUNT(*) AS c FROM videos').get().c; } catch (_) {}
   let audioCount = 0;
-  try { audioCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks WHERE filename NOT LIKE 'cut_%'").get().c; } catch (_) {}
+  try { audioCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks").get().c; } catch (_) {}
 
   let images;
   let totalCount = 0;

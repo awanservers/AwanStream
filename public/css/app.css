@@ -1,9 +1,9 @@
 /* Naikkan ?v= tiap rilis: @import modul di-cache browser/CDN terpisah
    dari app.css, tanpa versi perbaikan CSS tidak termuat pengguna lama. */
-@import url('./modules/01-base-layout.css?v=0.2.3');
-@import url('./modules/02-modals-forms-toast.css?v=0.2.3');
-@import url('./modules/03-playlists-legacy-studio.css?v=0.2.3');
-@import url('./modules/04-streamhib-core.css?v=0.2.3');
-@import url('./modules/05-modals-unified.css?v=0.2.3');
-@import url('./modules/06-design-overhaul.css?v=0.2.3');
-@import url('./modules/07-audio-studio-muxing.css?v=0.2.3');
+@import url('./modules/01-base-layout.css?v=0.2.4');
+@import url('./modules/02-modals-forms-toast.css?v=0.2.4');
+@import url('./modules/03-playlists-legacy-studio.css?v=0.2.4');
+@import url('./modules/04-streamhib-core.css?v=0.2.4');
+@import url('./modules/05-modals-unified.css?v=0.2.4');
+@import url('./modules/06-design-overhaul.css?v=0.2.4');
+@import url('./modules/07-audio-studio-muxing.css?v=0.2.4');

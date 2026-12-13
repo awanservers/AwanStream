@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title><%= typeof title !== 'undefined' ? title + ' · AwanStream' : 'AwanStream' %></title>
-  <link rel="stylesheet" href="/css/app.css?v=<%= Date.now() %>" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="stylesheet" href="/css/app.css?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %><%= typeof appCommit !== 'undefined' && appCommit ? '-' + appCommit : '' %>" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@sweetalert2/theme-dark@4/dark.css" />
   <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 </head>
@@ -64,7 +65,7 @@
       </a>
 
       <!-- 2. Asset -->
-      <% const isAsset = ['videos', 'audio', 'images', 'audio-cut', 'audio-mastering', 'video-clipper', 'looper', 'playlists', 'asset'].includes(activePath); %>
+      <% const isAsset = ['videos', 'audio', 'images', 'audio-mastering', 'video-clipper', 'playlists', 'asset'].includes(activePath); %>
       <a href="/videos" class="nav-item <%= isAsset ? 'active active-green' : '' %>" title="Asset">
         <div class="nav-icon">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

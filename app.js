@@ -11,10 +11,8 @@ const streamManager = require('./src/streamManager');
 const transcoder = require('./src/transcoder');
 const downloader = require('./src/downloader');
 const scheduler = require('./src/scheduler');
-const looper = require('./src/looper');
 const audioManager = require('./src/audioManager');
 const audioNormalizerService = require('./src/services/audioNormalizerService');
-const audioCutService = require('./src/services/audioCutService');
 const audioMasteringService = require('./src/services/audioMasteringService');
 const youtubeManager = require('./src/youtubeManager');
 const youtubeUploader = require('./src/youtubeUploader');
@@ -29,7 +27,6 @@ const streamRoutes = require('./src/routes/streams');
 const scheduleRoutes = require('./src/routes/schedules');
 const playlistRoutes = require('./src/routes/playlists');
 const historyRoutes = require('./src/routes/history');
-const looperRoutes = require('./src/routes/looper');
 const audioRoutes = require('./src/routes/audio');
 const imageRoutes = require('./src/routes/images');
 const youtubeRoutes = require('./src/routes/youtube');
@@ -42,7 +39,6 @@ streamManager.reconcileOnBoot();
 transcoder.reconcileOnBoot();
 downloader.reconcileOnBoot();
 scheduler.reconcileOnBoot();
-looper.reconcileOnBoot();
 audioManager.reconcileOnBoot();
 youtubeManager.reconcileOnBoot();
 youtubeUploader.reconcileOnBoot();
@@ -127,8 +123,30 @@ app.use(express.urlencoded({ extended: true }));
 // NOTE: we deliberately do NOT serve `public/uploads` via static middleware.
 // Uploads (videos, thumbnails, audio) require authentication — accessed via
 // protected routes like /videos/:id/file, /videos/:id/thumb, /audio/:id/download.
-app.use('/css', express.static(path.join(__dirname, 'public', 'css')));
-app.use('/js', express.static(path.join(__dirname, 'public', 'js')));
+//
+// /css/app.css is ONE bundle concatenated from the modules at boot (the old
+// @import chain made the browser fetch 7 files serially, and the header
+// linked it with ?v=<timestamp> so it was never cached — every menu switch
+// re-downloaded ~290 KB of CSS). The header now links ?v=<release version>,
+// so the bundle can be cached immutably; pre-gzipped once at boot.
+const cssBundle = (() => {
+  const dir = path.join(__dirname, 'public', 'css', 'modules');
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.css')).sort();
+  const css = files.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
+  return { css, gz: require('zlib').gzipSync(css, { level: 9 }) };
+})();
+app.get('/css/app.css', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=31536000, immutable');
+  res.type('text/css');
+  if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    res.set('Content-Encoding', 'gzip');
+    return res.send(cssBundle.gz);
+  }
+  return res.send(cssBundle.css);
+});
+const staticOpts = { maxAge: '7d', immutable: true };
+app.use('/css', express.static(path.join(__dirname, 'public', 'css'), staticOpts));
+app.use('/js', express.static(path.join(__dirname, 'public', 'js'), staticOpts));
 
 const dbDir = path.join(__dirname, 'db');
 if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
@@ -496,7 +514,6 @@ app.use('/streams', requireAuth, streamRoutes);
 app.use('/schedules', requireAuth, scheduleRoutes);
 app.use('/playlists', requireAuth, playlistRoutes);
 app.use('/history', requireAuth, historyRoutes);
-app.use('/looper', requireAuth, looperRoutes);
 app.use('/audio', requireAuth, audioRoutes);
 app.use('/images', requireAuth, imageRoutes);
 app.use('/youtube', requireAuth, youtubeRoutes);
@@ -565,10 +582,8 @@ async function shutdown(signal) {
   const serviceShutdowns = [
     { name: 'streamManager', fn: () => streamManager.shutdown && streamManager.shutdown() },
     { name: 'transcoder', fn: () => transcoder.shutdown && transcoder.shutdown() },
-    { name: 'looper', fn: () => looper.shutdown && looper.shutdown() },
     { name: 'audioManager', fn: () => audioManager.shutdown && audioManager.shutdown() },
     { name: 'audioNormalizerService', fn: () => audioNormalizerService.shutdown && audioNormalizerService.shutdown() },
-    { name: 'audioCutService', fn: () => audioCutService.shutdown && audioCutService.shutdown() },
     { name: 'audioMasteringService', fn: () => audioMasteringService.shutdown && audioMasteringService.shutdown() },
     { name: 'clipperRoutes', fn: () => clipperRoutes.shutdown && clipperRoutes.shutdown() },
   ];

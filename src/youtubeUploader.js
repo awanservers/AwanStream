@@ -1,6 +1,6 @@
 // YouTube uploader — handles resumable upload via googleapis.
 //
-// Pattern mirrors transcoder.js / looper.js / downloader.js:
+// Pattern mirrors transcoder.js / downloader.js:
 //   - in-memory `jobs` Map for active uploads
 //   - DB row in `youtube_uploads` persists state across restarts
 //   - reconcileOnBoot() resets stale 'uploading' rows on server start

@@ -242,7 +242,7 @@ async function run() {
   test('safeRedirectPath accepts valid relative paths with queries and fragments', () => {
     assert.strictEqual(safeRedirectPath('/videos'), '/videos');
     assert.strictEqual(safeRedirectPath('/images?folder=3'), '/images?folder=3');
-    assert.strictEqual(safeRedirectPath('/audio/cut#waveform'), '/audio/cut#waveform');
+    assert.strictEqual(safeRedirectPath('/audio#tracks'), '/audio#tracks');
     assert.strictEqual(safeRedirectPath('/playlists?type=video&group_id=1'), '/playlists?type=video&group_id=1');
   });
 

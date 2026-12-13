@@ -118,7 +118,7 @@ function parseTimestampToSeconds(ts) {
 
 // Render the Clipper view
 router.get('/', (req, res) => {
-  const videos = db.prepare("SELECT * FROM videos WHERE status='ready' AND loop_job_id IS NULL ORDER BY created_at DESC").all();
+  const videos = db.prepare("SELECT * FROM videos WHERE status='ready' ORDER BY created_at DESC").all();
   const folders = db.prepare("SELECT * FROM folders WHERE type='video' ORDER BY name ASC").all();
   res.render('video-clipper', {
     title: 'Video Clipper Studio',

@@ -41,26 +41,26 @@ router.get('/', (req, res) => {
   const offset = (page - 1) * perPage;
 
   const folders = db.prepare(`
-    SELECT f.*, (SELECT COUNT(*) FROM videos v WHERE v.folder_id = f.id AND v.loop_job_id IS NULL) AS video_count
+    SELECT f.*, (SELECT COUNT(*) FROM videos v WHERE v.folder_id = f.id) AS video_count
     FROM folders f WHERE f.type = 'video' ORDER BY f.name ASC
   `).all();
   // Count videos without a folder.
-  const unfolderedCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id IS NULL AND loop_job_id IS NULL').get().c;
+  const unfolderedCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id IS NULL').get().c;
 
-  const allVideosCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE loop_job_id IS NULL').get().c;
+  const allVideosCount = db.prepare('SELECT COUNT(*) AS c FROM videos').get().c;
 
   let videos;
   let totalCount;
   if (folderId) {
-    totalCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id=? AND loop_job_id IS NULL').get(folderId).c;
+    totalCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id=?').get(folderId).c;
     videos = db.prepare(
-      'SELECT * FROM videos WHERE folder_id=? AND loop_job_id IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?'
+      'SELECT * FROM videos WHERE folder_id=? ORDER BY created_at DESC LIMIT ? OFFSET ?'
     ).all(folderId, perPage, offset);
   } else {
     // Di root (Beranda Video): hanya tampilkan video yang belum dimasukkan ke folder (unfiled)
-    totalCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id IS NULL AND loop_job_id IS NULL').get().c;
+    totalCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id IS NULL').get().c;
     videos = db.prepare(
-      'SELECT * FROM videos WHERE folder_id IS NULL AND loop_job_id IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?'
+      'SELECT * FROM videos WHERE folder_id IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?'
     ).all(perPage, offset);
   }
 
@@ -111,7 +111,7 @@ router.get('/', (req, res) => {
     }
   });
 
-  let audioCount = 0; try { audioCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks WHERE filename NOT LIKE 'cut_%'").get().c; } catch(_) {}
+  let audioCount = 0; try { audioCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks").get().c; } catch(_) {}
   let imageCount = 0; try { imageCount = db.prepare('SELECT COUNT(*) AS c FROM images').get().c; } catch(_) {}
 
   res.render('videos', {

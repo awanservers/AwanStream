@@ -6,7 +6,6 @@ const audioManager = require('../audioManager');
 const diskCheck = require('../diskCheck');
 const aiService = require('../aiService');
 const audioMasteringService = require('../services/audioMasteringService');
-const audioCutService = require('../services/audioCutService');
 const audioNormalizerService = require('../services/audioNormalizerService');
 const { safeRedirectPath } = require('../inputUtils');
 
@@ -71,24 +70,24 @@ router.get('/', (req, res) => {
   const offset = (page - 1) * perPage;
 
   const folders = db.prepare(`
-    SELECT f.*, (SELECT COUNT(*) FROM audio_tracks a WHERE a.folder_id = f.id AND a.filename NOT LIKE 'cut_%') AS audio_count
+    SELECT f.*, (SELECT COUNT(*) FROM audio_tracks a WHERE a.folder_id = f.id) AS audio_count
     FROM folders f WHERE f.type = 'audio' ORDER BY f.name ASC
   `).all();
 
-  const unfolderedCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks WHERE folder_id IS NULL AND filename NOT LIKE 'cut_%'").get().c;
-  const totalAudioCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks WHERE filename NOT LIKE 'cut_%'").get().c;
-  let videoCount = 0; try { videoCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE loop_job_id IS NULL').get().c; } catch(_) {}
+  const unfolderedCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks WHERE folder_id IS NULL").get().c;
+  const totalAudioCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks").get().c;
+  let videoCount = 0; try { videoCount = db.prepare('SELECT COUNT(*) AS c FROM videos').get().c; } catch(_) {}
   let imageCount = 0; try { imageCount = db.prepare('SELECT COUNT(*) AS c FROM images').get().c; } catch(_) {}
 
   let tracks;
   let totalCount;
   if (folderId) {
-    totalCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks WHERE folder_id=? AND filename NOT LIKE 'cut_%'").get(folderId).c;
-    tracks = db.prepare("SELECT * FROM audio_tracks WHERE folder_id=? AND filename NOT LIKE 'cut_%' ORDER BY created_at DESC LIMIT ? OFFSET ?").all(folderId, perPage, offset);
+    totalCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks WHERE folder_id=?").get(folderId).c;
+    tracks = db.prepare("SELECT * FROM audio_tracks WHERE folder_id=? ORDER BY created_at DESC LIMIT ? OFFSET ?").all(folderId, perPage, offset);
   } else {
     // Beranda Audio: hanya tampilkan audio yang belum dimasukkan ke folder (unfiled)
-    totalCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks WHERE folder_id IS NULL AND filename NOT LIKE 'cut_%'").get().c;
-    tracks = db.prepare("SELECT * FROM audio_tracks WHERE folder_id IS NULL AND filename NOT LIKE 'cut_%' ORDER BY created_at DESC LIMIT ? OFFSET ?").all(perPage, offset);
+    totalCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks WHERE folder_id IS NULL").get().c;
+    tracks = db.prepare("SELECT * FROM audio_tracks WHERE folder_id IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?").all(perPage, offset);
   }
 
   const currentFolder = folderId ? db.prepare("SELECT * FROM folders WHERE id=? AND type='audio'").get(folderId) : null;
@@ -265,171 +264,6 @@ router.post('/mastering/analyze', uploadWithDiskCheck('Mastering analyze', 1), a
   });
 });
 
-// GET /audio/cut -> Renders the cutting UI page (list of cut results)
-router.get('/cut', (req, res) => {
-  const { db } = require('../db');
-  const folderId = req.query.folder && req.query.folder !== 'unfiled' ? Number(req.query.folder) : null;
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const perPage = 20;
-  const offset = (page - 1) * perPage;
-
-  // Load all folders and annotate with counts of cut audio
-  const folders = db.prepare(`
-    SELECT f.*, COUNT(a.id) as audio_count
-    FROM folders f
-    LEFT JOIN audio_tracks a ON a.folder_id = f.id AND a.filename LIKE 'cut_%'
-    WHERE f.type = 'audio'
-    GROUP BY f.id
-    ORDER BY f.name ASC
-  `).all();
-
-  // Query count of cut audio tracks that don't have any folder
-  const unfiledCount = db.prepare(`
-    SELECT COUNT(*) as c FROM audio_tracks WHERE folder_id IS NULL AND filename LIKE 'cut_%'
-  `).get().c;
-
-  // Query tracks
-  let tracksCountQuery = "SELECT COUNT(*) as c FROM audio_tracks WHERE filename LIKE 'cut_%'";
-  let tracksQuery = "SELECT * FROM audio_tracks WHERE filename LIKE 'cut_%'";
-  let queryParams = [];
-
-  if (folderId) {
-    tracksCountQuery += " AND folder_id = ?";
-    tracksQuery += " AND folder_id = ?";
-    queryParams.push(folderId);
-  } else if (req.query.folder === 'unfiled') {
-    tracksCountQuery += " AND folder_id IS NULL";
-    tracksQuery += " AND folder_id IS NULL";
-  }
-
-  tracksQuery += " ORDER BY created_at DESC LIMIT ? OFFSET ?";
-  
-  const totalCount = db.prepare(tracksCountQuery).get(...queryParams).c;
-  const totalPages = Math.ceil(totalCount / perPage);
-
-  const queryParamsWithLimit = [...queryParams, perPage, offset];
-  let tracks = db.prepare(tracksQuery).all(...queryParamsWithLimit);
-
-  tracks = tracks.map(t => {
-    t._readiness = audioManager.assessStreamReadiness(t);
-    return t;
-  });
-
-  const currentFolder = folderId ? db.prepare('SELECT * FROM folders WHERE id=? AND type=?').get(folderId, 'audio') : null;
-
-  res.render('audio-cut', {
-    title: 'Cut Audio',
-    activeNav: 'audio-cut',
-    tracks,
-    folders,
-    currentFolder,
-    folderFilter: req.query.folder || '',
-    unfiledCount,
-    page,
-    perPage,
-    totalPages,
-    totalCount,
-    error: req.query.error || null,
-    notice: req.query.notice || null,
-  });
-});
-
-// GET /audio/cut/new -> Renders the new cut creation page (form + silence detector)
-router.get('/cut/new', (req, res) => {
-  const { db } = require('../db');
-  const folders = db.prepare(`
-    SELECT f.*, COUNT(a.id) as audio_count
-    FROM folders f
-    LEFT JOIN audio_tracks a ON a.folder_id = f.id AND a.filename LIKE 'cut_%'
-    WHERE f.type = 'audio'
-    GROUP BY f.id
-    ORDER BY f.name ASC
-  `).all();
-  const tracks = audioManager.list().map(t => {
-    t._readiness = audioManager.assessStreamReadiness(t);
-    return t;
-  });
-  res.render('audio-cut-new', {
-    title: 'Cut Audio',
-    activeNav: 'audio-cut',
-    tracks,
-    folders,
-    error: req.query.error || null,
-    notice: req.query.notice || null,
-  });
-});
-
-// GET /audio/:id/detect-silence -> Runs FFmpeg silencedetect to detect silence periods
-router.get('/:id/detect-silence', async (req, res) => {
-  const result = await audioCutService.detectSilence(req.params.id, {
-    userId: getSessionUserId(req),
-  });
-  if (!result.ok) {
-    return res.status(result.status || 500).json({ ok: false, error: result.error });
-  }
-  res.json({ ok: true, segments: result.segments });
-});
-
-// POST /audio/cut -> Processes the cut operation and registers the result track
-router.post('/cut', async (req, res) => {
-  const { audioId, startTime, endTime, title, folderId } = req.body;
-
-  const returnError = (msg) => {
-    if (req.xhr || (req.headers.accept && req.headers.accept.indexOf('json') > -1)) {
-      return res.status(400).json({ ok: false, error: msg });
-    }
-    return res.redirect('/audio/cut/new?error=' + encodeURIComponent(msg));
-  };
-
-  const result = await audioCutService.automaticCut({
-    audioId,
-    startTime,
-    endTime,
-    title,
-    folderId,
-    userId: getSessionUserId(req),
-  });
-
-  if (!result.ok) {
-    return returnError(result.error);
-  }
-
-  if (req.xhr || (req.headers.accept && req.headers.accept.indexOf('json') > -1)) {
-    return res.json({ ok: true, id: result.id, title: result.title });
-  }
-
-  res.redirect('/audio/cut?notice=' + encodeURIComponent(`Audio successfully cut: "${result.title}"`));
-});
-
-router.post('/manual-cut', async (req, res) => {
-  const { audioId, startTime, endTime, redirect } = req.body;
-  const redirectTo = safeRedirectPath(redirect, '/audio/cut');
-
-  const returnError = (msg) => {
-    if (req.xhr || (req.headers.accept && req.headers.accept.indexOf('json') > -1)) {
-      return res.status(400).json({ ok: false, error: msg });
-    }
-    return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(msg));
-  };
-
-  const result = await audioCutService.manualCut({
-    audioId,
-    startTime,
-    endTime,
-    userId: getSessionUserId(req),
-  });
-
-  if (!result.ok) {
-    return returnError(result.error);
-  }
-
-  if (req.xhr || (req.headers.accept && req.headers.accept.indexOf('json') > -1)) {
-    return res.json({ ok: true, id: result.id, title: result.title });
-  }
-
-  res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'notice=' + encodeURIComponent(`Successfully cut "${result.title}" and updated original track.`));
-});
-
 router.post('/upload', (req, res) => {
   // Pre-check disk before letting multer drain to disk.
   const cl = Number(req.headers['content-length']) || 0;
@@ -460,7 +294,7 @@ router.post('/upload', (req, res) => {
 
 router.post('/bulk-delete', (req, res) => {
   const ids = req.body.ids;
-  const redirectTo = safeRedirectPath(req.body.redirect, '/audio/cut');
+  const redirectTo = safeRedirectPath(req.body.redirect, '/audio');
   
   let idArray = [];
   if (Array.isArray(ids)) {
@@ -551,7 +385,7 @@ router.post('/:id/normalize', (req, res) => {
 
 router.post('/bulk-normalize', (req, res) => {
   const ids = req.body.ids;
-  const redirectTo = safeRedirectPath(req.body.redirect, '/audio/cut');
+  const redirectTo = safeRedirectPath(req.body.redirect, '/audio');
   
   let idArray = [];
   if (Array.isArray(ids)) {

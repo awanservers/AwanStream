@@ -127,6 +127,6 @@
 <%- include('partials/playlists/modals-title') %>
 <%- include('partials/playlists/modals-thumbnail') %>
 
-<script src="/js/playlists.js"></script>
+<script src="/js/playlists.js?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>"></script>
 
 <%- include('partials/footer') %>

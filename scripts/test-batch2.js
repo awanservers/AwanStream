@@ -185,53 +185,17 @@ async function runTests() {
   }
 
   // ---------------------------------------------------------------------------
-  // [6] Looper: Shutdown Active Job, Seamless Temp File Unlink
+  // [6] AudioManager & Audio Services: Shutdown & Temp File Cleanup
   // ---------------------------------------------------------------------------
-  console.log('\n[6] Looper: Active Job Cancellation, Seamless File Unlink & Status Update');
-  {
-    const looper = require('../src/looper');
-    check('looper exports shutdown method', typeof looper.shutdown === 'function');
-
-    const tempSeamless = path.join(__dirname, '..', 'public', 'uploads', `.loop_seamless_test_${Date.now()}.mp4`);
-    const tempOut = path.join(__dirname, '..', 'public', 'uploads', `test_loop_out_${Date.now()}.mp4`);
-    fs.writeFileSync(tempSeamless, 'dummy seamless unit');
-    fs.writeFileSync(tempOut, 'dummy output file');
-
-    check('looper temp files exist', fs.existsSync(tempSeamless) && fs.existsSync(tempOut));
-
-    const loopProc = spawn('sleep', ['60']);
-    const loopPid = loopProc.pid;
-    check('looper process is alive', isProcessAlive(loopProc));
-
-    await terminateProcess(loopProc, { sigtermTimeout: 500, sigkillTimeout: 500 });
-    check('looper process terminated', !isProcessAlive(loopProc));
-
-    if (fs.existsSync(tempSeamless)) fs.unlinkSync(tempSeamless);
-    if (fs.existsSync(tempOut)) fs.unlinkSync(tempOut);
-    check('looper temp files cleaned up', !fs.existsSync(tempSeamless) && !fs.existsSync(tempOut));
-  }
-
-  // ---------------------------------------------------------------------------
-  // [7] AudioManager & Audio Services: Shutdown & Temp File Cleanup
-  // ---------------------------------------------------------------------------
-  console.log('\n[7] AudioManager & Audio Services: Shutdown & Temp File Cleanup');
+  console.log('\n[6] AudioManager & Audio Services: Shutdown & Temp File Cleanup');
   {
     const audioManager = require('../src/audioManager');
     const normalizerService = require('../src/services/audioNormalizerService');
-    const cutService = require('../src/services/audioCutService');
     const masteringService = require('../src/services/audioMasteringService');
 
     check('audioManager exports shutdown', typeof audioManager.shutdown === 'function');
     check('audioNormalizerService exports shutdown', typeof normalizerService.shutdown === 'function');
-    check('audioCutService exports shutdown', typeof cutService.shutdown === 'function');
     check('audioMasteringService exports shutdown', typeof masteringService.shutdown === 'function');
-
-    // Test silence detection process termination
-    const silenceProc = spawn('sleep', ['60']);
-    const sPid = silenceProc.pid;
-    check('silence job process is alive', isProcessAlive(silenceProc));
-    await terminateProcess(silenceProc, { sigtermTimeout: 500, sigkillTimeout: 500 });
-    check('silence job process terminated', !isProcessAlive(silenceProc));
 
     // Test mastering temp file cleanup
     const tempMasterIn = path.join(__dirname, '..', 'public', 'uploads', 'audio', `test_master_in_${Date.now()}.mp3`);
@@ -246,9 +210,9 @@ async function runTests() {
   }
 
   // ---------------------------------------------------------------------------
-  // [8] Clipper: Active FFmpeg Process Set Tracking & Shutdown
+  // [6] Clipper: Active FFmpeg Process Set Tracking & Shutdown
   // ---------------------------------------------------------------------------
-  console.log('\n[8] Clipper Routes: Active FFmpeg Tracking & Shutdown');
+  console.log('\n[6] Clipper Routes: Active FFmpeg Tracking & Shutdown');
   {
     const clipperRoutes = require('../src/routes/clipper');
     check('clipperRoutes exports shutdown method', typeof clipperRoutes.shutdown === 'function');
@@ -272,16 +236,14 @@ async function runTests() {
   }
 
   // ---------------------------------------------------------------------------
-  // [9] Idempotent Shutdown & Fault Tolerance Across Services
+  // [6] Idempotent Shutdown & Fault Tolerance Across Services
   // ---------------------------------------------------------------------------
-  console.log('\n[9] Multi-Service Parallel Shutdown (Promise.allSettled) & Fault Tolerance');
+  console.log('\n[6] Multi-Service Parallel Shutdown (Promise.allSettled) & Fault Tolerance');
   {
     const streamManager = require('../src/streamManager');
     const transcoder = require('../src/transcoder');
-    const looper = require('../src/looper');
     const audioManager = require('../src/audioManager');
     const normalizerService = require('../src/services/audioNormalizerService');
-    const cutService = require('../src/services/audioCutService');
     const masteringService = require('../src/services/audioMasteringService');
     const clipperRoutes = require('../src/routes/clipper');
 
@@ -293,10 +255,8 @@ async function runTests() {
     const services = [
       { name: 'streamManager', fn: () => streamManager.shutdown() },
       { name: 'transcoder', fn: () => transcoder.shutdown() },
-      { name: 'looper', fn: () => looper.shutdown() },
       { name: 'audioManager', fn: () => audioManager.shutdown() },
       { name: 'normalizerService', fn: () => normalizerService.shutdown() },
-      { name: 'cutService', fn: () => cutService.shutdown() },
       { name: 'masteringService', fn: () => masteringService.shutdown() },
       { name: 'clipperRoutes', fn: () => clipperRoutes.shutdown() },
       { name: 'faultyService', fn: () => faultyService.shutdown() },
@@ -306,37 +266,33 @@ async function runTests() {
     const rejected = results.filter(r => r.status === 'rejected');
     const fulfilled = results.filter(r => r.status === 'fulfilled');
 
-    check('Promise.allSettled handled all services (8 fulfilled, 1 rejected)',
-      fulfilled.length === 8 && rejected.length === 1);
-    check('Faulty service error did not prevent other 8 services from completing',
-      fulfilled.length === 8);
+    check('Promise.allSettled handled all services (6 fulfilled, 1 rejected)',
+      fulfilled.length === 6 && rejected.length === 1);
+    check('Faulty service error did not prevent other 6 services from completing',
+      fulfilled.length === 6);
 
     // Call shutdown a second time to verify complete idempotency across all services
     const secondResults = await Promise.allSettled([
       streamManager.shutdown(),
       transcoder.shutdown(),
-      looper.shutdown(),
       audioManager.shutdown(),
       normalizerService.shutdown(),
-      cutService.shutdown(),
       masteringService.shutdown(),
       clipperRoutes.shutdown(),
     ]);
 
     const secondAllFulfilled = secondResults.every(r => r.status === 'fulfilled');
-    check('All 8 real services shut down cleanly and idempotently on second call', secondAllFulfilled);
+    check('All 6 real services shut down cleanly and idempotently on second call', secondAllFulfilled);
   }
 
   // ---------------------------------------------------------------------------
-  // [10] Job Rejection After Shutdown
+  // [6] Job Rejection After Shutdown
   // ---------------------------------------------------------------------------
-  console.log('\n[10] Job Rejection While Shutting Down');
+  console.log('\n[6] Job Rejection While Shutting Down');
   {
     const streamManager = require('../src/streamManager');
     const transcoder = require('../src/transcoder');
-    const looper = require('../src/looper');
     const audioNormalizer = require('../src/services/audioNormalizerService');
-    const audioCut = require('../src/services/audioCutService');
     const audioMastering = require('../src/services/audioMasteringService');
 
     // streamManager.startStream should reject
@@ -357,24 +313,10 @@ async function runTests() {
     }
     check('transcoder.start rejects during/after shutdown', transRejected);
 
-    // looper.start should reject
-    let looperRejected = false;
-    try {
-      looper.start(1, 3600, 'Test');
-    } catch (e) {
-      looperRejected = /shutting down/i.test(e.message);
-    }
-    check('looper.start rejects during/after shutdown', looperRejected);
-
     // audioNormalizer.startNormalization should reject
     const normResult = await audioNormalizer.startNormalization(1, {}, '/dummy');
     check('audioNormalizer.startNormalization rejects during/after shutdown',
       normResult && normResult.ok === false && /shutting down/i.test(normResult.error));
-
-    // audioCut.detectSilence should reject
-    const cutResult = await audioCut.detectSilence(1);
-    check('audioCut.detectSilence rejects during/after shutdown',
-      cutResult && cutResult.ok === false && /shutting down/i.test(cutResult.error));
 
     // audioMastering.exportMastered should reject
     const masterResult = await audioMastering.exportMastered({ filePath: '/dummy' });
@@ -383,9 +325,9 @@ async function runTests() {
   }
 
   // ---------------------------------------------------------------------------
-  // [11] End-to-End Forked Process Exit & Signal Verification
+  // [6] End-to-End Forked Process Exit & Signal Verification
   // ---------------------------------------------------------------------------
-  console.log('\n[11] End-to-End Application Signal Handler & Zero Orphan Verification');
+  console.log('\n[6] End-to-End Application Signal Handler & Zero Orphan Verification');
   {
     // Spawn an isolated test runner script that starts app-like services with child processes,
     // sends SIGTERM, and verifies zero orphan child processes remain in the system.
