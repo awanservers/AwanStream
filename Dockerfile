@@ -3,7 +3,7 @@
 # No compile toolchain: the only native dep (better-sqlite3) ships musl
 # prebuilds for amd64+arm64, so npm ci just downloads them. Keeping
 # python3/make/g++ here cost ~10s per platform for nothing.
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 
 WORKDIR /app
 
@@ -12,7 +12,7 @@ RUN --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev --no-audit --no-fund
 
 # ─── Stage 2: Production image ──────────────────────────────────────────────
-FROM node:20-alpine
+FROM node:24-alpine
 
 RUN apk add --no-cache ffmpeg vnstat
 

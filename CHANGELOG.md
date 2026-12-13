@@ -9,6 +9,10 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-14
+### Changed
+- Node.js 20 (EOL April 2026) -> Node 24 LTS di image Docker dan CI.
+
 ## [0.2.9] - 2026-12-14
 
 ### Changed
