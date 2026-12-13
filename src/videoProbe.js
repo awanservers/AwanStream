@@ -189,6 +189,14 @@ function assessStreamReadiness(video) {
 
   // GOP check (most-flagged warning by RTMP platforms).
   const gop = Number(video.gop_seconds);
+  if (!(Number.isFinite(gop) && gop > 0) && video.video_codec
+      && Number(video.duration_seconds) > 4) {
+    // No second keyframe found in a >4s clip: the GOP is longer than the
+    // clip itself (measureGopSeconds needs 2 keyframes), so it cannot be
+    // stream-ready. Say so instead of silently passing the GOP check.
+    level = 'not-ready';
+    reasons.push('keyframe interval terlalu panjang (tidak ada keyframe kedua, butuh \u2264 2s untuk YouTube/Twitch)');
+  }
   if (Number.isFinite(gop) && gop > 0) {
     if (gop > 4) {
       level = 'not-ready';

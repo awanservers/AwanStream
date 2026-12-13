@@ -9,6 +9,11 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-14
+
+### Fixed
+- Video dengan GOP lebih panjang dari durasi klip (tidak ada keyframe kedua) kini ditandai BELUM READY dengan alasan keyframe, bukan lolos cek GOP diam-diam (temuan QA v0.2.5).
+
 ## [0.2.5] - 2026-12-14
 
 ### Removed
