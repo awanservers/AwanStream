@@ -183,7 +183,7 @@ jobs:
           # Release notes = this version's CHANGELOG section, if present.
           awk -v ver="$VERSION" '
             $0 ~ "^## \[" ver "\]" {flag=1; next}
-            flag && /^## \[/ {flag=0}
+            flag && /^## / {flag=0}
             flag {print}
           ' CHANGELOG.md > /tmp/notes.md
           {
