@@ -2930,3 +2930,14 @@ dialog#new-playlist-muxing .bpm-btn-submit:hover {
 .btn-buat-playlist, .btn-buat-muxing, .btn-buat-grup-judul, .btn-buat-grup-thumbnail {
   text-transform: none !important; letter-spacing: 0 !important;
 }
+
+/* Sisa warna tabrakan: pola cepat pink + badge pill playlist indigo -> teal/netral */
+.sh-pola-label, .sh-pola-sublabel { color: #2dd4bf !important; }
+.sh-pola-card:hover { border-color: rgba(45, 212, 191, 0.5) !important; }
+.sh-pola-card.active { border-color: #14b8a6 !important; }
+.sh-pola-card.active .sh-pola-title { color: #5eead4 !important; }
+.playlist-pill-btn.active .playlist-pill-count {
+  background: rgba(20, 184, 166, 0.18) !important;
+  color: #5eead4 !important;
+  border-color: rgba(20, 184, 166, 0.4) !important;
+}

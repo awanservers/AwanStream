@@ -9,6 +9,10 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.12] - 2026-12-14
+### Changed
+- Sisa warna pink/indigo di pola cepat dan badge pill playlist disamakan teal.
+
 ## [0.2.11] - 2026-12-14
 
 ### Changed
