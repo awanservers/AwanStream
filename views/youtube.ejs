@@ -304,12 +304,12 @@
         <li>Buka <a href="https://console.cloud.google.com/" target="_blank" rel="noopener" style="color:#38bdf8; text-decoration:underline;">Google Cloud Console</a> dan buat project baru.</li>
         <li>Aktifkan <strong>YouTube Data API v3</strong> di menu Library.</li>
         <li>Buat OAuth Client ID (Web Application) dengan Redirect URI:
-          <pre class="log-box" style="margin:6px 0; padding:8px; font-size:12px;"><%= (process.env.YOUTUBE_REDIRECT_URI || 'http://localhost:7575/youtube/callback') %></pre>
+          <pre class="log-box" style="margin:6px 0; padding:8px; font-size:12px;"><%= (process.env.YOUTUBE_REDIRECT_URI || 'http://localhost:8080/youtube/callback') %></pre>
         </li>
         <li>Tambahkan ke file <code class="inline-code">.env</code>:
           <pre class="log-box" style="margin:6px 0; padding:8px; font-size:12px;">YOUTUBE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 YOUTUBE_CLIENT_SECRET=GOCSPX-your-secret
-YOUTUBE_REDIRECT_URI=http://localhost:7575/youtube/callback</pre>
+YOUTUBE_REDIRECT_URI=http://localhost:8080/youtube/callback</pre>
         </li>
         <li>Restart server AwanStream dan klik tombol Login kembali.</li>
       </ol>

@@ -37,10 +37,10 @@ ok('private/reserved IPs are flagged', () => {
 
 ok('import URL validation rejects dangerous targets', () => {
   const bad = [
-    'http://127.0.0.1:7575/admin',
+    'http://127.0.0.1:8080/admin',
     'http://169.254.169.254/latest/meta-data/',
     'http://[::1]/',
-    'http://localhost:7575/',
+    'http://localhost:8080/',
     'file:///etc/passwd',
     'ftp://example.com/video.mp4',
     'https://user:pass@example.com/video.mp4',

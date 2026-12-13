@@ -35,6 +35,7 @@ ARG APP_COMMIT=
 ENV APP_VERSION=${APP_VERSION}
 ENV APP_COMMIT=${APP_COMMIT}
 ENV NODE_ENV=production
+ENV PORT=8080
 
 # Runtime dirs owned by the built-in node user (UID 1000).
 RUN mkdir -p db logs public/uploads public/uploads/thumbs \
@@ -42,11 +43,11 @@ RUN mkdir -p db logs public/uploads public/uploads/thumbs \
 
 USER node
 
-# Default port
-EXPOSE 7575
+# Default port (override with -e PORT=xxxx; healthcheck follows it)
+EXPOSE 8080
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "const http=require('http');http.get('http://localhost:7575/login',(r)=>{process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"
+  CMD node -e "const http=require('http');http.get('http://localhost:'+(process.env.PORT||8080)+'/login',(r)=>{process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"
 
 CMD ["node", "app.js"]

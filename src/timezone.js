@@ -40,4 +40,41 @@ function formatUTCToLocalInput(utcStr, tz) {
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
 }
 
-module.exports = { parseLocalToUTC, formatUTCToLocalInput };
+
+// Short label for a timezone, derived from the zone itself so users only
+// configure TZ (no separate tzLabelText env). Indonesian zones get their
+// familiar names; anything else falls back to its UTC offset.
+const tzLabelTextS = {
+  'Asia/Jakarta': 'WIB',
+  'Asia/Pontianak': 'WIB',
+  'Asia/Makassar': 'WITA',
+  'Asia/Jayapura': 'WIT',
+};
+function tzLabel(tz) {
+  const zone = tz || 'Asia/Jakarta';
+  if (tzLabelTextS[zone]) return tzLabelTextS[zone];
+  try {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone, hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }).formatToParts(now).reduce((acc, part) => {
+      if (part.type !== 'literal') acc[part.type] = Number(part.value);
+      return acc;
+    }, {});
+    const asIfUTC = Date.UTC(parts.year, parts.month - 1, parts.day,
+      parts.hour, parts.minute, parts.second);
+    const offsetMin = Math.round((asIfUTC - now.getTime()) / 60000);
+    if (offsetMin === 0) return 'UTC';
+    const sign = offsetMin > 0 ? '+' : '-';
+    const abs = Math.abs(offsetMin);
+    const h = Math.floor(abs / 60);
+    const m = abs % 60;
+    return `UTC${sign}${h}${m ? ':' + String(m).padStart(2, '0') : ''}`;
+  } catch (_) {
+    return 'WIB';
+  }
+}
+
+module.exports = { parseLocalToUTC, formatUTCToLocalInput, tzLabel };

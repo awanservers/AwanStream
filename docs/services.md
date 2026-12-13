@@ -873,7 +873,7 @@ Helper internal `parseLocalToUTC(str, tz)` — convert `YYYY-MM-DDTHH:MM` (brows
 ```
 
 - Input: SQLite `CURRENT_TIMESTAMP` string (`YYYY-MM-DD HH:MM:SS`, UTC, no tz suffix) atau ISO string
-- Output: formatted string di TZ yang di-config di env (`TZ` + `TZ_LABEL`), fallback ke `Asia/Jakarta` + `WIB`
+- Output: formatted string di TZ yang di-config di env (`TZ`, label diturunkan otomatis), fallback ke `Asia/Jakarta` + `WIB`
 - `null` / `undefined` / empty → `'-'`
 - Invalid → return value asli
 

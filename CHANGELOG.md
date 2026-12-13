@@ -9,6 +9,13 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-14
+
+### Changed
+- **Port bawaan 8080** di seluruh app/Docker/compose/docs (sebelumnya 7575, hanya mapping Docker yang 8080). Satu variabel PORT menggerakkan port host dan container.
+- **.env minimal**: wajib hanya SESSION_SECRET; TZ_LABEL dihapus (label zona diturunkan dari TZ), NODE_ENV tidak lagi diminta ke user.
+- CI: Trivy scan (vuln/secret/misconfig, HIGH/CRITICAL) menjadi gate sebelum build image.
+
 ## [0.2.8] - 2026-12-14
 
 ### Removed

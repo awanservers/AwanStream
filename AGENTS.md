@@ -154,7 +154,7 @@ scripts/
   smoke.js             Load-test semua module + render-check semua view
   test-codec.js        Standalone codec validation test
   generate-thumbs.js   Bulk generate thumbnail untuk video existing
-  ensure-tz-env.js     One-shot: tambahkan TZ & TZ_LABEL ke .env existing
+  ensure-tz-env.js     One-shot: tambahkan TZ ke .env existing
   fix-video-status.js  One-shot legacy fix
   render-check.js      Verify EJS templates render tanpa error
   test-tz.js           Sanity check parseLocalToUTC
@@ -183,7 +183,7 @@ docs/
 npm install
 node generate-secret.js     # populate .env dengan SESSION_SECRET
 node reset-password.js      # buat / reset admin user (interaktif)
-npm start                   # http://localhost:7575
+npm start                   # http://localhost:8080
 ```
 
 Untuk fitur YouTube upload, set `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REDIRECT_URI` di `.env` — lihat `docs/youtube-setup.md`.

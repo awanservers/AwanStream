@@ -105,7 +105,7 @@ async function run() {
   });
 
   test('parseImportUrl blocks forbidden hostnames (localhost, *.local, *.internal, *.arpa)', () => {
-    assert.throws(() => parseImportUrl('http://localhost:7575/api'), /tidak diizinkan/);
+    assert.throws(() => parseImportUrl('http://localhost:8080/api'), /tidak diizinkan/);
     assert.throws(() => parseImportUrl('http://app.internal/secret'), /tidak diizinkan/);
     assert.throws(() => parseImportUrl('http://server.local/'), /tidak diizinkan/);
     assert.throws(() => parseImportUrl('http://10.0.0.1.in-addr.arpa/'), /tidak diizinkan/);
@@ -139,7 +139,7 @@ async function run() {
   });
 
   await test('safeGet refuses private targets before any request', async () => {
-    await assert.rejects(() => safeGet('http://127.0.0.1:7575/secret'), /tidak diizinkan/);
+    await assert.rejects(() => safeGet('http://127.0.0.1:8080/secret'), /tidak diizinkan/);
     await assert.rejects(() => safeGet('https://100.64.0.1/secret'), /tidak diizinkan/);
     await assert.rejects(() => safeGet('http://169.254.169.254/latest/meta-data/'), /tidak diizinkan/);
   });

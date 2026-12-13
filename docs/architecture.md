@@ -40,10 +40,10 @@ JSON endpoints untuk polling:
 - `downloader.reconcileOnBoot()` — set row `status='downloading'` stale → `error`
 - `scheduler.reconcileOnBoot()` — set row `status='started'` stale → `error`, lalu `scheduler.start()` mulai polling tiap 15 detik
 - Configure session (cookie `secure` di production, `sameSite: 'lax'`, 7 hari)
-- Expose `app.locals.formatTime` dan `app.locals.formatTimeShort` (TZ-aware, dari env `TZ` / `TZ_LABEL`)
+- Expose `app.locals.formatTime` dan `app.locals.formatTimeShort` (TZ-aware, dari env `TZ`, label WIB/WITA/WIT diturunkan otomatis)
 - Mount routes: `/` dashboard, `/login`, `/logout`, `/videos/*`, `/streams/*`, `/schedules/*`, `/playlists/*`
 - `GET /api/system` — real-time system stats (CPU%, RAM%, Uptime)
-- Listen port (default 7575)
+- Listen port (default 8080)
 
 ### `src/db.js`
 - Single `Database` instance dengan `journal_mode = WAL`

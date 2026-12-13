@@ -20,7 +20,7 @@ if (fs.existsSync(envPath)) {
   content = fs.readFileSync(samplePath, 'utf8')
     .replace(/^SESSION_SECRET=.*/m, `SESSION_SECRET=${secret}`);
 } else {
-  content = `PORT=7575\nSESSION_SECRET=${secret}\nNODE_ENV=development\n`;
+  content = `SESSION_SECRET=${secret}\n`;
 }
 
 fs.writeFileSync(envPath, content);

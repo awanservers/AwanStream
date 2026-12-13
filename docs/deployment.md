@@ -66,13 +66,13 @@ Atau pakai `tmux` / `screen`. **Jangan pakai WSL untuk production** — pakai VP
 
 ### Port forwarding WSL2 → Windows
 
-WSL2 pakai virtual network. Secara default `localhost:7575` di Windows sudah forward ke WSL (localhost forwarding built-in). Kalau tidak:
+WSL2 pakai virtual network. Secara default `localhost:8080` di Windows sudah forward ke WSL (localhost forwarding built-in). Kalau tidak:
 
 ```powershell
 # Dari PowerShell admin, cari IP WSL:
 wsl hostname -I
 # Forward ke port Windows:
-netsh interface portproxy add v4tov4 listenport=7575 connectport=7575 connectaddress=<WSL_IP>
+netsh interface portproxy add v4tov4 listenport=8080 connectport=8080 connectaddress=<WSL_IP>
 ```
 
 ## Pre-deployment checklist
@@ -82,14 +82,13 @@ netsh interface portproxy add v4tov4 listenport=7575 connectport=7575 connectadd
 3. `node generate-secret.js`
 4. Edit `.env`:
    ```env
-   PORT=7575
-   SESSION_SECRET=<dari generate-secret>
-   NODE_ENV=production
-   TZ=Asia/Jakarta
-   TZ_LABEL=WIB
+   SESSION_SECRET=...
+   # PORT=8080            # opsional, default 8080
+   # TZ=Asia/Jakarta      # opsional, label WIB/WITA/WIT otomatis
    ```
+   (`NODE_ENV=production` bawaan Docker/compose; untuk systemd/pm2 set di unit/ecosystem, lihat di bawah.)
 5. `node reset-password.js` → buat admin user
-6. Test manual: `npm start` → akses `http://<server-ip>:7575`
+6. Test manual: `npm start` → akses `http://<server-ip>:8080`
 7. Ctrl+C, lanjut ke service setup
 
 ---
@@ -260,7 +259,7 @@ COPY . .
 # Runtime dirs (akan di-mount sebagai volume)
 RUN mkdir -p db logs public/uploads
 
-EXPOSE 7575
+EXPOSE 8080
 
 CMD ["node", "app.js"]
 ```
@@ -274,7 +273,7 @@ services:
     container_name: awanstream
     restart: unless-stopped
     ports:
-      - "7575:7575"
+      - "8080:8080"
     env_file: .env
     environment:
       NODE_ENV: production
@@ -342,7 +341,7 @@ server {
     client_max_body_size 5120M;
 
     location / {
-        proxy_pass         http://127.0.0.1:7575;
+        proxy_pass         http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header   Host              $host;
         proxy_set_header   X-Real-IP         $remote_addr;
@@ -366,7 +365,7 @@ app.set('trust proxy', 1);  // trust first proxy (nginx)
 
 ```caddy
 stream.example.com {
-    reverse_proxy 127.0.0.1:7575
+    reverse_proxy 127.0.0.1:8080
     request_body {
         max_size 5GB
     }
@@ -396,7 +395,7 @@ sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 
 # Port app kalau tidak pakai reverse proxy (NOT recommended untuk internet)
-# sudo ufw allow 7575/tcp
+# sudo ufw allow 8080/tcp
 
 sudo ufw enable
 sudo ufw status verbose
@@ -554,9 +553,9 @@ Lupa set `app.set('trust proxy', 1)` — Express anggap request HTTP, cookie `se
 **FFmpeg crash terus-menerus saat streaming**  
 Source file corrupt atau codec incompatible. Re-run Prepare dengan source yang benar.
 
-**Port 7575 sudah dipakai**  
+**Port 8080 sudah dipakai**  
 ```bash
-sudo lsof -i :7575
+sudo lsof -i :8080
 sudo kill -9 <PID>
 # atau ganti PORT di .env
 ```
@@ -582,9 +581,8 @@ Set di **Settings → CI/CD → Variables** di GitLab project:
 | `DEPLOY_PATH` | Variable | ✓ | — | `/home/awan/awanstream` |
 | `DEPLOY_SSH_KEY` | **File** | ✓ | — | isi private key (`-----BEGIN ...`) |
 | `SESSION_SECRET` | Variable | ✓ | ✓ | hex 48 bytes |
-| `APP_PORT` | Variable | ✓ | — | `7575` |
+| `APP_PORT` | Variable | ✓ | — | `8080` |
 | `APP_TZ` | Variable | ✓ | — | `Asia/Jakarta` |
-| `APP_TZ_LABEL` | Variable | ✓ | — | `WIB` |
 
 **`DEPLOY_SSH_KEY` type WAJIB "File"** — bukan "Variable". GitLab akan inject sebagai path ke temp file, jadi di script pakai `chmod 400 "$DEPLOY_SSH_KEY"` dan `ssh-add "$DEPLOY_SSH_KEY"` (pakai path, bukan `echo | ssh-add -`).
 

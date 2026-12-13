@@ -10,6 +10,7 @@ const { scalar, toIntOrNull } = require('../inputUtils');
 const { toClientStream } = require('../streamKeyMask');
 
 const youtubeManager = require('../youtubeManager');
+const { tzLabel } = require('../timezone');
 const router = express.Router();
 const uploadDir = path.join(__dirname, '..', '..', 'public', 'uploads');
 
@@ -117,7 +118,7 @@ router.get('/', (req, res) => {
     youtubeAccount,
     youtubeConnected,
     activeTab: 'active',
-    tzLabel: process.env.TZ_LABEL || 'WIB',
+    tzLabel: tzLabel(process.env.TZ),
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
@@ -145,7 +146,7 @@ router.get('/single', (req, res) => {
   res.render('streams-single', {
     streams, videos, audioFiles, presets: PRESETS,
     titlePlaylists, thumbnailPlaylists,
-    tzLabel: process.env.TZ_LABEL || 'WIB',
+    tzLabel: tzLabel(process.env.TZ),
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
@@ -179,7 +180,7 @@ router.get('/playlist', (req, res) => {
   res.render('streams-playlist', {
     streams, playlists, audioFiles, presets: PRESETS,
     titlePlaylists, thumbnailPlaylists,
-    tzLabel: process.env.TZ_LABEL || 'WIB',
+    tzLabel: tzLabel(process.env.TZ),
     error: req.query.error || null,
     notice: req.query.notice || null,
   });

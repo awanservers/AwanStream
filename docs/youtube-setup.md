@@ -55,8 +55,8 @@ Wajib sebelum bikin OAuth client.
 3. Application type: **Web application**
 4. Name: `AwanStream Web Client`
 5. **Authorized redirect URIs** → klik **Add URI**:
-   - Untuk dev lokal: `http://localhost:7575/youtube/callback`
-   - Untuk VPS: `http://your-server-ip:7575/youtube/callback` atau `https://your-domain.com/youtube/callback`
+   - Untuk dev lokal: `http://localhost:8080/youtube/callback`
+   - Untuk VPS: `http://your-server-ip:8080/youtube/callback` atau `https://your-domain.com/youtube/callback`
 6. Klik **Create**
 7. Copy **Client ID** dan **Client Secret** dari modal yang muncul
 
@@ -67,7 +67,7 @@ Edit file `.env` di root project:
 ```env
 YOUTUBE_CLIENT_ID=your-id.apps.googleusercontent.com
 YOUTUBE_CLIENT_SECRET=GOCSPX-your-secret
-YOUTUBE_REDIRECT_URI=http://localhost:7575/youtube/callback
+YOUTUBE_REDIRECT_URI=http://localhost:8080/youtube/callback
 ```
 
 > **Penting:** `YOUTUBE_REDIRECT_URI` harus **persis sama** dengan yang didaftarkan di step 4 (case-sensitive, slash sensitive).
@@ -80,7 +80,7 @@ npm start
 
 ### 7. Connect Account
 
-1. Buka `http://localhost:7575/youtube`
+1. Buka `http://localhost:8080/youtube`
 2. Klik **Connect YouTube**
 3. Browser akan redirect ke halaman consent Google
 4. Login dengan akun yang punya channel target
@@ -105,7 +105,7 @@ Setelah connect, halaman `/youtube` akan menampilkan:
 ### "Error 400: redirect_uri_mismatch"
 Redirect URI di `.env` tidak match dengan yang di Google Cloud Console. Cek:
 - Protokol (http vs https)
-- Port (7575 vs port lain)
+- Port (8080 vs port lain)
 - Trailing slash (jangan ada)
 - Path (`/youtube/callback` exact)
 

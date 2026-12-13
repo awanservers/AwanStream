@@ -42,7 +42,7 @@ chunkUpload.reconcileOnBoot();
 scheduler.start();
 
 const app = express();
-const PORT = Number(process.env.PORT) || 7575;
+const PORT = Number(process.env.PORT) || 8080;
 
 // Which peers may speak for the real client via X-Forwarded-For.
 // Default 'loopback': a reverse proxy on the same host (nginx/caddy per
@@ -161,9 +161,11 @@ app.use(session({
 }));
 
 // Format any UTC-ish timestamp string (SQLite "YYYY-MM-DD HH:MM:SS") into the
-// configured timezone. TZ and TZ_LABEL come from .env (defaults: WIB / Jakarta).
-const TZ = process.env.TZ || 'Asia/Jakarta';
-const TZ_LABEL = process.env.TZ_LABEL || 'WIB';
+// configured timezone. Only TZ comes from .env (default Asia/Jakarta); the
+// short label (WIB/WITA/WIT/UTC offset) is derived from it.
+const { tzLabel } = require('./src/timezone');
+let TZ = process.env.TZ || 'Asia/Jakarta';
+let tzLabelText = tzLabel(TZ);
 let wibFormatter;
 try {
   wibFormatter = new Intl.DateTimeFormat('id-ID', {
@@ -174,6 +176,8 @@ try {
   });
 } catch (e) {
   console.warn(`WARN: invalid TZ="${TZ}", falling back to Asia/Jakarta`);
+  TZ = 'Asia/Jakarta';
+  tzLabelText = tzLabel(TZ);
   wibFormatter = new Intl.DateTimeFormat('id-ID', {
     timeZone: 'Asia/Jakarta',
     year: 'numeric', month: '2-digit', day: '2-digit',
@@ -188,7 +192,7 @@ app.locals.formatTime = (value) => {
     : value;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(value);
-  return `${wibFormatter.format(d)} ${TZ_LABEL}`;
+  return `${wibFormatter.format(d)} ${tzLabelText}`;
 };
 
 // Short format: "11/05 14.46 WIB" — for table cells where space is tight.
@@ -205,7 +209,7 @@ app.locals.formatTimeShort = (value) => {
     hour: '2-digit', minute: '2-digit',
     hour12: false,
   });
-  return `${shortFmt.format(d)} ${TZ_LABEL}`;
+  return `${shortFmt.format(d)} ${tzLabelText}`;
 };
 
 const { formatUTCToLocalInput } = require('./src/timezone');

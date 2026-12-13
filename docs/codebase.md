@@ -13,12 +13,12 @@ Entry Express. Urutan startup:
 5. `streamManager.startHealthCheck()` — mulai polling 30 detik untuk stale stream detection + auto-retry
 6. Configure session (cookie settings, SQLite session store)
 7. **Morgan HTTP request logger** — NestJS-style format, colored, integer latency, skip static assets
-8. Build `app.locals.formatTime(value)` dan `app.locals.formatTimeShort(value)` dari env `TZ` / `TZ_LABEL`
+8. Build `app.locals.formatTime(value)` dan `app.locals.formatTimeShort(value)` dari env `TZ` (label diturunkan otomatis)
 9. Mount routes: `/` (dashboard), `/login`, `/videos/*`, `/streams/*`, `/schedules/*`, `/playlists/*`, `/history/*`
 10. `GET /api/system` — JSON endpoint untuk system monitor (CPU%, RAM%, Uptime, Net throughput, Disk)
 11. `GET /api/events` — SSE endpoint real-time (auth via session cookie check, bukan requireAuth middleware)
 12. Global error handler → render `views/error.ejs`
-13. `app.listen(PORT)` (default 7575 dari env `PORT`)
+13. `app.listen(PORT)` (default 8080 dari env `PORT`)
 
 **Kalau mau tambah global middleware / locals / route top-level, sentuh file ini.**
 
@@ -32,7 +32,7 @@ Interaktif via stdin (`readline`). Tanya username (default `admin`) & password, 
 Scripts: `start`, `dev`, `generate-secret`, `reset-password`. 10 runtime deps (termasuk axios, megajs), no devDeps.
 
 ### `.env.example`
-Template env: `PORT`, `SESSION_SECRET`, `NODE_ENV`, `TZ`, `TZ_LABEL`.
+Template env: wajib hanya `SESSION_SECRET`; opsional `PORT` (default 8080), `TZ`, `TRUST_PROXY`, `YOUTUBE_*`.
 
 ### `.gitignore`
 Ignore `node_modules/`, `db/`, `logs/`, `public/uploads/`, `.env`, `*.log`.
@@ -353,7 +353,7 @@ One-shot / utility scripts yang **bukan** bagian dari route app:
 - `test-codec.js` — standalone codec validation test. Jalankan dengan path ke video file untuk cek H.264 + AAC compliance.
 - `render-check.js` — verify EJS templates render tanpa error (basic syntax check).
 - `generate-thumbs.js` — bulk generate thumbnail untuk video existing. Flag `--force` untuk regenerate semua (default skip yang sudah ada).
-- `ensure-tz-env.js` — tambah `TZ` / `TZ_LABEL` ke `.env` existing tanpa overwrite nilai lain.
+- `ensure-tz-env.js` — tambah `TZ` ke `.env` existing tanpa overwrite nilai lain.
 - `fix-video-status.js` — legacy: reset baris `status='ready'` yang salah dari migrasi lama → `'uploaded'`.
 - `test-tz.js` — sanity check `parseLocalToUTC` dengan 5 case (WIB, WITA, UTC, DST).
 

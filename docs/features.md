@@ -626,7 +626,7 @@ pending → started → done | error
    ```env
    YOUTUBE_CLIENT_ID=...
    YOUTUBE_CLIENT_SECRET=...
-   YOUTUBE_REDIRECT_URI=http://localhost:7575/youtube/callback
+   YOUTUBE_REDIRECT_URI=http://localhost:8080/youtube/callback
    ```
 3. Restart AwanStream
 4. Buka `/youtube` (sidebar: YouTube)

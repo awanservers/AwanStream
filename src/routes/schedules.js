@@ -1,6 +1,6 @@
 const express = require('express');
 const { db } = require('../db');
-const { parseLocalToUTC } = require('../timezone');
+const { parseLocalToUTC, tzLabel } = require('../timezone');
 const { computeNextOccurrence } = require('../scheduler/occurrence');
 const audioManager = require('../audioManager');
 const youtubeManager = require('../youtubeManager');
@@ -99,7 +99,7 @@ router.get('/', (req, res) => {
     youtubeAccount,
     youtubeConnected,
     channelList,
-    tzLabel: process.env.TZ_LABEL || 'WIB',
+    tzLabel: tzLabel(process.env.TZ),
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
