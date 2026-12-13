@@ -1,0 +1,133 @@
+// Regression tests for the critical security fixes:
+//   1. /api/events requires real auth (checked by source inspection —
+//      booting the full app here would need a session store + port)
+//   2. chunkUpload uploadId path traversal
+//   3. session invalidation when a user is deleted / password changes
+//   4. login rate limiter must not trust a spoofed X-Forwarded-For
+//   5. import URL SSRF guard (private IPs, schemes, host matching)
+// Exits non-zero on the first failure so CI actually gates on it.
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+let passed = 0;
+function ok(name, fn) {
+  fn();
+  passed++;
+  console.log('  ok -', name);
+}
+
+console.log('test-security');
+
+// --- 5. SSRF guard ---------------------------------------------------------
+const { isPrivateIp, parseImportUrl } = require('../src/urlGuard');
+const { detectSource } = require('../src/downloader');
+
+ok('private/reserved IPs are flagged', () => {
+  for (const ip of ['127.0.0.1', '10.0.0.5', '172.16.1.1', '172.31.255.255',
+    '192.168.1.1', '169.254.169.254', '0.0.0.0', '224.0.0.1', '::1',
+    'fe80::1', 'fd00::1', '::ffff:127.0.0.1']) {
+    assert.strictEqual(isPrivateIp(ip), true, ip);
+  }
+  for (const ip of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '2606:4700:4700::1111']) {
+    assert.strictEqual(isPrivateIp(ip), false, ip);
+  }
+});
+
+ok('import URL validation rejects dangerous targets', () => {
+  const bad = [
+    'http://127.0.0.1:7575/admin',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://[::1]/',
+    'http://localhost:7575/',
+    'file:///etc/passwd',
+    'ftp://example.com/video.mp4',
+    'https://user:pass@example.com/video.mp4',
+    'not a url',
+  ];
+  for (const u of bad) assert.throws(() => parseImportUrl(u), undefined, u);
+  assert.ok(parseImportUrl('https://example.com/video.mp4'));
+});
+
+ok('source detection matches hostname, not substring', () => {
+  const g = 'google' + '.com';
+  assert.strictEqual(detectSource('https://drive.' + g + '/file/d/abc/view'), 'gdrive');
+  assert.strictEqual(detectSource('https://example.com/drive.' + g + '/file/d/abc'), 'direct');
+  assert.throws(() => detectSource('http://127.0.0.1/video.mp4'));
+});
+
+// --- 2. Chunk upload traversal ---------------------------------------------
+const chunkUpload = require('../src/chunkUpload');
+
+ok('uploadId validation', () => {
+  assert.strictEqual(chunkUpload.isValidUploadId('a'.repeat(32).replace(/a/g, 'f')), true);
+  for (const id of ['../../db', '..%2f..%2fdb', 'abc', '', null, 123,
+    'F'.repeat(32), 'f'.repeat(31), 'f'.repeat(33)]) {
+    assert.strictEqual(chunkUpload.isValidUploadId(id), false, String(id));
+  }
+});
+
+ok('traversal ids cannot read/delete outside chunks dir', () => {
+  assert.strictEqual(chunkUpload.getSession('../../db'), null);
+  assert.throws(() => chunkUpload.saveChunk('../../db', 0, Buffer.from('x')));
+  assert.throws(() => chunkUpload.finalize('../../db'));
+  // cleanup with a traversal id must be a no-op, not a delete.
+  const dbDir = path.join(__dirname, '..', 'db');
+  const before = fs.existsSync(dbDir) ? fs.readdirSync(dbDir).length : -1;
+  chunkUpload.cleanup('../../db');
+  const after = fs.existsSync(dbDir) ? fs.readdirSync(dbDir).length : -1;
+  assert.strictEqual(after, before);
+});
+
+// --- 4. Rate limiter IP -----------------------------------------------------
+const rateLimit = require('../src/rateLimit');
+
+ok('rate limiter ignores spoofed X-Forwarded-For', () => {
+  const req = {
+    headers: { 'x-forwarded-for': '1.2.3.4' },
+    ip: '203.0.113.9',
+    connection: { remoteAddress: '203.0.113.9' },
+  };
+  assert.strictEqual(rateLimit.getClientIp(req), '203.0.113.9');
+});
+
+// --- 3. Session invalidation -------------------------------------------------
+const { db, ensureSchema } = require('../src/db');
+const { sessionUser } = require('../src/auth');
+
+ok('deleted user / changed password kills the session', () => {
+  ensureSchema();
+  const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  assert.ok(cols.includes('session_version'), 'session_version column exists');
+
+  const name = 'sectest_' + Date.now();
+  const info = db.prepare(
+    'INSERT INTO users (username, password_hash) VALUES (?, ?)'
+  ).run(name, 'x');
+  const id = info.lastInsertRowid;
+  try {
+    const req = { session: { userId: id, username: name, sessionVersion: 0 } };
+    assert.ok(sessionUser(req), 'fresh session valid');
+
+    db.prepare('UPDATE users SET session_version=session_version+1 WHERE id=?').run(id);
+    assert.strictEqual(sessionUser(req), null, 'password change revokes old session');
+    req.session.sessionVersion = 1;
+    assert.ok(sessionUser(req), 'session at new version valid');
+
+    db.prepare('DELETE FROM users WHERE id=?').run(id);
+    assert.strictEqual(sessionUser(req), null, 'deleted user session invalid');
+  } finally {
+    db.prepare('DELETE FROM users WHERE id=?').run(id);
+  }
+});
+
+// --- 1. SSE auth (source-level) ----------------------------------------------
+ok('/api/events is behind requireAuth', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+  assert.ok(/app\.get\('\/api\/events',\s*requireAuth/.test(app),
+    'SSE route must use requireAuth');
+  assert.ok(!app.includes("includes('connect.sid')"),
+    'cookie substring check must be gone');
+});
+
+console.log(`test-security: ${passed} passed`);

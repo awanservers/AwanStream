@@ -654,6 +654,9 @@ function reconcileOnBoot() {
 }
 
 function tailLog(jobId, lines = 100) {
+  // Job ids are plain numbers; anything else (e.g. ../../db/awanstream)
+  // must never reach the filesystem path.
+  if (!/^\d+$/.test(String(jobId))) return '';
   const logPath = path.join(logsDir, `loop-${jobId}.log`);
   if (!fs.existsSync(logPath)) return '';
   const data = fs.readFileSync(logPath, 'utf8').split('\n');

@@ -207,6 +207,10 @@ function ensureSchema() {
   };
   addu('last_login_at', 'DATETIME', 'NULL');
   addu('last_login_ip', 'TEXT', 'NULL');
+  // Bumped on every password change/reset. Sessions store the version they
+  // logged in with; requireAuth rejects sessions whose version no longer
+  // matches, so changing a password revokes that user's other sessions.
+  addu('session_version', 'INTEGER NOT NULL', '0');
 
   // One-time cleanup: streams.audio_id used to reference videos(id) during
   // early development of the Audio Overlay feature. It now references

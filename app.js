@@ -46,10 +46,20 @@ scheduler.start();
 const app = express();
 const PORT = Number(process.env.PORT) || 7575;
 
-// Trust the first proxy hop (nginx/caddy) so req.ip and X-Forwarded-For
-// reflect the real client. Required for rate limiting and accurate logs
-// when deployed behind a reverse proxy. Safe with a single trusted hop.
-app.set('trust proxy', 1);
+// Which peers may speak for the real client via X-Forwarded-For.
+// Default 'loopback': a reverse proxy on the same host (nginx/caddy per
+// docs/deployment.md) is trusted, but a client connecting directly to
+// the app port cannot spoof its IP past the login rate limiter.
+// Behind Docker/a tunnel where the proxy arrives from another address,
+// set TRUST_PROXY to that hop count (e.g. 1), subnet, or 'loopback' list
+// — only when the app port itself is NOT reachable directly.
+(function configureTrustProxy() {
+  const raw = (process.env.TRUST_PROXY || '').trim();
+  if (!raw) return app.set('trust proxy', 'loopback');
+  if (/^\d+$/.test(raw)) return app.set('trust proxy', Number(raw));
+  if (raw === 'true' || raw === 'false') return app.set('trust proxy', raw === 'true');
+  return app.set('trust proxy', raw.split(',').map((s) => s.trim()).filter(Boolean));
+})();
 
 if (!process.env.SESSION_SECRET) {
   console.warn('WARN: SESSION_SECRET not set. Run `node generate-secret.js` first.');
@@ -77,8 +87,7 @@ app.use(express.urlencoded({ extended: true }));
     return t ? Math.round(Number(t)).toString() : '0';
   });
   morgan.token('client-ip', (req) => {
-    const fwd = req.headers['x-forwarded-for'];
-    if (fwd) return String(fwd).split(',')[0].trim();
+    // req.ip already honours X-Forwarded-For only from trusted proxies.
     return (req.ip || req.connection?.remoteAddress || '-').replace(/^::ffff:/, '');
   });
 
@@ -356,15 +365,9 @@ app.get('/api/system', requireAuth, (req, res) => {
   });
 });
 
-// SSE endpoint — push system stats every 3 seconds.
-// NOTE: Placed before session middleware to avoid session store locking issues
-// with long-lived connections. Auth checked via cookie manually.
-app.get('/api/events', (req, res) => {
-  // Quick auth check without full session middleware — just verify cookie exists.
-  // If not authenticated, SSE will simply not connect (browser handles gracefully).
-  if (!req.headers.cookie || !req.headers.cookie.includes('connect.sid')) {
-    return res.status(401).end();
-  }
+// SSE endpoint — push system stats every 2 seconds. Same auth as
+// /api/system: a forged cookie must not unlock server statistics.
+app.get('/api/events', requireAuth, (req, res) => {
 
   res.set({
     'Content-Type': 'text/event-stream',

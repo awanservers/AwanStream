@@ -28,6 +28,9 @@ jobs:
       - name: Smoke test (schema + modules)
         run: node scripts/smoke.js
 
+      - name: Security regression tests
+        run: node scripts/test-security.js
+
       - name: Timezone conversion test
         run: node scripts/test-tz.js
 

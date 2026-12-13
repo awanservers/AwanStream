@@ -7,6 +7,14 @@ Versi belum di-tag — pakai tanggal sebagai penanda release.
 
 ## [Unreleased]
 
+### Fixed — Keamanan (temuan kritis)
+- **`/api/events` (SSE statistik server) sekarang wajib login sungguhan** — sebelumnya cukup cookie berisi string `connect.sid`, siapa pun bisa membaca CPU/RAM/disk/bandwidth server.
+- **Path traversal chunked upload ditutup** — `uploadId` divalidasi format hex 32 karakter sebelum menyentuh filesystem; id rekayasa tidak lagi bisa membaca/menghapus file di luar folder chunk. `tailLog` loop juga hanya menerima jobId numerik.
+- **Sesi user yang dihapus / password-nya diganti langsung mati** — kolom baru `users.session_version`; ganti/reset password menaikkan versi dan mencabut sesi lain user tersebut. Login/setup juga me-regenerate session id (anti fixation).
+- **Rate limit login tidak bisa di-bypass header palsu** — IP klien diambil dari `req.ip` saja; `trust proxy` default sekarang `loopback` (proxy di host yang sama), bisa diatur via env `TRUST_PROXY`. Ditambah bucket per-username (10 kegagalan/15 menit).
+- **Import URL anti-SSRF + anti disk-penuh** — modul baru `src/urlGuard.js`: hanya http/https, host privat/loopback/link-local ditolak, setiap redirect divalidasi ulang, DNS lookup socket memvalidasi alamat yang benar-benar dikoneksikan (anti DNS rebinding). Deteksi sumber dari hostname, bukan substring URL. Download dibatasi sisa disk aman selama streaming, hasil wajib terbukti video valid (ffprobe) sebelum masuk library, ekstensi dipaksa format video, URL invalid dilaporkan ke user alih-alih menjatuhkan proses.
+- Tes regresi baru `scripts/test-security.js`, dijalankan di CI.
+
 ### Fixed — vnStat in Docker support
 - **Menambahkan paket `vnstat` ke dalam Dockerfile** dan memetakan database `vnstat` dari host VPS (`/var/lib/vnstat`) ke dalam container secara read-only agar statistik bandwidth bulanan dapat dibaca saat dijalankan via Docker.
 

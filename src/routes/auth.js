@@ -1,7 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { db } = require('../db');
-const { hasAnyUser } = require('../auth');
+const { hasAnyUser, sessionUser } = require('../auth');
 const rateLimit = require('../rateLimit');
 
 const router = express.Router();
@@ -46,24 +46,41 @@ router.post('/setup', setupLimiter, (req, res) => {
 
   // Successful first-run setup — clear any failed attempts from the form.
   if (req.rateLimit) req.rateLimit.reset();
-  req.session.userId = info.lastInsertRowid;
-  req.session.username = username;
-  res.redirect('/?notice=Admin+user+created');
+  // Regenerate the session id so a pre-planted cookie cannot be fixated.
+  req.session.regenerate((err) => {
+    if (err) return res.redirect('/login');
+    req.session.userId = info.lastInsertRowid;
+    req.session.username = username;
+    req.session.sessionVersion = 0;
+    res.redirect('/?notice=Admin+user+created');
+  });
 });
 
 // --- Login / logout ----------------------------------------------------------
 
 router.get('/login', (req, res) => {
   if (!hasAnyUser()) return res.redirect('/setup');
-  if (req.session.userId) return res.redirect('/');
+  if (sessionUser(req)) return res.redirect('/');
   res.render('login', { error: null });
 });
 
 router.post('/login', loginLimiter, (req, res) => {
   if (!hasAnyUser()) return res.redirect('/setup');
   const { username, password } = req.body;
+  // Second bucket per username (higher threshold): rotating source IPs
+  // must not give unlimited guesses at one account. 10 failures / 15 min.
+  const userKey = 'user:' + String(username || '').trim().toLowerCase();
+  const userStatus = rateLimit.check(userKey, 10);
+  if (!userStatus.allowed) {
+    const mins = Math.ceil(userStatus.retryAfterSec / 60);
+    res.set('Retry-After', String(userStatus.retryAfterSec));
+    return res.status(429).render('login', {
+      error: `Terlalu banyak percobaan untuk akun ini. Coba lagi dalam ${mins} menit.`,
+    });
+  }
   const user = db.prepare('SELECT * FROM users WHERE username = ?').get((username || '').trim());
   if (!user || !bcrypt.compareSync(password || '', user.password_hash)) {
+    rateLimit.recordFailure(userKey, 10);
     const status = req.rateLimit ? req.rateLimit.recordFailure() : null;
     // Audit log: failed attempt with redacted username.
     const safeUser = String(username || '').slice(0, 32).replace(/[^\x20-\x7E]/g, '?');
@@ -81,8 +98,9 @@ router.post('/login', loginLimiter, (req, res) => {
     }
     return res.status(401).render('login', { error: msg });
   }
-  // Successful login — clear failure counter.
+  // Successful login — clear failure counters.
   if (req.rateLimit) req.rateLimit.reset();
+  rateLimit.reset(userKey);
   // Track last login for the profile page (non-critical — best effort).
   try {
     const ip = req.rateLimit ? req.rateLimit.key
@@ -91,9 +109,15 @@ router.post('/login', loginLimiter, (req, res) => {
       SET last_login_at=CURRENT_TIMESTAMP, last_login_ip=?
       WHERE id=?`).run(ip, user.id);
   } catch (_) {}
-  req.session.userId = user.id;
-  req.session.username = user.username;
-  res.redirect('/');
+  // Regenerate the session id so a pre-planted cookie cannot be fixated,
+  // and remember the password version this session authenticated against.
+  req.session.regenerate((err) => {
+    if (err) return res.status(500).render('login', { error: 'Login gagal, coba lagi.' });
+    req.session.userId = user.id;
+    req.session.username = user.username;
+    req.session.sessionVersion = user.session_version ?? 0;
+    res.redirect('/');
+  });
 });
 
 router.post('/logout', (req, res) => {

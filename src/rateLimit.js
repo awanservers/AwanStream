@@ -18,10 +18,11 @@ const CLEANUP_MS = 60 * 60 * 1000;    // GC stale entries hourly
 const buckets = new Map();
 
 function getClientIp(req) {
-  // Honour X-Forwarded-For when 'trust proxy' is set (single hop only,
-  // matches our nginx deployment guide).
-  const fwd = req.headers['x-forwarded-for'];
-  if (fwd) return String(fwd).split(',')[0].trim();
+  // Use req.ip only. Express derives it from X-Forwarded-For solely when
+  // the direct peer matches the 'trust proxy' setting (loopback by
+  // default, see app.js). Reading the header ourselves would let anyone
+  // who can reach the app port directly spoof a fresh IP per attempt and
+  // walk straight past the lockout.
   return (req.ip || req.connection?.remoteAddress || '-').replace(/^::ffff:/, '');
 }
 
@@ -40,7 +41,7 @@ function getBucket(key) {
  *
  * @returns {{ allowed: boolean, retryAfterSec: number, remaining: number }}
  */
-function check(key) {
+function check(key, maxFailures = MAX_FAILURES) {
   const b = getBucket(key);
   const now = Date.now();
 
@@ -64,7 +65,7 @@ function check(key) {
   return {
     allowed: true,
     retryAfterSec: 0,
-    remaining: Math.max(0, MAX_FAILURES - b.attempts.length),
+    remaining: Math.max(0, maxFailures - b.attempts.length),
   };
 }
 
@@ -73,13 +74,13 @@ function check(key) {
  *
  * @returns {{ locked: boolean, retryAfterSec: number, remaining: number }}
  */
-function recordFailure(key) {
+function recordFailure(key, maxFailures = MAX_FAILURES) {
   const b = getBucket(key);
   const now = Date.now();
   b.attempts.push(now);
   b.attempts = b.attempts.filter((t) => now - t < WINDOW_MS);
 
-  if (b.attempts.length >= MAX_FAILURES) {
+  if (b.attempts.length >= maxFailures) {
     b.lockedUntil = now + LOCKOUT_MS;
     return {
       locked: true,
@@ -90,7 +91,7 @@ function recordFailure(key) {
   return {
     locked: false,
     retryAfterSec: 0,
-    remaining: MAX_FAILURES - b.attempts.length,
+    remaining: Math.max(0, maxFailures - b.attempts.length),
   };
 }
 
@@ -159,6 +160,7 @@ module.exports = {
   check,
   recordFailure,
   reset,
+  getClientIp,
   middleware,
   // Exposed for test/inspection.
   _buckets: buckets,

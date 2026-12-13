@@ -77,8 +77,13 @@ router.post('/me/password', (req, res) => {
   }
 
   const hash = bcrypt.hashSync(next, 10);
-  db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hash, user.id);
-  return back('Password berhasil diubah.');
+  db.prepare(
+    'UPDATE users SET password_hash=?, session_version=session_version+1 WHERE id=?'
+  ).run(hash, user.id);
+  // This session stays logged in; the user's other sessions are revoked.
+  const fresh = db.prepare('SELECT session_version FROM users WHERE id=?').get(user.id);
+  req.session.sessionVersion = fresh.session_version;
+  return back('Password berhasil diubah. Sesi lain sudah dikeluarkan.');
 });
 
 // --- Admin actions on other users ---
@@ -130,8 +135,14 @@ router.post('/:id/reset-password', (req, res) => {
   if (!target) return back('User tidak ditemukan.', true);
 
   const hash = bcrypt.hashSync(newPassword, 10);
-  db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hash, targetId);
-  return back(`Password '${target.username}' direset.`);
+  db.prepare(
+    'UPDATE users SET password_hash=?, session_version=session_version+1 WHERE id=?'
+  ).run(hash, targetId);
+  if (targetId === req.session.userId) {
+    const fresh = db.prepare('SELECT session_version FROM users WHERE id=?').get(targetId);
+    req.session.sessionVersion = fresh.session_version;
+  }
+  return back(`Password '${target.username}' direset. Sesi user tersebut sudah dikeluarkan.`);
 });
 
 // Delete user. Cannot delete yourself or the last remaining user.

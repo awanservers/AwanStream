@@ -365,17 +365,16 @@ router.get('/:id/status', (req, res) => {
 });
 
 // Import video from URL (Google Drive, Mega, MediaFire, direct link).
-router.post('/import-url', (req, res) => {
+router.post('/import-url', async (req, res) => {
   const { url, title } = req.body;
   if (!url || !url.trim()) {
     return res.redirect('/videos?error=URL+is+required');
   }
-  // Size unknown until headers arrive — verify baseline disk health only.
-  // The downloader itself checks again before write start.
-  try { diskCheck.ensureSpace(0, 'Import'); }
-  catch (e) { return res.redirect('/videos?error=' + encodeURIComponent(e.message)); }
+  // Await start(): URL validation and filename resolution happen there,
+  // and their errors must reach the user — not become an unhandled
+  // rejection that takes the whole process down.
   try {
-    const result = downloader.start(url.trim(), title);
+    await downloader.start(url.trim(), title);
     res.redirect('/videos?notice=Download+started+in+background');
   } catch (e) {
     res.redirect('/videos?error=' + encodeURIComponent(e.message));
