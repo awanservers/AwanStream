@@ -5,7 +5,6 @@ const multer = require('multer');
 const audioManager = require('../audioManager');
 const diskCheck = require('../diskCheck');
 const aiService = require('../aiService');
-const audioMasteringService = require('../services/audioMasteringService');
 const audioNormalizerService = require('../services/audioNormalizerService');
 const { safeRedirectPath } = require('../inputUtils');
 
@@ -21,21 +20,6 @@ function redactErrorMessage(err) {
     .replace(/([?&](?:key|api_key|apikey|access_token)=)[^&\s"']+/gi, '$1[REDACTED]')
     .replace(/(Authorization:\s*Bearer\s+)[^\s"']+/gi, '$1[REDACTED]')
     .replace(/(x-goog-api-key:\s*)[^\s"']+/gi, '$1[REDACTED]');
-}
-
-// Disk pre-check before multer drains an upload to disk (same pattern as
-// POST /audio/upload). `multiplier` accounts for the output file a job
-// writes next to the upload (mastering export ≈ upload + mastered copy).
-function uploadWithDiskCheck(label, multiplier = 1) {
-  return (req, res, next) => {
-    const cl = Number(req.headers['content-length']) || 0;
-    try { diskCheck.ensureSpace(Math.ceil(cl * multiplier), label); }
-    catch (e) { return res.status(507).json({ error: e.message }); }
-    upload.single('audioFile')(req, res, (err) => {
-      if (err) return res.status(400).json({ error: err.message });
-      next();
-    });
-  };
 }
 
 function getSessionUserId(req) {
@@ -190,78 +174,6 @@ router.post('/import-url', async (req, res) => {
   } catch (e) {
     res.redirect(backBase + sep + 'error=' + encodeURIComponent(e.message || 'Gagal mengunduh audio'));
   }
-});
-
-// GET /audio/mastering -> Renders the Smoke Mood Mastering Studio
-router.get('/mastering', (req, res) => {
-  const { db } = require('../db');
-
-  // Load folders of type 'audio' so user can select target folder for export
-  const folders = db.prepare(`
-    SELECT * FROM folders 
-    WHERE type = 'audio'
-    ORDER BY name ASC
-  `).all();
-
-  res.render('audio-mastering', {
-    title: 'Smoke Mood Mastering Studio',
-    activeNav: 'audio-mastering',
-    folders,
-    error: req.query.error || null,
-    notice: req.query.notice || null
-  });
-});
-
-// POST /audio/mastering/export -> Process audio using FFmpeg and save to database
-router.post('/mastering/export', uploadWithDiskCheck('Mastering export', 2), async (req, res) => {
-  if (!req.file) {
-    return res.status(400).json({ error: 'Tidak ada file audio yang diunggah.' });
-  }
-
-  const result = await audioMasteringService.exportMastered({
-    filePath: req.file.path,
-    originalname: req.file.originalname,
-    bass: req.body.bass,
-    treble: req.body.treble,
-    compress: req.body.compress,
-    width: req.body.width,
-    gain: req.body.gain,
-    folderId: req.body.folderId ? Number(req.body.folderId) : null,
-    userId: getSessionUserId(req),
-  });
-
-  if (!result.ok) {
-    return res.status(result.status || 500).json({ error: result.error });
-  }
-
-  return res.json({
-    success: true,
-    trackId: result.trackId,
-    filename: result.filename,
-    title: result.title,
-  });
-});
-
-// POST /audio/mastering/analyze -> Temporarily upload and analyze audio using Gemini/AI
-router.post('/mastering/analyze', uploadWithDiskCheck('Mastering analyze', 1), async (req, res) => {
-  if (!req.file) {
-    return res.status(400).json({ error: 'Tidak ada file audio yang diunggah.' });
-  }
-
-  const result = await audioMasteringService.analyzeMastering({
-    filePath: req.file.path,
-    originalname: req.file.originalname,
-    userId: getSessionUserId(req),
-  });
-
-  if (!result.ok) {
-    return res.status(result.status || 500).json({ error: result.error });
-  }
-
-  return res.json({
-    success: true,
-    analysis: result.analysis,
-  });
 });
 
 router.post('/upload', (req, res) => {

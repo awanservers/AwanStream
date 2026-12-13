@@ -9,7 +9,7 @@
     const n = Number(bytes) || 0;
     if (n < 1024) return n + ' B';
     if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(2) + ' GB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
     if (n < 1024 * 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
     return (n / 1024 / 1024 / 1024 / 1024).toFixed(2) + ' TB';
   }
@@ -22,166 +22,229 @@
     if (mb < 1024) return Math.round(mb) + ' MB';
     return (mb / 1024).toFixed(1) + ' GB';
   }
-  const bw = (typeof system !== 'undefined' && system && system.bandwidth) || { available: false, error: 'vnStat unavailable', totalBytes: 0, rxBytes: 0, txBytes: 0 };
+  function fmtHours(h) {
+    if (!h) return '0 jam';
+    return (h >= 10 ? Math.round(h) : h.toFixed(1).replace('.', ',')) + ' jam';
+  }
+  const bw = (typeof system !== 'undefined' && system && system.bandwidth) || { available: false, totalBytes: 0 };
   const disk = (typeof system !== 'undefined' && system && system.disk) || { total: 0, used: 0, free: 0, percent: 0 };
-
-  const _runningCount = typeof runningCount !== 'undefined' ? runningCount : (typeof locals !== 'undefined' && locals.runningCount != null ? locals.runningCount : 0);
-  const _pendingSchedules = typeof pendingSchedules !== 'undefined' ? pendingSchedules : (typeof locals !== 'undefined' && locals.pendingSchedules != null ? locals.pendingSchedules : 0);
-  const _streamCount = typeof streamCount !== 'undefined' ? streamCount : (typeof locals !== 'undefined' && locals.streamCount != null ? locals.streamCount : 0);
-  const _historyCount = typeof historyCount !== 'undefined' ? historyCount : (typeof locals !== 'undefined' && locals.historyCount != null ? locals.historyCount : 0);
-  const _idleCount = typeof idleCount !== 'undefined' ? idleCount : (typeof locals !== 'undefined' && locals.idleCount != null ? locals.idleCount : 0);
-  const _videoCount = typeof videoCount !== 'undefined' ? videoCount : (typeof locals !== 'undefined' && locals.videoCount != null ? locals.videoCount : 0);
-  const _audioCount = typeof audioCount !== 'undefined' ? audioCount : (typeof locals !== 'undefined' && locals.audioCount != null ? locals.audioCount : 0);
-  const _playlistCount = typeof playlistCount !== 'undefined' ? playlistCount : (typeof locals !== 'undefined' && locals.playlistCount != null ? locals.playlistCount : 0);
+  const _running = typeof runningStreams !== 'undefined' && Array.isArray(runningStreams) ? runningStreams : [];
+  const _activity = typeof activity14 !== 'undefined' && Array.isArray(activity14) ? activity14 : [];
+  const _recent = typeof recentStreams !== 'undefined' && Array.isArray(recentStreams) ? recentStreams : [];
+  const _next = typeof nextSchedule !== 'undefined' ? nextSchedule : null;
+  const _fmtTime = typeof formatTime === 'function' ? formatTime : (v) => String(v || '-');
 %>
 
-<!-- ── Status Stream Section ── -->
-<div class="dash-section">
-  <div class="dash-section-header">
-    <h2 class="dash-section-title">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12a7 7 0 0 1 14 0"/><path d="M2 12a10 10 0 0 1 20 0"/><circle cx="12" cy="12" r="2"/></svg>
-      Status Stream
-    </h2>
-    <% if (_runningCount > 0) { %>
-      <span class="dash-live-dot"></span>
-    <% } else { %>
-      <span class="dash-idle-dot"></span>
+<!-- ── Status live sekarang ── -->
+<section class="db-panel db-now">
+  <% if (_running.length > 0) { %>
+    <% _running.forEach(s => { %>
+      <div class="db-now-row">
+        <span class="db-live-pill"><span class="db-live-dot"></span>LIVE</span>
+        <div class="db-now-main">
+          <div class="db-now-name"><%= s.name %></div>
+          <div class="db-now-sub">
+            <%= s.playlist_name ? 'Playlist: ' + s.playlist_name : (s.video_title || '-') %>
+            &middot; <%= s.platform ? s.platform.charAt(0).toUpperCase() + s.platform.slice(1) : '' %>
+            <% if (s.started_at) { %>&middot; berjalan <span class="stream-timer" data-started-at="<%= s.started_at %>"></span><% } %>
+          </div>
+        </div>
+        <a href="/streams" class="btn-asset-action">Kelola Live</a>
+      </div>
+    <% }) %>
+  <% } else { %>
+    <div class="db-now-row">
+      <div class="db-now-main">
+        <div class="db-now-name">Tidak ada stream live</div>
+        <div class="db-now-sub">
+          <% if (_next) { %>
+            Jadwal terdekat: <%= _next.stream_name %> &middot; <%= _fmtTime(_next.start_at) %>
+          <% } else { %>
+            Belum ada jadwal. Buat live atau upload video untuk memulai.
+          <% } %>
+        </div>
+      </div>
+      <div class="db-now-actions">
+        <a href="/streams/single" class="btn-asset-action btn-asset-primary">Buat Live</a>
+        <a href="/videos" class="btn-asset-action">Upload</a>
+      </div>
+    </div>
+  <% } %>
+</section>
+
+<!-- ── Ringkasan satu baris ── -->
+<nav class="db-strip" aria-label="Ringkasan">
+  <a href="/streams" class="db-strip-item">
+    <span class="db-strip-value<%= _running.length > 0 ? ' db-strip-live' : '' %>"><%= typeof runningCount !== 'undefined' ? runningCount : _running.length %></span>
+    <span class="db-strip-label">Sesi Live</span>
+  </a>
+  <a href="/schedules" class="db-strip-item">
+    <span class="db-strip-value"><%= typeof pendingSchedules !== 'undefined' ? pendingSchedules : 0 %></span>
+    <span class="db-strip-label">Terjadwal</span>
+  </a>
+  <a href="/videos" class="db-strip-item">
+    <span class="db-strip-value"><%= typeof readyCount !== 'undefined' ? readyCount : 0 %><span class="db-strip-of">/<%= typeof videoCount !== 'undefined' ? videoCount : 0 %></span></span>
+    <span class="db-strip-label">Video Ready</span>
+  </a>
+  <a href="/playlists" class="db-strip-item">
+    <span class="db-strip-value"><%= typeof playlistCount !== 'undefined' ? playlistCount : 0 %></span>
+    <span class="db-strip-label">Playlist</span>
+  </a>
+  <a href="/audio" class="db-strip-item">
+    <span class="db-strip-value"><%= typeof audioCount !== 'undefined' ? audioCount : 0 %></span>
+    <span class="db-strip-label">Audio</span>
+  </a>
+</nav>
+
+<!-- ── Chart aktivitas 14 hari ── -->
+<%
+  const _months = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+  const _totalHours = _activity.reduce((a, d) => a + (Number(d.hours) || 0), 0);
+  const _maxHours = Math.max(1, ..._activity.map(d => Number(d.hours) || 0));
+  const CW = 720, CH = 168, PADX = 8, PADTOP = 14, PADBOT = 10;
+  const _pts = _activity.map((d, i) => {
+    const x = _activity.length > 1 ? PADX + (i * (CW - PADX * 2)) / (_activity.length - 1) : CW / 2;
+    const y = CH - PADBOT - ((Number(d.hours) || 0) / _maxHours) * (CH - PADTOP - PADBOT);
+    return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, d };
+  });
+  const _line = _pts.map(p => p.x + ',' + p.y).join(' ');
+  const _area = _pts.length
+    ? 'M' + _pts[0].x + ',' + (CH - PADBOT) + ' L' + _pts.map(p => p.x + ',' + p.y).join(' L')
+      + ' L' + _pts[_pts.length - 1].x + ',' + (CH - PADBOT) + ' Z'
+    : '';
+  function dayLabel(day) {
+    const parts = String(day || '').split('-');
+    if (parts.length !== 3) return String(day || '');
+    return Number(parts[2]) + ' ' + _months[Number(parts[1]) - 1];
+  }
+%>
+<section class="db-panel">
+  <div class="db-panel-head">
+    <h2 class="db-panel-title">Aktivitas Live</h2>
+    <span class="db-panel-note"><%= fmtHours(_totalHours) %> &middot; 14 hari terakhir</span>
+  </div>
+  <% if (_pts.length > 0) { %>
+    <svg class="db-chart" viewBox="0 0 <%= CW %> <%= CH %>" role="img" aria-label="Jam tayang per hari, 14 hari terakhir">
+      <defs>
+        <linearGradient id="db-chart-fill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.35"/>
+          <stop offset="100%" stop-color="#14b8a6" stop-opacity="0.02"/>
+        </linearGradient>
+      </defs>
+      <% [0.25, 0.5, 0.75, 1].forEach(f => { const gy = CH - PADBOT - f * (CH - PADTOP - PADBOT); %>
+        <line x1="<%= PADX %>" y1="<%= gy %>" x2="<%= CW - PADX %>" y2="<%= gy %>" class="db-chart-grid"/>
+      <% }) %>
+      <path d="<%= _area %>" fill="url(#db-chart-fill)"/>
+      <polyline points="<%= _line %>" fill="none" class="db-chart-line"/>
+      <% _pts.forEach(p => { %>
+        <circle cx="<%= p.x %>" cy="<%= p.y %>" r="3" class="db-chart-dot">
+          <title><%= dayLabel(p.d.day) %>: <%= fmtHours(Number(p.d.hours) || 0) %></title>
+        </circle>
+      <% }) %>
+    </svg>
+    <div class="db-chart-labels">
+      <% _activity.forEach((d, i) => { %>
+        <span class="<%= i % 2 === 1 ? 'db-chart-label-alt' : '' %>"><%= dayLabel(d.day) %></span>
+      <% }) %>
+    </div>
+  <% } %>
+  <% if (_totalHours <= 0) { %>
+    <p class="db-chart-empty">Belum ada aktivitas live 14 hari terakhir.</p>
+  <% } %>
+</section>
+
+<!-- ── System monitor ringkas ── -->
+<section class="db-panel">
+  <div class="db-panel-head">
+    <h2 class="db-panel-title">Server</h2>
+    <% if (disk.percent > 85) { %><span class="db-warn">Disk hampir penuh</span><% } %>
+  </div>
+  <div class="db-sys">
+    <div class="db-metric">
+      <div class="db-metric-label">CPU</div>
+      <div class="db-metric-value" id="sys-cpu"><%= system.cpuPercent %>%</div>
+      <div class="db-bar"><div class="db-bar-fill" id="sys-cpu-bar" style="width: <%= system.cpuPercent %>%"></div></div>
+    </div>
+    <div class="db-metric">
+      <div class="db-metric-label">Memory</div>
+      <div class="db-metric-value" id="sys-mem"><%= fmtMemory(system.usedMem) %> / <%= fmtMemory(system.totalMem) %></div>
+      <div class="db-bar"><div class="db-bar-fill" id="sys-mem-bar" style="width: <%= system.memPercent %>%"></div></div>
+    </div>
+    <div class="db-metric">
+      <div class="db-metric-label">Disk <span id="sys-disk-pct"><%= disk.percent %>%</span></div>
+      <div class="db-metric-value"><span id="sys-disk-used"><%= fmtGB(disk.used) %></span> <span class="db-metric-of">dari <span id="sys-disk-total"><%= fmtGB(disk.total) %></span></span></div>
+      <div class="db-bar"><div class="db-bar-fill" id="sys-disk-bar" style="width: <%= disk.percent %>%"></div></div>
+      <div class="db-metric-sub">bebas <span id="sys-disk-free"><%= fmtGB(disk.free) %></span></div>
+    </div>
+    <div class="db-metric">
+      <div class="db-metric-label">Upload</div>
+      <div class="db-metric-value" id="sys-net-up">—</div>
+      <div class="db-metric-sub">Download <span id="sys-net-down">—</span></div>
+    </div>
+    <div class="db-metric" id="sys-bandwidth-wrap"<%= bw.available ? '' : ' hidden' %>>
+      <div class="db-metric-label">Bandwidth Bulan Ini</div>
+      <div class="db-metric-value" id="sys-bandwidth"><%= bw.available ? fmtBytes(bw.totalBytes) : '' %></div>
+    </div>
+  </div>
+</section>
+
+<!-- ── Recent Streams ── -->
+<section class="db-panel">
+  <div class="db-panel-head">
+    <h2 class="db-panel-title">Stream Terakhir</h2>
+    <% if (typeof historyCount !== 'undefined' && historyCount > 0) { %>
+      <a class="db-panel-link" href="/history">Riwayat (<%= historyCount %>)</a>
     <% } %>
   </div>
-
-  <div class="dash-stat-grid dash-stat-grid-4">
-    <!-- Sesi Live -->
-    <div class="dash-stat-card">
-      <div class="dash-stat-icon<%= _runningCount > 0 ? ' dash-stat-icon-live' : '' %>">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12a7 7 0 0 1 14 0"/><path d="M2 12a10 10 0 0 1 20 0"/><circle cx="12" cy="12" r="2"/></svg>
-      </div>
-      <div class="dash-stat-value"><%= _runningCount %></div>
-      <div class="dash-stat-label">SESI LIVE</div>
-    </div>
-
-    <!-- Terjadwal (Pending) -->
-    <div class="dash-stat-card">
-      <div class="dash-stat-icon">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-      </div>
-      <div class="dash-stat-value"><%= _pendingSchedules %></div>
-      <div class="dash-stat-label">TERJADWAL</div>
-    </div>
-
-    <!-- Video -->
-    <div class="dash-stat-card">
-      <div class="dash-stat-icon">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="M22 7l-6 5 6 5V7z"/></svg>
-      </div>
-      <div class="dash-stat-value"><%= _videoCount %></div>
-      <div class="dash-stat-label">JUMLAH VIDEO</div>
-    </div>
-
-    <!-- Playlist -->
-    <div class="dash-stat-card">
-      <div class="dash-stat-icon">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-      </div>
-      <div class="dash-stat-value"><%= _playlistCount %></div>
-      <div class="dash-stat-label">JUMLAH PLAYLIST</div>
-    </div>
-  </div>
-
-<!-- ── Bottom Row: Akses Cepat + Penggunaan Disk ── -->
-<div class="dash-bottom-grid">
-
-  <!-- Akses Cepat -->
-  <div class="dash-section">
-    <h2 class="dash-section-title">Akses Cepat</h2>
-    <div class="dash-quick-row">
-      <a href="/videos" class="btn-asset-action btn-asset-primary" title="Upload Video">Upload</a>
-      <a href="/streams/single" class="btn-asset-action" title="Buat Live Stream">Buat Live</a>
-      <a href="/schedules" class="btn-asset-action" title="Jadwal Stream">Jadwal</a>
-      <a href="/youtube" class="btn-asset-action" title="YouTube Upload">YouTube</a>
-    </div>
-  </div>
-
-  <!-- Penggunaan Disk -->
-  <div class="dash-section">
-    <div class="dash-section-header">
-      <div>
-        <h2 class="dash-section-title" style="margin-bottom:0.15rem">Penggunaan Disk</h2>
-        <div class="dash-disk-subtitle">Penyimpanan Server</div>
-      </div>
-      <% if (disk.percent > 85) { %><span class="dash-disk-badge dash-disk-badge-warn">Disk hampir penuh</span><% } %>
-    </div>
-
-    <!-- Progress bar -->
-    <div class="dash-disk-bar-wrap">
-      <div class="dash-disk-bar">
-        <div class="dash-disk-bar-fill" id="sys-disk-bar" style="width: <%= disk.percent %>%"></div>
-      </div>
-      <span class="dash-disk-percent" id="sys-disk-pct"><%= disk.percent %>%</span>
-    </div>
-
-    <div class="dash-disk-line">
-      Terpakai <span id="sys-disk-used"><%= fmtGB(disk.used) %></span> dari <span id="sys-disk-total"><%= fmtGB(disk.total) %></span> &middot; bebas <span id="sys-disk-free"><%= fmtGB(disk.free) %></span>
-    </div>
-  </div>
-</div>
-
-<!-- ── System Monitor Row ── -->
-<div class="dash-bottom-grid" style="margin-top: 1rem">
-  <!-- CPU & Memory -->
-  <div class="dash-section">
-    <h2 class="dash-section-title">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
-      System Monitor
-    </h2>
-    <div class="dash-sys-grid">
-      <div class="dash-sys-item">
-        <div class="dash-sys-item-header">
-          <span>CPU</span>
-          <span class="dash-sys-val" id="sys-cpu"><%= system.cpuPercent %>%</span>
+  <% if (_recent.length === 0) { %>
+    <p class="db-empty-line">Belum ada stream. <a href="/streams/single">Buat sekarang</a>.</p>
+  <% } else { %>
+    <div class="db-recent">
+      <% _recent.forEach(s => { %>
+        <div class="db-recent-row">
+          <% if (s.video_thumb && s.video_id) { %>
+            <img src="/videos/<%= s.video_id %>/thumb" alt="" class="db-recent-thumb" loading="lazy">
+          <% } else { %>
+            <span class="db-recent-thumb db-recent-thumb-empty" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="M22 7l-6 5 6 5V7z"/></svg>
+            </span>
+          <% } %>
+          <div class="db-recent-main">
+            <div class="db-recent-name"><%= s.name %></div>
+            <div class="db-recent-sub"><%= s.playlist_name ? 'Playlist: ' + s.playlist_name : (s.video_title || '(video terhapus)') %></div>
+          </div>
+          <span class="db-recent-platform"><%= s.platform ? s.platform.charAt(0).toUpperCase() + s.platform.slice(1) : '' %></span>
+          <span class="db-status db-status-<%= s.status %>"><%= s.status %></span>
+          <span class="db-recent-time">
+            <% if (s.status === 'running' && s.started_at) { %>
+              <span class="stream-timer" data-started-at="<%= s.started_at %>"></span>
+            <% } else { %>
+              <%= _fmtTime(s.started_at || s.created_at) %>
+            <% } %>
+          </span>
+          <span class="db-recent-actions">
+            <% if (s.status === 'running') { %>
+              <form method="POST" action="/streams/<%= s.id %>/stop" class="inline">
+                <button class="btn-icon btn-icon-warn" type="submit" title="Stop" aria-label="Stop <%= s.name %>">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
+                </button>
+              </form>
+            <% } else { %>
+              <form method="POST" action="/streams/<%= s.id %>/start" class="inline">
+                <button class="btn-icon btn-icon-primary" type="submit" title="Start" aria-label="Start <%= s.name %>">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                </button>
+              </form>
+            <% } %>
+            <a href="/streams/<%= s.playlist_id ? 'playlist' : 'single' %>" class="btn-icon" title="Ke menu Live" aria-label="Ke menu Live">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            </a>
+          </span>
         </div>
-        <div class="dash-sys-bar"><div class="dash-sys-bar-fill dash-bar-blue" id="sys-cpu-bar" style="width: <%= system.cpuPercent %>%"></div></div>
-      </div>
-      <div class="dash-sys-item">
-        <div class="dash-sys-item-header">
-          <span>Memory</span>
-          <span class="dash-sys-val" id="sys-mem"><%= fmtMemory(system.usedMem) %> / <%= fmtMemory(system.totalMem) %></span>
-        </div>
-        <div class="dash-sys-bar"><div class="dash-sys-bar-fill dash-bar-green" id="sys-mem-bar" style="width: <%= system.memPercent %>%"></div></div>
-      </div>
+      <% }) %>
     </div>
-  </div>
-
-  <!-- Network & Bandwidth -->
-  <div class="dash-section">
-    <h2 class="dash-section-title">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
-      Network
-    </h2>
-    <div class="dash-net-grid">
-      <div class="dash-net-item">
-        <div class="dash-net-arrow dash-net-up">↑</div>
-        <div>
-          <div class="dash-net-label">Upload</div>
-          <div class="dash-net-speed" id="sys-net-up">—</div>
-        </div>
-      </div>
-      <div class="dash-net-item">
-        <div class="dash-net-arrow dash-net-down">↓</div>
-        <div>
-          <div class="dash-net-label">Download</div>
-          <div class="dash-net-speed" id="sys-net-down">—</div>
-        </div>
-      </div>
-      <div class="dash-net-item">
-        <div class="dash-net-arrow dash-net-bw">⇅</div>
-        <div>
-          <div class="dash-net-label">BW Bulan Ini</div>
-          <div class="dash-net-speed" id="sys-bandwidth"><%= bw.available ? fmtBytes(bw.totalBytes) : 'N/A' %></div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
+  <% } %>
+</section>
 
 <script>
 (function () {
@@ -189,7 +252,7 @@
     const n = Number(bytes) || 0;
     if (n < 1024) return n + ' B';
     if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(2) + ' GB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
     if (n < 1024 * 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
     return (n / 1024 / 1024 / 1024 / 1024).toFixed(2) + ' TB';
   }
@@ -232,7 +295,11 @@
       smoothUpdate(document.getElementById('sys-disk-free'), fmtGB(d.disk.free));
     }
     if (d.bandwidth) {
-      smoothUpdate(document.getElementById('sys-bandwidth'), d.bandwidth.available ? fmtBytes(d.bandwidth.totalBytes) : 'N/A');
+      const wrap = document.getElementById('sys-bandwidth-wrap');
+      if (wrap) wrap.hidden = !d.bandwidth.available;
+      if (d.bandwidth.available) {
+        smoothUpdate(document.getElementById('sys-bandwidth'), fmtBytes(d.bandwidth.totalBytes));
+      }
     }
     if (d.net && d.net.available) {
       smoothUpdate(document.getElementById('sys-net-up'), fmtSpeed(d.net.upload));
@@ -275,9 +342,9 @@
     const h = Math.floor((sec % 86400) / 3600);
     const m = Math.floor((sec % 3600) / 60);
     const s = Math.floor(sec % 60);
-    if (d > 0) return d + 'd ' + h + 'h ' + m + 'm';
-    if (h > 0) return h + 'h ' + m + 'm ' + s + 's';
-    return m + 'm ' + s + 's';
+    if (d > 0) return d + 'd ' + h + 'j ' + m + 'm';
+    if (h > 0) return h + 'j ' + m + 'm ' + s + 'd';
+    return m + 'm ' + s + 'd';
   }
   function update() {
     document.querySelectorAll('.stream-timer[data-started-at]').forEach(el => {
@@ -287,7 +354,7 @@
       const startMs = new Date(iso).getTime();
       if (Number.isNaN(startMs)) return;
       const elapsed = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
-      el.innerHTML = '🔴 <strong>' + fmtDuration(elapsed) + '</strong>';
+      el.textContent = fmtDuration(elapsed);
     });
   }
   if (document.querySelectorAll('.stream-timer').length > 0) {
@@ -296,74 +363,4 @@
   }
 })();
 </script>
-
-<!-- ── Recent Streams ── -->
-<h2 class="dash-section-title" style="margin-top:1.5rem">
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-  Recent Streams
-</h2>
-<% if (recentStreams.length === 0) { %>
-  <div class="dash-section" style="margin-top:0.5rem">
-    <p class="muted">Belum ada stream. <a href="/streams">Buat sekarang</a>.</p>
-  </div>
-<% } else { %>
-  <div class="table-wrap card card-flush" style="margin-top:0.5rem">
-    <table class="table videos-table">
-      <thead><tr>
-        <th class="col-w-thumb"></th>
-        <th class="col-w-title">Stream</th>
-        <th class="col-w-platform">Platform</th>
-        <th class="col-w-status">Status</th>
-        <th class="col-w-actions">Actions</th>
-      </tr></thead>
-      <tbody>
-        <% recentStreams.forEach(s => { %>
-          <tr>
-            <td class="col-thumb">
-              <% if (s.video_thumb && s.video_id) { %>
-                <img src="/videos/<%= s.video_id %>/thumb" alt="" class="video-thumb" loading="lazy" style="width:140px;height:79px">
-              <% } else { %>
-                <div class="video-thumb video-thumb-empty" style="width:140px;height:79px;cursor:default">
-                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="M22 7l-6 5 6 5V7z"/></svg>
-                </div>
-              <% } %>
-            </td>
-            <td class="video-title-cell">
-              <div class="video-title"><%= s.name %></div>
-              <div class="video-meta small muted"><%= s.video_title || '(deleted)' %><%= s.playlist_name ? ' · Playlist: ' + s.playlist_name : '' %></div>
-            </td>
-            <td><%= s.platform.charAt(0).toUpperCase() + s.platform.slice(1) %></td>
-            <td>
-              <span class="badge badge-<%= s.status %>"><%= s.status %></span>
-              <% if (s.status === 'running' && s.started_at) { %>
-                <div class="stream-timer small" data-started-at="<%= s.started_at %>"></div>
-              <% } %>
-            </td>
-            <td class="actions">
-              <% if (s.status === 'running') { %>
-                <form method="POST" action="/streams/<%= s.id %>/stop" class="inline">
-                  <button class="btn-icon btn-icon-warn" type="submit" title="Stop">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
-                  </button>
-                </form>
-              <% } else { %>
-                <form method="POST" action="/streams/<%= s.id %>/start" class="inline">
-                  <button class="btn-icon btn-icon-primary" type="submit" title="Start">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-                  </button>
-                </form>
-              <% } %>
-              <a href="/streams/<%= s.playlist_id ? 'playlist' : 'single' %>" class="btn-icon" title="Go to streams">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-              </a>
-            </td>
-          </tr>
-        <% }) %>
-      </tbody>
-    </table>
-  </div>
-  <% if (typeof historyCount !== 'undefined' && historyCount > 0) { %>
-    <p class="muted small" style="margin-top:0.5rem"><a href="/history">View full history (<%= historyCount %> entries)</a></p>
-  <% } %>
-<% } %>
 <%- include('partials/footer') %>

@@ -35,6 +35,8 @@ const pages = [
       recentStreams: [{ id: 1, name: 'demo', video_title: 'v1', platform: 'youtube',
         status: 'idle', started_at: null, stopped_at: null }],
       nextSchedule: { start_at: '2026-05-12T10:00:00.000Z', stream_name: 'demo' },
+      runningStreams: [{ id: 1, name: 'demo', platform: 'youtube', started_at: '2026-05-11T09:00:00.000Z', playlist_id: null, video_title: 'v1', playlist_name: null }],
+      activity14: Array.from({ length: 14 }, (_, i) => ({ day: '2026-05-' + String(i + 1).padStart(2, '0'), hours: i % 3 })),
       system: {
         cpuPercent: 23, cpuCount: 4, loadAvg: [0.92, 0.85, 0.78],
         totalMem: 8*1024*1024*1024, usedMem: 3.2*1024*1024*1024,
@@ -191,15 +193,6 @@ const pages = [
         status: 'uploaded', last_error: null,
         created_at: '2026-05-13 10:00:00',
       }],
-    },
-  },
-  {
-    name: 'audio-mastering',
-    file: 'audio-mastering.ejs',
-    locals: {
-      ...common,
-      currentUser: { id: 1, username: 'admin' },
-      folders: [],
     },
   },
   {

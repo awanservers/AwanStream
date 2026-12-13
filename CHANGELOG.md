@@ -9,6 +9,14 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-14
+
+### Removed
+- **Audio Mastering dihapus bersih** (tidak kepakai): view/service/route/fungsi AI/tombol dibuang, CDN wavesurfer ikut hilang.
+
+### Changed - Beranda papan kendali
+- Struktur baru: baris status live/jadwal terdekat, strip ringkasan satu baris, chart jam tayang 14 hari (SVG server-render tanpa library), panel server ringkas (CPU/RAM/disk/network, bandwidth hanya bila ada data), stream terakhir daftar ringkas. Logo dan menu aktif sidebar disamakan aksen teal-cyan.
+
 ## [0.2.7] - 2026-12-14
 
 ### Removed

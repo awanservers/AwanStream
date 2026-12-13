@@ -12,7 +12,6 @@ const downloader = require('./src/downloader');
 const scheduler = require('./src/scheduler');
 const audioManager = require('./src/audioManager');
 const audioNormalizerService = require('./src/services/audioNormalizerService');
-const audioMasteringService = require('./src/services/audioMasteringService');
 const youtubeManager = require('./src/youtubeManager');
 const youtubeUploader = require('./src/youtubeUploader');
 const chunkUpload = require('./src/chunkUpload');
@@ -268,6 +267,36 @@ app.get('/', requireAuth, (req, res) => {
     ORDER BY s.created_at DESC LIMIT 5
   `).all().map(toClientStream); // never hand the raw stream_key to a view
 
+  // Streams live right now, for the dashboard status bar. Select only the
+  // columns the view needs — stream_key never leaves the server.
+  const runningStreams = db.prepare(`
+    SELECT s.id, s.name, s.platform, s.started_at, s.playlist_id,
+           v.title AS video_title, p.name AS playlist_name
+    FROM streams s
+    LEFT JOIN videos v ON v.id=s.video_id
+    LEFT JOIN playlists p ON p.id=s.playlist_id
+    WHERE s.status='running'
+    ORDER BY s.started_at ASC
+  `).all();
+
+  // Live hours per day, last 14 days (UTC dates, matching how
+  // stream_history.started_at is stored), for the activity chart.
+  const activityRows = db.prepare(`
+    SELECT date(started_at) AS day,
+           COALESCE(SUM(duration_seconds), 0) AS seconds
+    FROM stream_history
+    WHERE started_at IS NOT NULL
+      AND date(started_at) >= date('now', '-13 days')
+    GROUP BY date(started_at)
+  `).all();
+  const secondsByDay = new Map(activityRows.map((r) => [r.day, r.seconds]));
+  const activity14 = [];
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86400000);
+    const day = d.toISOString().slice(0, 10);
+    activity14.push({ day, hours: (secondsByDay.get(day) || 0) / 3600 });
+  }
+
   // Next pending schedule.
   const nextSchedule = db.prepare(`
     SELECT sc.start_at, s.name AS stream_name
@@ -306,6 +335,7 @@ app.get('/', requireAuth, (req, res) => {
   res.render('dashboard', {
     videoCount, readyCount, streamCount, runningCount, idleCount,
     pendingSchedules, historyCount, totalBytes, recentStreams, nextSchedule,
+    runningStreams, activity14,
     audioCount, playlistCount,
     system: { cpuPercent, cpuCount, loadAvg, totalMem, usedMem, memPercent, uptime, disk, bandwidth },
   });
@@ -579,7 +609,6 @@ async function shutdown(signal) {
     { name: 'streamManager', fn: () => streamManager.shutdown && streamManager.shutdown() },
     { name: 'audioManager', fn: () => audioManager.shutdown && audioManager.shutdown() },
     { name: 'audioNormalizerService', fn: () => audioNormalizerService.shutdown && audioNormalizerService.shutdown() },
-    { name: 'audioMasteringService', fn: () => audioMasteringService.shutdown && audioMasteringService.shutdown() },
   ];
 
   await Promise.allSettled(serviceShutdowns.map(async ({ name, fn }) => {

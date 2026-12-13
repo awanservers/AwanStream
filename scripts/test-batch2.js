@@ -147,22 +147,10 @@ async function runTests() {
   {
     const audioManager = require('../src/audioManager');
     const normalizerService = require('../src/services/audioNormalizerService');
-    const masteringService = require('../src/services/audioMasteringService');
 
     check('audioManager exports shutdown', typeof audioManager.shutdown === 'function');
     check('audioNormalizerService exports shutdown', typeof normalizerService.shutdown === 'function');
-    check('audioMasteringService exports shutdown', typeof masteringService.shutdown === 'function');
 
-    // Test mastering temp file cleanup
-    const tempMasterIn = path.join(__dirname, '..', 'public', 'uploads', 'audio', `test_master_in_${Date.now()}.mp3`);
-    const tempMasterOut = path.join(__dirname, '..', 'public', 'uploads', 'audio', `test_master_out_${Date.now()}.mp3`);
-    fs.writeFileSync(tempMasterIn, 'dummy in');
-    fs.writeFileSync(tempMasterOut, 'dummy out');
-
-    check('mastering temp files created', fs.existsSync(tempMasterIn) && fs.existsSync(tempMasterOut));
-    if (fs.existsSync(tempMasterIn)) fs.unlinkSync(tempMasterIn);
-    if (fs.existsSync(tempMasterOut)) fs.unlinkSync(tempMasterOut);
-    check('mastering temp files unlinked', !fs.existsSync(tempMasterIn) && !fs.existsSync(tempMasterOut));
   }
 
   // ---------------------------------------------------------------------------
@@ -173,7 +161,6 @@ async function runTests() {
     const streamManager = require('../src/streamManager');
     const audioManager = require('../src/audioManager');
     const normalizerService = require('../src/services/audioNormalizerService');
-    const masteringService = require('../src/services/audioMasteringService');
 
     // One service that deliberately throws
     const faultyService = {
@@ -184,7 +171,6 @@ async function runTests() {
       { name: 'streamManager', fn: () => streamManager.shutdown() },
       { name: 'audioManager', fn: () => audioManager.shutdown() },
       { name: 'normalizerService', fn: () => normalizerService.shutdown() },
-      { name: 'masteringService', fn: () => masteringService.shutdown() },
       { name: 'faultyService', fn: () => faultyService.shutdown() },
     ];
 
@@ -192,21 +178,20 @@ async function runTests() {
     const rejected = results.filter(r => r.status === 'rejected');
     const fulfilled = results.filter(r => r.status === 'fulfilled');
 
-    check('Promise.allSettled handled all services (4 fulfilled, 1 rejected)',
-      fulfilled.length === 4 && rejected.length === 1);
-    check('Faulty service error did not prevent other 4 services from completing',
-      fulfilled.length === 4);
+    check('Promise.allSettled handled all services (3 fulfilled, 1 rejected)',
+      fulfilled.length === 3 && rejected.length === 1);
+    check('Faulty service error did not prevent other 3 services from completing',
+      fulfilled.length === 3);
 
     // Call shutdown a second time to verify complete idempotency across all services
     const secondResults = await Promise.allSettled([
       streamManager.shutdown(),
       audioManager.shutdown(),
       normalizerService.shutdown(),
-      masteringService.shutdown(),
     ]);
 
     const secondAllFulfilled = secondResults.every(r => r.status === 'fulfilled');
-    check('All 4 real services shut down cleanly and idempotently on second call', secondAllFulfilled);
+    check('All 3 real services shut down cleanly and idempotently on second call', secondAllFulfilled);
   }
 
   // ---------------------------------------------------------------------------
@@ -216,7 +201,6 @@ async function runTests() {
   {
     const streamManager = require('../src/streamManager');
     const audioNormalizer = require('../src/services/audioNormalizerService');
-    const audioMastering = require('../src/services/audioMasteringService');
 
     // streamManager.startStream should reject
     let smRejected = false;
@@ -232,10 +216,6 @@ async function runTests() {
     check('audioNormalizer.startNormalization rejects during/after shutdown',
       normResult && normResult.ok === false && /shutting down/i.test(normResult.error));
 
-    // audioMastering.exportMastered should reject
-    const masterResult = await audioMastering.exportMastered({ filePath: '/dummy' });
-    check('audioMastering.exportMastered rejects during/after shutdown',
-      masterResult && masterResult.ok === false && /shutting down/i.test(masterResult.error));
   }
 
   // ---------------------------------------------------------------------------
