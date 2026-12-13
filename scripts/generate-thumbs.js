@@ -7,7 +7,7 @@
 const path = require('path');
 const fs = require('fs');
 const { db, ensureSchema } = require('../src/db');
-const transcoder = require('../src/transcoder');
+const videoProbe = require('../src/videoProbe');
 
 ensureSchema();
 
@@ -36,7 +36,7 @@ for (const v of videos) {
     continue;
   }
 
-  const thumb = transcoder.generateThumbnail(videoPath, v.id);
+  const thumb = videoProbe.generateThumbnail(videoPath, v.id);
   if (thumb) {
     db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, v.id);
     console.log(`OK id=${v.id} — ${thumb}`);

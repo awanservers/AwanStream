@@ -4,7 +4,7 @@ const { ensureSchema } = require('../src/db');
 ensureSchema();
 console.log('schema OK');
 require('../src/streamManager');
-require('../src/transcoder');
+require('../src/videoProbe');
 require('../src/downloader');
 require('../src/scheduler');
 require('../src/audioManager');

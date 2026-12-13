@@ -1,9 +1,9 @@
 // Unified URL downloader. Detects source (Google Drive, Mega, MediaFire, direct)
-// and downloads to public/uploads/. Pattern mirrors transcoder.js (Map jobs, progress).
+// and downloads to public/uploads/. In-memory jobs Map with progress polling.
 const fs = require('fs');
 const path = require('path');
 const { db } = require('./db');
-const transcoder = require('./transcoder');
+const videoProbe = require('./videoProbe');
 const diskCheck = require('./diskCheck');
 const { parseImportUrl, safeGet } = require('./urlGuard');
 
@@ -308,19 +308,25 @@ async function start(rawUrl, title, folderId = null) {
       // Verify the payload really is a video before calling it uploaded —
       // an HTML error page or truncated file must not enter the library.
       const stats = fs.statSync(destPath);
-      const info = transcoder.probeVideoInfo(destPath);
+      const info = videoProbe.probeVideoInfo(destPath);
       if (!info.width || !info.duration) {
         throw new Error('File hasil download bukan video yang valid.');
       }
+      // Same readiness check as upload: compliant files are ready as-is.
+      const autoReady = info.videoCodec === 'h264' &&
+        (!info.audioCodec || info.audioCodec === 'aac') &&
+        info.gopSeconds != null && info.gopSeconds <= 2.5;
       db.prepare(`UPDATE videos
-        SET size_bytes=?, status='uploaded', duration_seconds=?,
+        SET size_bytes=?, status=?, duration_seconds=?,
             src_width=?, src_height=?, src_fps=?, has_audio=?,
-            gop_seconds=?, video_bitrate_kbps=?
+            gop_seconds=?, video_bitrate_kbps=?, video_codec=?, audio_codec=?
         WHERE id=?`)
-        .run(stats.size, info.duration, info.width, info.height, info.fps,
-          info.audioCodec ? 1 : 0, info.gopSeconds, info.videoBitrateKbps, videoId);
+        .run(stats.size, autoReady ? 'ready' : 'uploaded', info.duration,
+          info.width, info.height, info.fps,
+          info.audioCodec ? 1 : 0, info.gopSeconds, info.videoBitrateKbps,
+          info.videoCodec, info.audioCodec, videoId);
       try {
-        const thumb = transcoder.generateThumbnail(destPath, videoId);
+        const thumb = videoProbe.generateThumbnail(destPath, videoId);
         if (thumb) db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, videoId);
       } catch (_) {}
       progress.status = 'done';

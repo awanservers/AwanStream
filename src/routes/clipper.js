@@ -4,7 +4,7 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const multer = require('multer');
 const { db } = require('../db');
-const transcoder = require('../transcoder');
+const videoProbe = require('../videoProbe');
 const aiService = require('../aiService');
 const diskCheck = require('../diskCheck');
 const { terminateProcess } = require('../processUtils');
@@ -175,17 +175,18 @@ router.post('/upload', (req, res, next) => {
     // Probe in background, but immediately return ID to client
     setImmediate(() => {
       try {
-        const info = transcoder.probeVideoInfo(filePath);
+        const info = videoProbe.probeVideoInfo(filePath);
         if (info.duration || info.width || info.height || info.fps) {
           db.prepare(`UPDATE videos SET duration_seconds=?, src_width=?, src_height=?, src_fps=?, has_audio=?,
-            gop_seconds=?, video_bitrate_kbps=? WHERE id=?`)
+            gop_seconds=?, video_bitrate_kbps=?, video_codec=?, audio_codec=? WHERE id=?`)
             .run(info.duration, info.width, info.height, info.fps,
-              info.audioCodec ? 1 : 0, info.gopSeconds, info.videoBitrateKbps, videoId);
+              info.audioCodec ? 1 : 0, info.gopSeconds, info.videoBitrateKbps,
+              info.videoCodec, info.audioCodec, videoId);
         }
         db.prepare("UPDATE videos SET status='ready' WHERE id=?").run(videoId);
       } catch (_) {}
       try {
-        const thumb = transcoder.generateThumbnail(filePath, videoId);
+        const thumb = videoProbe.generateThumbnail(filePath, videoId);
         if (thumb) db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, videoId);
       } catch (_) {}
     });
@@ -342,21 +343,23 @@ router.post('/save-library', express.json(), async (req, res) => {
     fs.copyFileSync(srcPath, destPath);
 
     // Probe clip metadata
-    const info = transcoder.probeVideoInfo(destPath);
+    const info = videoProbe.probeVideoInfo(destPath);
     const finalTitle = uniqueTitle(title);
 
     const result = db.prepare(`INSERT INTO videos
-      (title, filename, size_bytes, duration_seconds, src_width, src_height, src_fps, status, has_audio)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?)`)
+      (title, filename, size_bytes, duration_seconds, src_width, src_height, src_fps, status, has_audio,
+       gop_seconds, video_bitrate_kbps, video_codec, audio_codec)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?)`)
       .run(finalTitle, libraryFilename, fs.statSync(destPath).size, info.duration || null,
-        info.width || null, info.height || null, info.fps || null, info.audioCodec ? 1 : 0);
+        info.width || null, info.height || null, info.fps || null, info.audioCodec ? 1 : 0,
+        info.gopSeconds, info.videoBitrateKbps, info.videoCodec, info.audioCodec);
 
     const videoId = result.lastInsertRowid;
 
     // Generate thumbnail in background
     setImmediate(() => {
       try {
-        const thumb = transcoder.generateThumbnail(destPath, videoId);
+        const thumb = videoProbe.generateThumbnail(destPath, videoId);
         if (thumb) db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, videoId);
       } catch (_) {}
     });

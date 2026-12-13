@@ -28,7 +28,7 @@ function ensureSchema() {
       src_width INTEGER,
       src_height INTEGER,
       src_fps REAL,
-      status TEXT NOT NULL DEFAULT 'uploaded', -- uploaded | transcoding | ready | error
+      status TEXT NOT NULL DEFAULT 'uploaded', -- uploaded | ready | error (legacy 'transcoding' reset below)
       last_error TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
@@ -234,8 +234,8 @@ function ensureSchema() {
       db.exec(`ALTER TABLE videos ADD COLUMN ${name} ${type} DEFAULT ${def}`);
     }
   };
-  // New column. Existing rows are raw uploads that have NOT been prepared yet,
-  // so mark them as 'uploaded' (not 'ready') to reflect the actual file state.
+  // Existing rows are raw uploads, so mark them as 'uploaded' (not 'ready')
+  // to reflect the actual file state.
   addv('status', 'TEXT NOT NULL', "'uploaded'");
   addv('last_error', 'TEXT', 'NULL');
   addv('duration_seconds', 'REAL', 'NULL');
@@ -248,6 +248,11 @@ function ensureSchema() {
   addv('has_audio', 'INTEGER', 'NULL');
   addv('gop_seconds', 'REAL', 'NULL');         // measured keyframe interval (sec)
   addv('video_bitrate_kbps', 'INTEGER', 'NULL'); // measured average video bitrate
+  addv('video_codec', 'TEXT', 'NULL'); // probed codec_name, e.g. h264/hevc
+  addv('audio_codec', 'TEXT', 'NULL'); // probed codec_name, e.g. aac/mp3
+  // Re-encode was removed: rows stuck mid-encode from an older
+  // version go back to 'uploaded' so the readiness badge explains them.
+  try { db.exec("UPDATE videos SET status='uploaded' WHERE status='transcoding'"); } catch (_) {}
 
   // Playlist migrations.
   const pcols = db.prepare('PRAGMA table_info(playlists)').all().map((c) => c.name);

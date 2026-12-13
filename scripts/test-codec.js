@@ -1,7 +1,7 @@
 // Test codec validation against all uploaded mp4 files.
 const fs = require('fs');
 const path = require('path');
-const t = require('../src/transcoder');
+const t = require('../src/videoProbe');
 const dir = path.join(__dirname, '..', 'public', 'uploads');
 const files = fs.readdirSync(dir).filter(f => /\.(mp4|mkv|mov|flv|ts|webm)$/i.test(f));
 if (files.length === 0) { console.log('No video files found.'); process.exit(0); }

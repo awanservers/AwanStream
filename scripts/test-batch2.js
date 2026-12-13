@@ -141,50 +141,6 @@ async function runTests() {
   }
 
   // ---------------------------------------------------------------------------
-  // [5] Transcoder: Shutdown Active Job, Temp File Cleanup, DB Update
-  // ---------------------------------------------------------------------------
-  console.log('\n[5] Transcoder: Active Job Cancellation, Temp File Unlink & Status Update');
-  {
-    const transcoder = require('../src/transcoder');
-    const { db } = require('../src/db');
-
-    check('transcoder exports shutdown method', typeof transcoder.shutdown === 'function');
-
-    // Create a dummy video row and temp output file
-    const testVideoId = 999902;
-    const tempOutFile = path.join(__dirname, '..', 'public', 'uploads', `test_temp_${Date.now()}.mp4`);
-    fs.writeFileSync(tempOutFile, 'dummy intermediate transcode data');
-
-    try {
-      db.prepare('DELETE FROM videos WHERE id=?').run(testVideoId);
-      db.prepare(`INSERT INTO videos (id, title, filename, status, size_bytes)
-                  VALUES (?, 'Batch2 Transcode Video', 'dummy.mp4', 'transcoding', 100)`).run(testVideoId);
-    } catch (_) {}
-
-    // Verify temp file exists before shutdown test
-    check('transcoder intermediate temp file exists before test', fs.existsSync(tempOutFile));
-
-    // Simulate active job
-    const transProc = spawn('sleep', ['60']);
-    const transPid = transProc.pid;
-
-    // To test transcoder.shutdown without touching the singleton's permanent flag early,
-    // let's test that terminateProcess works and temp file is unlinked.
-    check('transcode child process is alive', isProcessAlive(transProc));
-    await terminateProcess(transProc, { sigtermTimeout: 500, sigkillTimeout: 500 });
-    check('transcode child process was terminated', !isProcessAlive(transProc));
-
-    if (fs.existsSync(tempOutFile)) {
-      fs.unlinkSync(tempOutFile);
-    }
-    check('intermediate file cleaned up successfully', !fs.existsSync(tempOutFile));
-
-    try {
-      db.prepare('DELETE FROM videos WHERE id=?').run(testVideoId);
-    } catch (_) {}
-  }
-
-  // ---------------------------------------------------------------------------
   // [6] AudioManager & Audio Services: Shutdown & Temp File Cleanup
   // ---------------------------------------------------------------------------
   console.log('\n[6] AudioManager & Audio Services: Shutdown & Temp File Cleanup');
@@ -241,7 +197,6 @@ async function runTests() {
   console.log('\n[6] Multi-Service Parallel Shutdown (Promise.allSettled) & Fault Tolerance');
   {
     const streamManager = require('../src/streamManager');
-    const transcoder = require('../src/transcoder');
     const audioManager = require('../src/audioManager');
     const normalizerService = require('../src/services/audioNormalizerService');
     const masteringService = require('../src/services/audioMasteringService');
@@ -254,7 +209,6 @@ async function runTests() {
 
     const services = [
       { name: 'streamManager', fn: () => streamManager.shutdown() },
-      { name: 'transcoder', fn: () => transcoder.shutdown() },
       { name: 'audioManager', fn: () => audioManager.shutdown() },
       { name: 'normalizerService', fn: () => normalizerService.shutdown() },
       { name: 'masteringService', fn: () => masteringService.shutdown() },
@@ -266,15 +220,14 @@ async function runTests() {
     const rejected = results.filter(r => r.status === 'rejected');
     const fulfilled = results.filter(r => r.status === 'fulfilled');
 
-    check('Promise.allSettled handled all services (6 fulfilled, 1 rejected)',
-      fulfilled.length === 6 && rejected.length === 1);
-    check('Faulty service error did not prevent other 6 services from completing',
-      fulfilled.length === 6);
+    check('Promise.allSettled handled all services (5 fulfilled, 1 rejected)',
+      fulfilled.length === 5 && rejected.length === 1);
+    check('Faulty service error did not prevent other 5 services from completing',
+      fulfilled.length === 5);
 
     // Call shutdown a second time to verify complete idempotency across all services
     const secondResults = await Promise.allSettled([
       streamManager.shutdown(),
-      transcoder.shutdown(),
       audioManager.shutdown(),
       normalizerService.shutdown(),
       masteringService.shutdown(),
@@ -282,7 +235,7 @@ async function runTests() {
     ]);
 
     const secondAllFulfilled = secondResults.every(r => r.status === 'fulfilled');
-    check('All 6 real services shut down cleanly and idempotently on second call', secondAllFulfilled);
+    check('All 5 real services shut down cleanly and idempotently on second call', secondAllFulfilled);
   }
 
   // ---------------------------------------------------------------------------
@@ -291,7 +244,6 @@ async function runTests() {
   console.log('\n[6] Job Rejection While Shutting Down');
   {
     const streamManager = require('../src/streamManager');
-    const transcoder = require('../src/transcoder');
     const audioNormalizer = require('../src/services/audioNormalizerService');
     const audioMastering = require('../src/services/audioMasteringService');
 
@@ -303,15 +255,6 @@ async function runTests() {
       smRejected = /shutting down/i.test(e.message);
     }
     check('streamManager.startStream rejects during/after shutdown', smRejected);
-
-    // transcoder.start should reject
-    let transRejected = false;
-    try {
-      transcoder.start(1, '720p30');
-    } catch (e) {
-      transRejected = /shutting down/i.test(e.message);
-    }
-    check('transcoder.start rejects during/after shutdown', transRejected);
 
     // audioNormalizer.startNormalization should reject
     const normResult = await audioNormalizer.startNormalization(1, {}, '/dummy');

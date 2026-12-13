@@ -1,6 +1,6 @@
 // One-shot fix: reset any pre-existing video row that was auto-labelled 'ready'
-// during the migration. Those files were never actually transcoded by
-// Prepare, so their real state is 'uploaded'.
+// during the migration. Those files were never actually checked, so their
+// real state is 'uploaded'.
 const { db, ensureSchema } = require('../src/db');
 ensureSchema();
 

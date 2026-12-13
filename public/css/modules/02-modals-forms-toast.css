@@ -257,17 +257,6 @@ dialog.modal.modal-xl {
 .badge-btn:focus { outline: none; }
 
 
-/* Source info row in Prepare modal */
-.src-info {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  padding: 0.5rem 0.75rem;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  margin-bottom: 0.75rem;
-}
 
 
 /* ----- Dashboard stat cards ----- */

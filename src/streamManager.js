@@ -158,8 +158,8 @@ function startStream(stream, videoPath, audioPath) {
       videoHasAudio = vidRow.has_audio === 1;
     } else {
       try {
-        const transcoder = require('./transcoder');
-        const info = transcoder.probeVideoInfo(videoPath);
+        const videoProbe = require('./videoProbe');
+        const info = videoProbe.probeVideoInfo(videoPath);
         videoHasAudio = !!info.audioCodec;
         // Cache result so subsequent starts skip the probe.
         if (vidRow) {

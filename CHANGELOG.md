@@ -9,6 +9,14 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-14
+
+### Removed
+- **Prepare (encode ulang) dihapus** atas keputusan pemilik: panel cukup mengecek kesiapan video (probe codec/GOP/bitrate + badge alasan), tanpa transcode. Video H.264+AAC+GOP <=2,5 detik otomatis ready; yang tidak lolos ditandai BELUM READY dengan alasan dan arahan konversi di luar panel. transcoder.js menjadi videoProbe.js.
+
+### Fixed
+- Badge kesiapan kini ikut menilai codec (kolom video_codec/audio_codec baru), bukan hanya GOP/bitrate; baris lama tanpa data codec tidak lagi diklaim ready. Import URL kini auto-ready bila compliant.
+
 ## [0.2.4] - 2026-12-14
 
 ### Removed

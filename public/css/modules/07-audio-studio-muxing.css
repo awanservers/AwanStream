@@ -2480,7 +2480,7 @@ dialog.modal {
   color: #e5484d !important;
 }
 
-/* Teks hanya untuk pembaca layar / penanda tombol ikon (mis. Prepare) */
+/* Teks hanya untuk pembaca layar / penanda tombol ikon */
 .sr-only {
   position: absolute;
   width: 1px;

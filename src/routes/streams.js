@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { db } = require('../db');
 const streamManager = require('../streamManager');
-const transcoder = require('../transcoder');
+const videoProbe = require('../videoProbe');
 const audioManager = require('../audioManager');
 const { parseLocalToUTC } = require('../timezone');
 const { scalar, toIntOrNull } = require('../inputUtils');
@@ -296,7 +296,7 @@ router.post('/', (req, res) => {
     }
     if (!stream.re_encode) {
       const videoPath = path.join(uploadDir, video.filename);
-      const check = transcoder.validateCodec(videoPath);
+      const check = videoProbe.validateCodec(videoPath);
       if (!check.ok) {
         const msg = check.issues.join(' ');
         return res.redirect('/streams?error=' + encodeURIComponent(msg));
@@ -327,7 +327,7 @@ router.post('/:id/start', (req, res) => {
 
   if (!stream.re_encode) {
     const videoPath = path.join(uploadDir, video.filename);
-    const check = transcoder.validateCodec(videoPath);
+    const check = videoProbe.validateCodec(videoPath);
     if (!check.ok) {
       const msg = check.issues.join(' ');
       return res.redirect(back + '?error=' + encodeURIComponent(msg));

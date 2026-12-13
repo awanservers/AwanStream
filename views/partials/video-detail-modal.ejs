@@ -335,14 +335,15 @@ function escapeHtml(value) {
               ${issues.map(iss => `<li>${escapeHtml(iss)}</li>`).join('')}
             </ul>
           </div>`;
+      } else {
         readinessHTML = `
           <div class="alert alert-warning" style="margin: 0; background: rgba(245, 158, 11, 0.1); border-left: 4px solid #f59e0b; color: #fbbf24; border-radius: 6px; padding: 0.75rem 1rem;">
-            <strong style="display: block; margin-bottom: 0.25rem;">⚠ Butuh Prepare / Transcode:</strong>
+            <strong style="display: block; margin-bottom: 0.25rem;">⚠ Belum siap stream:</strong>
             <ul style="margin: 0; padding-left: 1.25rem; font-size: 0.9rem;">
               ${issues.map(iss => `<li>${escapeHtml(iss)}</li>`).join('')}
             </ul>
             <div style="margin-top: 0.5rem; font-size: 0.85rem; opacity: 0.9;">
-              Gunakan tombol <strong>Prepare</strong> di perpustakaan video untuk mengonversinya secara otomatis.
+              Konversi ke H.264 + AAC, GOP 2 detik dulu di luar panel, lalu upload ulang.
             </div>
           </div>`;
       }

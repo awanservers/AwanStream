@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
 const { db } = require('../db');
-const transcoder = require('../transcoder');
+const videoProbe = require('../videoProbe');
 const downloader = require('../downloader');
 const chunkUpload = require('../chunkUpload');
 const youtubeManager = require('../youtubeManager');
@@ -105,7 +105,7 @@ router.get('/', (req, res) => {
     if (v.status === 'ready') {
       v._readiness = { level: 'ready', reasons: ['stream-ready'] };
     } else if (v.status === 'uploaded') {
-      v._readiness = transcoder.assessStreamReadiness(v);
+      v._readiness = videoProbe.assessStreamReadiness(v);
     } else {
       v._readiness = null;
     }
@@ -120,7 +120,6 @@ router.get('/', (req, res) => {
     allVideosCount, videos, folders, currentFolder, unfolderedCount,
     folderFilter: req.query.folder || '',
     page, perPage, totalPages, totalCount,
-    presets: transcoder.presets(),
     youtubeConnected,
     error: req.query.error || null,
     notice: req.query.notice || null,
@@ -153,15 +152,16 @@ router.post('/upload', (req, res) => {
     // Probe + thumbnail in background after response is sent.
     setImmediate(() => {
       try {
-        const info = transcoder.probeVideoInfo(uploadedPath);
+        const info = videoProbe.probeVideoInfo(uploadedPath);
         if (info.duration || info.width || info.height || info.fps || info.audioCodec !== undefined) {
           db.prepare(`UPDATE videos SET duration_seconds=?, src_width=?, src_height=?, src_fps=?, has_audio=?,
-            gop_seconds=?, video_bitrate_kbps=? WHERE id=?`)
+            gop_seconds=?, video_bitrate_kbps=?, video_codec=?, audio_codec=? WHERE id=?`)
             .run(info.duration, info.width, info.height, info.fps,
-              info.audioCodec ? 1 : 0, info.gopSeconds, info.videoBitrateKbps, videoId);
+              info.audioCodec ? 1 : 0, info.gopSeconds, info.videoBitrateKbps,
+              info.videoCodec, info.audioCodec, videoId);
         }
         // Auto-ready: if codec is H.264 + AAC and GOP ≤ 2.5s, mark as ready
-        // immediately so user can stream without Prepare.
+        // immediately so user can stream it as-is.
         const isH264 = info.videoCodec === 'h264';
         const isAac = !info.audioCodec || info.audioCodec === 'aac';
         const gopOk = info.gopSeconds != null && info.gopSeconds <= 2.5;
@@ -171,11 +171,11 @@ router.post('/upload', (req, res) => {
         }
       } catch (_) {}
       try {
-        const thumb = transcoder.generateThumbnail(uploadedPath, videoId);
+        const thumb = videoProbe.generateThumbnail(uploadedPath, videoId);
         if (thumb) db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, videoId);
       } catch (_) {}
     });
-    const back = folderId ? '/videos?folder=' + folderId + '&notice=Upload+complete.+Use+Prepare+to+make+it+stream-ready.' : '/videos?notice=Upload+complete.+Use+Prepare+to+make+it+stream-ready.';
+    const back = folderId ? '/videos?folder=' + folderId + '&notice=Upload+selesai.+Video+dicek+otomatis%3A+yang+sesuai+langsung+ready.' : '/videos?notice=Upload+selesai.+Video+dicek+otomatis%3A+yang+sesuai+langsung+ready.';
     res.redirect(back);
   });
 });
@@ -283,12 +283,13 @@ router.post('/chunked/:uploadId/finalize', express.json(), (req, res) => {
     // Probe + thumbnail in background.
     setImmediate(() => {
       try {
-        const info = transcoder.probeVideoInfo(filePath);
+        const info = videoProbe.probeVideoInfo(filePath);
         if (info.duration || info.width || info.height || info.fps) {
           db.prepare(`UPDATE videos SET duration_seconds=?, src_width=?, src_height=?, src_fps=?, has_audio=?,
-            gop_seconds=?, video_bitrate_kbps=? WHERE id=?`)
+            gop_seconds=?, video_bitrate_kbps=?, video_codec=?, audio_codec=? WHERE id=?`)
             .run(info.duration, info.width, info.height, info.fps,
-              info.audioCodec ? 1 : 0, info.gopSeconds, info.videoBitrateKbps, videoId);
+              info.audioCodec ? 1 : 0, info.gopSeconds, info.videoBitrateKbps,
+              info.videoCodec, info.audioCodec, videoId);
         }
         // Auto-ready: if codec is H.264 + AAC and GOP ≤ 2.5s, mark as ready.
         const isH264 = info.videoCodec === 'h264';
@@ -300,7 +301,7 @@ router.post('/chunked/:uploadId/finalize', express.json(), (req, res) => {
         }
       } catch (_) {}
       try {
-        const thumb = transcoder.generateThumbnail(filePath, videoId);
+        const thumb = videoProbe.generateThumbnail(filePath, videoId);
         if (thumb) db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, videoId);
       } catch (_) {}
     });
@@ -316,38 +317,13 @@ router.delete('/chunked/:uploadId', (req, res) => {
   res.json({ ok: true });
 });
 
-router.get('/:id/progress', (req, res) => {
-  const id = Number(req.params.id);
-  const video = db.prepare('SELECT id, status, last_error, duration_seconds FROM videos WHERE id=?').get(id);
-  if (!video) return res.status(404).json({ error: 'not_found' });
-  const progress = transcoder.getProgress(id);
-  res.json({
-    status: video.status,
-    last_error: video.last_error,
-    duration: video.duration_seconds,
-    running: Boolean(progress),
-    percent: progress ? progress.percent : (video.status === 'ready' ? 100 : null),
-    time: progress ? progress.time : null,
-    speed: progress ? progress.speed : null,
-    fps: progress ? progress.fps : null,
-  });
-});
-
-// Unified status endpoint used by the transcode detail modal. Combines the
-// per-job progress snapshot with a log tail so the modal only needs one poll
-// per interval.
+// Lightweight status endpoint (clipper reads duration from here).
 router.get('/:id/status', (req, res) => {
   const id = Number(req.params.id);
   const video = db.prepare(`SELECT id, title, status, last_error, duration_seconds,
-    src_width, src_height, src_fps FROM videos WHERE id=?`).get(id);
+    src_width, src_height, src_fps, video_codec, audio_codec, gop_seconds
+    FROM videos WHERE id=?`).get(id);
   if (!video) return res.status(404).json({ error: 'not_found' });
-  const progress = transcoder.getProgress(id);
-  // Estimate remaining seconds when we have both duration and current time+speed.
-  let eta = null;
-  if (progress && progress.duration && progress.time && progress.speed) {
-    const remainingVideo = Math.max(0, progress.duration - progress.time);
-    eta = progress.speed > 0 ? remainingVideo / progress.speed : null;
-  }
   res.json({
     id: video.id,
     title: video.title,
@@ -357,13 +333,9 @@ router.get('/:id/status', (req, res) => {
     src_width: video.src_width,
     src_height: video.src_height,
     src_fps: video.src_fps,
-    running: Boolean(progress),
-    percent: progress ? progress.percent : (video.status === 'ready' ? 100 : null),
-    time: progress ? progress.time : null,
-    speed: progress ? progress.speed : null,
-    fps: progress ? progress.fps : null,
-    eta_seconds: eta,
-    log_tail: transcoder.tailLog(id, 60),
+    readiness: video.status === 'ready'
+      ? { level: 'ready', reasons: ['stream-ready'] }
+      : videoProbe.assessStreamReadiness(video),
   });
 });
 
@@ -396,40 +368,10 @@ router.get('/download/:jobId/progress', (req, res) => {
   res.json(progress);
 });
 
-router.post('/:id/prepare', (req, res) => {
-  try {
-    const preset = (req.body.preset || '1080p30').trim();
-    const x264Preset = (req.body.x264_preset || 'medium').trim();
-    // Estimate disk need: prepare writes a new file alongside the source,
-    // then renames over it. Peak usage = source size + output size. Output
-    // can be larger than source for low-bitrate sources up-encoded; use 1.5×
-    // as a safe upper bound.
-    const video = db.prepare('SELECT size_bytes FROM videos WHERE id=?').get(req.params.id);
-    const srcSize = video ? Number(video.size_bytes) || 0 : 0;
-    if (srcSize > 0) diskCheck.ensureSpace(Math.ceil(srcSize * 1.5), 'Prepare');
-    transcoder.start(req.params.id, preset, x264Preset);
-    res.redirect('/videos?notice=Transcoding+started+in+background');
-  } catch (e) {
-    res.redirect('/videos?error=' + encodeURIComponent(e.message));
-  }
-});
-
-router.post('/:id/cancel-prepare', (req, res) => {
-  transcoder.cancel(req.params.id);
-  db.prepare(`UPDATE videos SET status='uploaded', last_error='cancelled by user'
-    WHERE id=? AND status='transcoding'`).run(req.params.id);
-  res.redirect('/videos?notice=Transcode+cancelled');
-});
-
-router.get('/:id/prepare-log', (req, res) => {
-  res.type('text/plain').send(transcoder.tailLog(Number(req.params.id)));
-});
-
 router.post('/:id/delete', (req, res) => {
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
   const back = safeRedirectPath(req.body.back, '/videos');
   if (!video) return res.redirect(back + (back.includes('?') ? '&' : '?') + 'error=Video+not+found');
-  if (transcoder.isRunning(video.id)) transcoder.cancel(video.id);
   const inUse = db.prepare(`SELECT COUNT(*) AS c FROM streams
     WHERE video_id=? AND status='running'`).get(video.id).c;
   if (inUse > 0) {
@@ -486,40 +428,6 @@ router.post('/folders/:id/delete', (req, res) => {
   res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'notice=Folder+deleted');
 });
 
-// Bulk: prepare all 'uploaded' videos in a folder.
-router.post('/folders/:id/prepare-all', (req, res) => {
-  const folderId = Number(req.params.id);
-  const preset = (req.body.preset || '1080p30').trim();
-  const x264Preset = (req.body.x264_preset || 'medium').trim();
-  const videos = db.prepare(
-    "SELECT id, size_bytes FROM videos WHERE folder_id=? AND status='uploaded'"
-  ).all(folderId);
-  // Bulk prepare runs jobs sequentially via transcoder, but at peak we'll
-  // have one source + one output on disk per concurrent job. Check total
-  // size as a conservative upper bound (worst case: all jobs queue and the
-  // first ones finish before later sources are processed).
-  const totalSize = videos.reduce((s, v) => s + (Number(v.size_bytes) || 0), 0);
-  try { diskCheck.ensureSpace(Math.ceil(totalSize * 1.5), 'Bulk Prepare'); }
-  catch (e) {
-    return res.redirect('/videos?folder=' + folderId +
-      '&error=' + encodeURIComponent(e.message));
-  }
-  let started = 0;
-  let skipped = 0;
-  for (const v of videos) {
-    try {
-      transcoder.start(v.id, preset, x264Preset);
-      started++;
-    } catch (e) {
-      // Skip if already running or other error.
-      skipped++;
-    }
-  }
-  const msg = `Started ${started} transcode job${started !== 1 ? 's' : ''}` +
-    (skipped > 0 ? ` (${skipped} skipped)` : '');
-  res.redirect('/videos?folder=' + folderId + '&notice=' + encodeURIComponent(msg));
-});
-
 // Bulk: delete all videos in a folder.
 router.post('/folders/:id/delete-videos', (req, res) => {
   const folderId = Number(req.params.id);
@@ -527,8 +435,7 @@ router.post('/folders/:id/delete-videos', (req, res) => {
   let deleted = 0;
   let skipped = 0;
   for (const video of videos) {
-    // Skip if currently transcoding or streaming.
-    if (transcoder.isRunning(video.id)) { skipped++; continue; }
+    // Skip if currently streaming.
     const inUse = db.prepare(
       "SELECT COUNT(*) AS c FROM streams WHERE video_id=? AND status='running'"
     ).get(video.id).c;
@@ -560,7 +467,7 @@ router.post('/folders/:id/create-playlist', (req, res) => {
   ).all(folderId);
   if (videos.length === 0) {
     return res.redirect('/videos?folder=' + folderId +
-      '&error=No+ready+videos+in+this+folder.+Prepare+videos+first.');
+      '&error=Tidak+ada+video+ready+di+folder+ini.+Video+harus+H.264%2BAAC%2C+GOP+2+detik.');
   }
   // Create playlist with folder name.
   const result = db.prepare(
@@ -617,7 +524,7 @@ router.post('/:id/regen-thumb', (req, res) => {
   const atSecond = parseFloat(req.body.at_second);
   const opts = Number.isFinite(atSecond) && atSecond >= 0 ? { atSecond } : {};
 
-  const thumb = transcoder.generateThumbnail(videoPath, video.id, opts);
+  const thumb = videoProbe.generateThumbnail(videoPath, video.id, opts);
   if (thumb) {
     db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, video.id);
     // AJAX request? Return JSON so client can refresh preview without page reload.
@@ -672,7 +579,16 @@ router.get('/:id/metadata', (req, res) => {
 
   let gopSeconds = null;
   try {
-    gopSeconds = transcoder.measureGopSeconds(filePath);
+    gopSeconds = videoProbe.measureGopSeconds(filePath);
+    const vStream = probeData && probeData.streams
+      ? probeData.streams.find((st) => st.codec_type === 'video') : null;
+    const aStream = probeData && probeData.streams
+      ? probeData.streams.find((st) => st.codec_type === 'audio') : null;
+    if (vStream || aStream) {
+      db.prepare('UPDATE videos SET video_codec=?, audio_codec=? WHERE id=?')
+        .run(vStream ? vStream.codec_name : video.video_codec,
+             aStream ? aStream.codec_name : video.audio_codec, video.id);
+    }
     if (gopSeconds !== video.gop_seconds) {
       db.prepare('UPDATE videos SET gop_seconds=? WHERE id=?').run(gopSeconds, video.id);
       video.gop_seconds = gopSeconds; // update local object to reflect correct data in response

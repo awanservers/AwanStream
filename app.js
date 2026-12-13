@@ -8,7 +8,6 @@ const fs = require('fs');
 
 const { ensureSchema, db } = require('./src/db');
 const streamManager = require('./src/streamManager');
-const transcoder = require('./src/transcoder');
 const downloader = require('./src/downloader');
 const scheduler = require('./src/scheduler');
 const audioManager = require('./src/audioManager');
@@ -36,7 +35,6 @@ const clipperRoutes = require('./src/routes/clipper');
 
 ensureSchema();
 streamManager.reconcileOnBoot();
-transcoder.reconcileOnBoot();
 downloader.reconcileOnBoot();
 scheduler.reconcileOnBoot();
 audioManager.reconcileOnBoot();
@@ -581,7 +579,6 @@ async function shutdown(signal) {
   // 3. Gracefully stop all child processes across all services
   const serviceShutdowns = [
     { name: 'streamManager', fn: () => streamManager.shutdown && streamManager.shutdown() },
-    { name: 'transcoder', fn: () => transcoder.shutdown && transcoder.shutdown() },
     { name: 'audioManager', fn: () => audioManager.shutdown && audioManager.shutdown() },
     { name: 'audioNormalizerService', fn: () => audioNormalizerService.shutdown && audioNormalizerService.shutdown() },
     { name: 'audioMasteringService', fn: () => audioMasteringService.shutdown && audioMasteringService.shutdown() },

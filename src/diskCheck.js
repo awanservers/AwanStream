@@ -1,5 +1,5 @@
 // Disk space pre-check utility.
-// Used by upload, transcode, loop, and import flows to fail fast with a
+// Used by upload and import flows to fail fast with a
 // helpful error message instead of letting FFmpeg/multer crash mid-job
 // when the filesystem fills up.
 const fs = require('fs');
