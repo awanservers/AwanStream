@@ -33,7 +33,7 @@
 
   <div class="asset-view-switch">
     <a href="/videos" class="asset-switch-btn">File Media</a>
-    <a href="/playlists" class="asset-switch-btn active-indigo">Koleksi / Playlist</a>
+    <a href="/playlists" class="asset-switch-btn active">Koleksi / Playlist</a>
   </div>
 </div>
 
@@ -44,17 +44,17 @@
     <span class="playlist-pill-count"><%= _counts.video || 0 %></span>
   </a>
 
-  <a href="/playlists?type=muxing" class="playlist-pill-btn <%= _type === 'muxing' ? 'active muxing-active' : '' %>">
+  <a href="/playlists?type=muxing" class="playlist-pill-btn <%= _type === 'muxing' ? 'active' : '' %>">
     <span>Muxing Playlist</span>
     <span class="playlist-pill-count"><%= _counts.muxing || 0 %></span>
   </a>
 
-  <a href="/playlists?type=title" class="playlist-pill-btn <%= _type === 'title' ? 'active title-active' : '' %>">
+  <a href="/playlists?type=title" class="playlist-pill-btn <%= _type === 'title' ? 'active' : '' %>">
     <span>Playlist Judul</span>
     <span class="playlist-pill-count"><%= _counts.title || 0 %></span>
   </a>
 
-  <a href="/playlists?type=thumbnail" class="playlist-pill-btn <%= _type === 'thumbnail' ? 'active thumbnail-active' : '' %>">
+  <a href="/playlists?type=thumbnail" class="playlist-pill-btn <%= _type === 'thumbnail' ? 'active' : '' %>">
     <span>Playlist Thumbnail</span>
     <span class="playlist-pill-count"><%= _counts.thumbnail || 0 %></span>
   </a>

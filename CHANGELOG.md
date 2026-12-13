@@ -9,6 +9,11 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-14
+
+### Changed
+- Menu Aset dirapikan satu aksen teal-cyan: tab Video/Audio/Images dan badge seragam, urutan toolbar sama di semua tab (Import Drive, Folder Baru, Upload, grid/list), empty state ringkas, tombol "Hapus terpilih" yang tidak berfungsi dihapus. Modal Playlist Muxing dan Buat Playlist dibersihkan dari warna pink/ungu/biru, checkbox playlist sebaris rata kiri, bahasa modal konsisten Indonesia.
+
 ## [0.2.10] - 2026-12-14
 ### Changed
 - Node.js 20 (EOL April 2026) -> Node 24 LTS di image Docker dan CI.

@@ -7,18 +7,15 @@
     <header class="bp-modal-header">
       <div class="bp-modal-title-wrap">
         <div class="bpm-header-icon-box">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#ec4899" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 18V5l12-2v13"/>
             <circle cx="6" cy="18" r="3"/>
             <circle cx="18" cy="16" r="3"/>
           </svg>
         </div>
         <div class="bpm-header-titles">
-          <div style="display:flex; align-items:center; gap:8px;">
-            <h2 class="bp-modal-title" id="bpm-modal-title">Buat Playlist Muxing</h2>
-            <span class="bpm-header-pill">MUXING STUDIO</span>
-          </div>
-          <p class="bpm-header-sub">Gabungkan visual video loop dengan urutan track audio secara berkesinambungan</p>
+          <h2 class="bp-modal-title" id="bpm-modal-title">Buat Playlist Muxing</h2>
+          <p class="bpm-header-sub">Gabungkan video yang diputar berulang dengan urutan audio.</p>
         </div>
       </div>
       <button type="button" class="bp-close-btn" data-close-modal aria-label="Close" title="Tutup">
@@ -35,12 +32,12 @@
         <!-- Top Row: Nama Playlist + Mode Pemutaran Audio -->
         <div class="bpm-top-meta-grid">
           <div class="bp-form-group" style="margin-bottom:0;">
-            <label class="bp-label" for="bpm-playlist-name">NAMA PLAYLIST MUXING</label>
-            <input type="text" id="bpm-playlist-name" name="name" class="bp-input-text" placeholder="Contoh: Radio Jazz 24/7 + Visual Fireplace" required autocomplete="off" />
+            <label class="bp-label" for="bpm-playlist-name">Nama Playlist</label>
+            <input type="text" id="bpm-playlist-name" name="name" class="bp-input-text" placeholder="Contoh: Radio Jazz 24/7 + Video Perapian" required autocomplete="off" />
           </div>
 
           <div class="bp-form-group" style="margin-bottom:0;">
-            <label class="bp-label">MODE URUTAN AUDIO</label>
+            <label class="bp-label">Mode Urutan Audio</label>
             <div class="bpm-mode-segmented" id="bpm-mode-segmented">
               <button type="button" class="bpm-mode-btn active" data-mux-mode="loop">Loop Urut</button>
               <button type="button" class="bpm-mode-btn" data-mux-mode="shuffle">Loop Acak</button>
@@ -55,8 +52,8 @@
           <div class="bp-col-left bpm-column-card bpm-card-video">
             <div class="bpm-col-header">
               <div class="bpm-col-title-group">
-                <span class="bpm-step-badge video">STEP 1</span>
-                <label class="bpm-label-video">Pilih Video (Visual Loop)</label>
+                <span class="bpm-step-badge">1</span>
+                <label class="bpm-label-video">Pilih Video</label>
               </div>
               <span class="bpm-selected-count video" id="bpm-video-count">0 dipilih</span>
             </div>
@@ -115,13 +112,13 @@
 
             <!-- Urutan Video Terpilih -->
             <div class="bpm-selected-header">
-              <label class="bpm-sublabel">URUTAN VIDEO TERPILIH</label>
+              <label class="bpm-sublabel">Video terpilih</label>
               <span class="bpm-selected-subcount" id="bpm-selected-video-count">0 video</span>
             </div>
             <div class="bpm-video-selected-box" id="bpm-video-selected-box">
               <div class="bpm-selected-empty" id="bpm-video-empty">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="6" width="20" height="12" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg>
-                <span>Belum ada video dipilih — centang video di atas</span>
+                <span>Belum ada video dipilih. Centang video di atas.</span>
               </div>
               <div id="bpm-video-selected-list" style="display: none; flex-direction: column; gap: 0.35rem;"></div>
             </div>
@@ -131,8 +128,8 @@
           <div class="bp-col-right bpm-column-card bpm-card-audio">
             <div class="bpm-col-header">
               <div class="bpm-col-title-group">
-                <span class="bpm-step-badge audio">STEP 2</span>
-                <label class="bpm-label-audio">Pilih Audio (Track Sequence)</label>
+                <span class="bpm-step-badge">2</span>
+                <label class="bpm-label-audio">Pilih Audio</label>
               </div>
               <span class="bpm-selected-count audio" id="bpm-audio-count">0 dipilih</span>
             </div>
@@ -191,13 +188,13 @@
 
             <!-- Urutan Audio Terpilih -->
             <div class="bpm-selected-header">
-              <label class="bpm-sublabel">URUTAN AUDIO TERPILIH</label>
+              <label class="bpm-sublabel">Audio terpilih</label>
               <span class="bpm-selected-subcount" id="bpm-selected-audio-count">0 audio</span>
             </div>
             <div class="bpm-audio-selected-box" id="bpm-audio-selected-box">
               <div class="bpm-selected-empty" id="bpm-audio-empty">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-                <span>Belum ada audio dipilih — centang audio di atas</span>
+                <span>Belum ada audio dipilih. Centang audio di atas.</span>
               </div>
               <div id="bpm-audio-selected-list" style="display: none; flex-direction: column; gap: 0.35rem;"></div>
             </div>
@@ -206,8 +203,8 @@
 
         <!-- Callout Info under columns -->
         <div class="bpm-footnote">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ec4899" stroke-width="2" style="flex-shrink:0;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-          <span>Visual video akan diputar berulang (<strong>Seamless Loop</strong>) tanpa terputus saat track audio berganti sesuai urutan di atas.</span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <span>Video diputar berulang tanpa terputus saat audio berganti sesuai urutan di atas.</span>
         </div>
 
         <!-- Hidden inputs container for form submission -->
@@ -216,8 +213,8 @@
 
       <!-- Footer -->
       <footer class="bp-modal-footer">
-        <button type="button" class="bp-btn-cancel" data-close-modal>BATAL</button>
-        <button type="submit" class="bpm-btn-submit" id="bpm-submit-btn">BUAT PLAYLIST</button>
+        <button type="button" class="bp-btn-cancel" data-close-modal>Batal</button>
+        <button type="submit" class="bpm-btn-submit" id="bpm-submit-btn">Buat Playlist</button>
       </footer>
     </form>
   </div>

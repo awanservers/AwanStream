@@ -2494,8 +2494,7 @@ dialog.modal {
    Blok override terakhir; menang cascade atas modul lama. */
 :root { --asset-accent: #14b8a6; --asset-accent-2: #06b6d4; }
 .asset-title-icon { color: var(--asset-accent) !important; }
-.asset-switch-btn.active,
-.asset-switch-btn.active-indigo {
+.asset-switch-btn.active {
   background: linear-gradient(135deg, #0d9488, #0891b2) !important;
   color: #ffffff !important;
   box-shadow: none !important;
@@ -2505,7 +2504,6 @@ dialog.modal {
   border-bottom-color: var(--asset-accent) !important;
 }
 .asset-tab-badge,
-.asset-tab-badge.badge-active,
 .playlist-pill-count {
   background: rgba(148, 163, 184, 0.12) !important;
   color: #94a3b8 !important;
@@ -2515,10 +2513,7 @@ dialog.modal {
   border-radius: 999px !important;
   min-width: 0 !important;
 }
-.playlist-pill-btn.active,
-.playlist-pill-btn.active.muxing-active,
-.playlist-pill-btn.active.title-active,
-.playlist-pill-btn.active.thumbnail-active {
+.playlist-pill-btn.active {
   background: rgba(20, 184, 166, 0.14) !important;
   border-color: rgba(20, 184, 166, 0.55) !important;
   color: #5eead4 !important;
@@ -2554,7 +2549,7 @@ dialog.modal {
   box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.18) !important;
   outline: none !important;
 }
-/* Sekunder polos: Import Drive, Folder Baru, Audio Mastering */
+/* Sekunder polos: Import Drive, Folder Baru */
 .btn-asset-action {
   background: transparent !important;
   border: 1px solid rgba(148, 163, 184, 0.28) !important;
@@ -2569,8 +2564,6 @@ dialog.modal {
 }
 /* Utama: satu-satunya tombol berwarna penuh (Upload / Buat ...) */
 .btn-asset-primary,
-.btn-upload-audio-pink.btn-asset-primary,
-.btn-upload-image-purple.btn-asset-primary,
 .btn-buat-playlist.btn-asset-primary,
 .btn-buat-muxing.btn-asset-primary,
 .btn-buat-grup-judul.btn-asset-primary,
@@ -2584,19 +2577,10 @@ dialog.modal {
 }
 .btn-asset-primary:hover { filter: brightness(1.12) !important; color: #ffffff !important; }
 .view-btn.active { color: var(--asset-accent) !important; }
-/* Trash massal berlabel, disabled jelas saat belum ada pilihan */
-.btn-bulk-delete {
-  width: auto !important;
-  padding: 0 0.7rem !important;
-  gap: 0.4rem !important;
-  font-size: 0.82rem !important;
-  white-space: nowrap !important;
-}
-.btn-bulk-delete:disabled { opacity: 0.45 !important; cursor: not-allowed !important; }
-/* Empty state ringkas */
+/* Empty state ringkas: satu ikon, satu kalimat, satu tombol */
 .asset-empty-dashed-box {
   min-height: 0 !important;
-  padding: 2rem 1.5rem !important;
+  padding: 1.25rem 1.5rem !important;
   flex-direction: column !important;
   gap: 0.5rem !important;
   text-align: center !important;
@@ -2817,4 +2801,132 @@ dialog.modal {
   .db-recent-platform, .db-recent-time { display: none; }
   .db-now-actions { width: 100%; }
   .db-now-actions a { flex: 1 1 0; text-align: center; }
+}
+
+/* ── UI CLEANUP 2: aset + playlist satu aksen teal-cyan ──
+   Alasan: warna per-tab (pink audio, ungu images, pink/hijau muxing,
+   biru-ungu playlist) membuat halaman terasa pelangi tanpa makna;
+   satu aksen menandai aksi utama dan keadaan aktif saja. Merah hanya
+   untuk hapus/bahaya, kuning hanya peringatan. */
+.asset-tab-btn.active { color: #14b8a6 !important; border-bottom-color: #14b8a6 !important; }
+.asset-tab-btn.active svg { color: #14b8a6 !important; }
+.asset-folder-card.active { border-color: rgba(20, 184, 166, 0.6) !important; }
+.sh-checkbox-wrap input:checked ~ .sh-checkmark { background-color: #0d9488 !important; }
+
+/* Modal Buat/Pengaturan Playlist: checkbox sebaris rata kiri */
+.playlist-checks {
+  display: flex; flex-direction: column; gap: 0.6rem; margin-top: 1rem;
+}
+form label.inline-check {
+  flex-direction: row; align-items: center; justify-content: flex-start;
+  gap: 0.5rem; margin-bottom: 0; cursor: pointer;
+  font-size: 0.9rem; color: #e2e8f0; text-align: left;
+}
+form label.inline-check input[type="checkbox"] {
+  width: 16px; height: 16px; margin: 0; padding: 0; flex-shrink: 0;
+  accent-color: #14b8a6; cursor: pointer;
+}
+.btn-teal-primary {
+  background: linear-gradient(135deg, #0d9488, #0891b2) !important;
+  border-color: transparent !important; color: #ffffff !important;
+}
+.btn-teal-primary:hover { filter: brightness(1.12) !important; }
+dialog#new-playlist input:focus,
+dialog#edit-playlist input:focus {
+  border-color: #14b8a6 !important;
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.18) !important;
+  outline: none !important;
+}
+
+/* Modal muxing + kartu muxing: teal saja */
+.bpm-header-icon-box, .muxing-card-icon {
+  background: rgba(20, 184, 166, 0.12) !important;
+  border-color: rgba(20, 184, 166, 0.35) !important;
+  color: #2dd4bf !important;
+}
+dialog#new-playlist-muxing .bp-input-text:focus,
+.bpm-input-search:focus {
+  border-color: #14b8a6 !important;
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.18) !important;
+  outline: none !important;
+}
+.bpm-mode-btn.active {
+  background: rgba(20, 184, 166, 0.16) !important;
+  color: #5eead4 !important;
+  box-shadow: inset 0 0 0 1px rgba(20, 184, 166, 0.4) !important;
+}
+.bpm-card-video, .bpm-card-audio { border-top: 1px solid #233148 !important; }
+.bpm-step-badge {
+  background: rgba(20, 184, 166, 0.14) !important;
+  border: 1px solid rgba(20, 184, 166, 0.35) !important;
+  color: #5eead4 !important;
+  min-width: 18px; text-align: center;
+}
+.bpm-selected-count.video, .bpm-selected-count.audio {
+  color: #5eead4 !important;
+  border-color: rgba(20, 184, 166, 0.3) !important;
+  background: rgba(20, 184, 166, 0.08) !important;
+}
+.bpm-sublabel { text-transform: none !important; letter-spacing: 0 !important; font-size: 0.8rem !important; color: #94a3b8 !important; }
+.bpm-list-box { height: 150px !important; }
+.bpm-video-selected-box, .bpm-audio-selected-box {
+  height: 96px !important; border-color: #1e2b40 !important;
+}
+.bpm-item:has(.bpm-checkbox:checked) {
+  background: rgba(20, 184, 166, 0.1) !important;
+  border-color: rgba(20, 184, 166, 0.35) !important;
+}
+.bpm-video-cb:checked, .bpm-audio-cb:checked {
+  background-color: #0d9488 !important; border-color: #0d9488 !important;
+}
+.bpm-item-icon.video, .bpm-item-icon.audio {
+  background: rgba(20, 184, 166, 0.12) !important; color: #2dd4bf !important;
+}
+.bpm-item-order-pill.video, .bpm-item-order-pill.audio,
+.bpm-selected-badge.video, .bpm-selected-badge.audio {
+  background: rgba(20, 184, 166, 0.18) !important; color: #5eead4 !important;
+}
+.bpm-video-selected-box .bpm-selected-item:hover,
+.bpm-audio-selected-box .bpm-selected-item:hover {
+  border-color: rgba(20, 184, 166, 0.35) !important;
+}
+.bpm-footnote { color: #94a3b8 !important; }
+.bpm-footnote svg { color: #2dd4bf !important; }
+dialog#new-playlist-muxing .bp-btn-cancel {
+  background: transparent !important; color: #cbd5e1 !important;
+  border: 1px solid rgba(148, 163, 184, 0.35) !important;
+  letter-spacing: 0 !important; font-size: 0.85rem !important;
+}
+dialog#new-playlist-muxing .bp-btn-cancel:hover {
+  background: rgba(148, 163, 184, 0.1) !important; color: #ffffff !important;
+}
+dialog#new-playlist-muxing .bpm-btn-submit {
+  background: linear-gradient(135deg, #0d9488, #0891b2) !important;
+  box-shadow: none !important; letter-spacing: 0 !important; font-size: 0.85rem !important;
+}
+dialog#new-playlist-muxing .bpm-btn-submit:hover {
+  background: linear-gradient(135deg, #0d9488, #0891b2) !important;
+  filter: brightness(1.12) !important; box-shadow: none !important; transform: none !important;
+}
+
+/* Modal grup judul/thumbnail: tombol primer teal, kapitalisasi normal */
+.title-btn-submit, .bp-btn-simpan-blue {
+  background: linear-gradient(135deg, #0d9488, #0891b2) !important;
+  text-transform: none !important; letter-spacing: 0 !important;
+}
+.title-btn-submit:hover, .bp-btn-simpan-blue:hover {
+  background: linear-gradient(135deg, #0d9488, #0891b2) !important;
+  filter: brightness(1.12) !important;
+}
+.title-btn-cancel { text-transform: none !important; letter-spacing: 0 !important; }
+.streamhib-audio-card:hover, .streamhib-image-card:hover,
+.streamhib-playlist-card:hover, .streamhib-muxing-card:hover {
+  border-color: rgba(20, 184, 166, 0.55) !important;
+  box-shadow: 0 6px 20px rgba(20, 184, 166, 0.18) !important;
+}
+.sh-image-overlay-btn:hover, .sh-playlist-overlay-btn:hover {
+  background: #0d9488 !important; border-color: #0d9488 !important;
+}
+.btn-buat-playlist, .btn-buat-muxing, .btn-buat-grup-judul, .btn-buat-grup-thumbnail {
+  text-transform: none !important; letter-spacing: 0 !important;
 }

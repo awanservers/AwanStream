@@ -985,7 +985,7 @@ function escapeHtml(value) {
       isEditingMuxing = false;
       muxForm.action = '/playlists';
       if (modalTitleEl) modalTitleEl.textContent = 'Buat Playlist Muxing';
-      if (submitBtnEl) submitBtnEl.textContent = 'BUAT PLAYLIST';
+      if (submitBtnEl) submitBtnEl.textContent = 'Buat Playlist';
       if (nameInputEl) nameInputEl.value = '';
       setMuxMode('loop');
       if (videoSearchEl) videoSearchEl.value = '';
@@ -1001,7 +1001,7 @@ function escapeHtml(value) {
       syncMuxingState();
     }
 
-    // Reset when clicking + BUAT MUXING
+    // Reset saat tombol Buat Muxing diklik
     document.querySelectorAll('[data-open-modal="new-playlist-muxing"]').forEach(function(btn) {
       btn.addEventListener('click', function() {
         resetForCreate();
@@ -1027,7 +1027,7 @@ function escapeHtml(value) {
             isEditingMuxing = true;
             muxForm.action = '/playlists/' + playlistId + '/edit';
             if (modalTitleEl) modalTitleEl.textContent = 'Edit Playlist Muxing';
-            if (submitBtnEl) submitBtnEl.textContent = 'SIMPAN PERUBAHAN';
+            if (submitBtnEl) submitBtnEl.textContent = 'Simpan Perubahan';
             if (nameInputEl) nameInputEl.value = (data.playlist && data.playlist.name) ? data.playlist.name : '';
 
             var pLoop = data.playlist ? Number(data.playlist.loop_playlist) : 1;
@@ -1090,7 +1090,7 @@ function escapeHtml(value) {
             text: 'Masukkan nama untuk Playlist Muxing terlebih dahulu.',
             background: '#162032',
             color: '#ffffff',
-            confirmButtonColor: '#ec4899'
+            confirmButtonColor: '#0d9488'
           });
         } else {
           alert('Masukkan nama untuk Playlist Muxing terlebih dahulu.');
@@ -1100,8 +1100,8 @@ function escapeHtml(value) {
       if (selectedVideos.length === 0 || selectedAudios.length === 0) {
         e.preventDefault();
         var msg = selectedVideos.length === 0 && selectedAudios.length === 0
-          ? 'Pilih minimal 1 video visual dan 1 track audio.'
-          : (selectedVideos.length === 0 ? 'Pilih minimal 1 video untuk visual loop.' : 'Pilih minimal 1 track audio untuk urutan pemutaran.');
+          ? 'Pilih minimal 1 video dan 1 audio.'
+          : (selectedVideos.length === 0 ? 'Pilih minimal 1 video.' : 'Pilih minimal 1 audio untuk urutan pemutaran.');
         if (window.Swal) {
           Swal.fire({
             icon: 'warning',
@@ -1109,7 +1109,7 @@ function escapeHtml(value) {
             text: msg,
             background: '#162032',
             color: '#ffffff',
-            confirmButtonColor: '#ec4899'
+            confirmButtonColor: '#0d9488'
           });
         } else {
           alert(msg);

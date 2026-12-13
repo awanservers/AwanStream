@@ -51,7 +51,7 @@
             </div>
           <% } else { %>
             <div class="sh-playlist-empty-thumb">
-              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#6366f1" stroke-width="1.8">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#14b8a6" stroke-width="1.8">
                 <rect x="2" y="6" width="20" height="12" rx="2"/>
                 <polygon points="10 9 15 12 10 15 10 9"/>
               </svg>
@@ -81,10 +81,10 @@
           <div class="sh-playlist-info-row">
             <span class="sh-playlist-dur"><%= durStr %></span>
             <% if (p.loop_playlist) { %>
-              <span class="badge" style="background:#1e293b; color:#38bdf8; font-size:0.7rem; padding:2px 6px;">Loop</span>
+              <span class="badge" style="background:#1e293b; color:#5eead4; font-size:0.7rem; padding:2px 6px;">Loop</span>
             <% } %>
             <% if (p.shuffle) { %>
-              <span class="badge" style="background:#1e293b; color:#a855f7; font-size:0.7rem; padding:2px 6px;">Shuffle</span>
+              <span class="badge" style="background:#1e293b; color:#94a3b8; font-size:0.7rem; padding:2px 6px;">Shuffle</span>
             <% } %>
             <% if (p.is_used) { %>
               <span class="title-badge-status">DIGUNAKAN</span>
@@ -127,8 +127,8 @@
             <td><%= p.item_count %> video</td>
             <td><%= durStr %></td>
             <td>
-              <% if (p.loop_playlist) { %><span class="badge" style="background:#1e293b;color:#38bdf8">Loop</span><% } %>
-              <% if (p.shuffle) { %><span class="badge" style="background:#1e293b;color:#a855f7">Shuffle</span><% } %>
+              <% if (p.loop_playlist) { %><span class="badge" style="background:#1e293b;color:#5eead4">Loop</span><% } %>
+              <% if (p.shuffle) { %><span class="badge" style="background:#1e293b;color:#94a3b8">Shuffle</span><% } %>
               <% if (!p.loop_playlist && !p.shuffle) { %><span class="muted small">Sekali jalan</span><% } %>
             </td>
             <td style="text-align:right">

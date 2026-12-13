@@ -2388,44 +2388,7 @@ body.app, .main, .content, main.content, main.container {
   font-weight: 600 !important;
 }
 
-/* ── StreamHib Audio Tab Exact Theme & Unique Card Styles ── */
-.asset-tab-btn.audio-tab-active {
-  color: #f43f5e !important;
-  border-bottom: 2.5px solid #f43f5e !important;
-}
-.badge-active-pink {
-  background: rgba(244, 63, 94, 0.18) !important;
-  color: #f43f5e !important;
-  border: 1px solid rgba(244, 63, 94, 0.35) !important;
-  font-weight: 700 !important;
-}
-
-/* Upload Button Magenta / Pink for Audio */
-.btn-upload-audio-pink {
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 0.5rem !important;
-  height: 40px !important;
-  padding: 0 1.25rem !important;
-  background: #e11d48 !important;
-  color: #ffffff !important;
-  font-weight: 700 !important;
-  font-size: 0.85rem !important;
-  text-transform: uppercase !important;
-  letter-spacing: 0.5px !important;
-  border: none !important;
-  border-radius: 8px !important;
-  cursor: pointer !important;
-  transition: all 0.15s ease !important;
-  box-shadow: 0 2px 10px rgba(225, 29, 72, 0.35) !important;
-}
-.btn-upload-audio-pink:hover {
-  background: #be123c !important;
-  box-shadow: 0 4px 14px rgba(225, 29, 72, 0.5) !important;
-  transform: translateY(-1px) !important;
-}
-
-/* StreamHib Audio Card Layout (Persis Screenshot) */
+/* ── Audio Card Layout ── */
 .streamhib-audio-card {
   background: #182438 !important;
   border: 1px solid #23344d !important;
@@ -2472,18 +2435,18 @@ body.app, .main, .content, main.content, main.container {
   width: 52px !important;
   height: 52px !important;
   border-radius: 50% !important;
-  background: #2e1a2b !important;
+  background: rgba(20, 184, 166, 0.12) !important;
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
-  color: #f43f5e !important;
-  box-shadow: 0 2px 10px rgba(244, 63, 94, 0.2) !important;
+  color: #2dd4bf !important;
+  box-shadow: none !important;
   cursor: pointer !important;
   transition: transform 0.15s ease, background 0.15s ease !important;
 }
 .sh-audio-circle:hover {
   transform: scale(1.08) !important;
-  background: #3d1f39 !important;
+  background: rgba(20, 184, 166, 0.2) !important;
 }
 
 .sh-audio-title {
@@ -2993,50 +2956,6 @@ body.app, .main, .content, main.content, main.container {
 }
 
 
-
-/* ───────────────────────────────────────────────────────
-   StreamHib Images Tab & Cards (Purple Theme Persis Screenshot)
-   ─────────────────────────────────────────────────────── */
-
-/* Active Tab Purple */
-.asset-tab-btn.image-tab-active,
-.asset-tab-btn.active.image-tab-active {
-  color: #a855f7 !important;
-  border-bottom: 2px solid #a855f7 !important;
-}
-.asset-tab-btn.image-tab-active svg {
-  color: #a855f7 !important;
-}
-
-.badge-active-purple {
-  background: #a855f7 !important;
-  color: #ffffff !important;
-}
-
-/* Upload Button Purple */
-.btn-upload-image-purple {
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 0.5rem !important;
-  height: 40px !important;
-  padding: 0 1.25rem !important;
-  background: #7c3aed !important;
-  color: #ffffff !important;
-  font-weight: 700 !important;
-  font-size: 0.85rem !important;
-  text-transform: uppercase !important;
-  letter-spacing: 0.5px !important;
-  border: none !important;
-  border-radius: 8px !important;
-  cursor: pointer !important;
-  transition: all 0.15s ease !important;
-  box-shadow: 0 2px 10px rgba(124, 58, 237, 0.35) !important;
-}
-.btn-upload-image-purple:hover {
-  background: #6d28d9 !important;
-  box-shadow: 0 4px 14px rgba(124, 58, 237, 0.5) !important;
-  transform: translateY(-1px) !important;
-}
 
 /* Image Card Grid */
 .asset-image-grid {
