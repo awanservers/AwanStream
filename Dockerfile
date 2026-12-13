@@ -27,11 +27,13 @@ COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package*.json ./
 COPY --chown=node:node . .
 
-# Build-time version arg — set by CI to the git SHA. Surfaced in the UI
-# sidebar so you can verify which container is actually serving requests.
-# Build with: docker build --build-arg APP_VERSION=$(git rev-parse HEAD)
-ARG APP_VERSION=dev
+# Build-time version args — CI sets APP_VERSION to the semver tag on
+# releases (empty on main builds, package.json version is shown then) and
+# APP_COMMIT to the git SHA. Surfaced in the UI sidebar.
+ARG APP_VERSION=
+ARG APP_COMMIT=
 ENV APP_VERSION=${APP_VERSION}
+ENV APP_COMMIT=${APP_COMMIT}
 ENV NODE_ENV=production
 
 # Runtime dirs owned by the built-in node user (UID 1000).

@@ -9,6 +9,12 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-13
+
+### Fixed
+- **Versi webapp di panel** - sidebar kini menampilkan versi rilis + commit pendek (mis. `v0.2.1 - abc1234`); sebelumnya CI menimpa versi dengan SHA sehingga tampil `v03ce56c`. CI membakar `APP_VERSION` dari tag semver dan `APP_COMMIT` dari SHA; build main menampilkan versi package.json.
+- Catatan GitHub Release berhenti di heading changelog berikutnya format apa pun.
+
 ## [0.2.0] - 2026-12-13
 
 Rilis bertag pertama. Isinya seluruh pekerjaan sampai hari ini: audio studio

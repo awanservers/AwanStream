@@ -142,7 +142,7 @@
       </div>
     </div>
     <div class="sidebar-version" title="Booted at <%= typeof appBootedAt !== 'undefined' ? appBootedAt : '' %>">
-      v<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>
+      v<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %><% if (typeof appCommit !== 'undefined' && appCommit) { %> · <%= appCommit %><% } %>
     </div>
   </aside>
 

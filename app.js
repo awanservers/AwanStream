@@ -197,20 +197,20 @@ app.locals.formatTimeShort = (value) => {
 const { formatUTCToLocalInput } = require('./src/timezone');
 app.locals.formatUTCToLocalInput = (value) => formatUTCToLocalInput(value, TZ);
 
-// Build/version info — surfaced in the UI so you can verify which container
-// is actually serving the request. Resolution order:
-//   1. APP_VERSION env (set in CI: APP_VERSION=$(git rev-parse --short HEAD))
-//   2. Dockerfile-baked /app/VERSION file (alternative for static images)
-//   3. package.json version
-//   4. 'dev' fallback
+// Build/version info — surfaced in the UI sidebar so you can verify which
+// release is actually serving the request. The panel shows the release
+// version (package.json, or the semver tag CI baked into APP_VERSION) plus
+// the short commit when known: "v0.2.1 · abc1234".
 function resolveAppVersion() {
-  const raw = process.env.APP_VERSION
-    || readVersionFile()
-    || readPackageVersion()
-    || 'dev';
-  // Long git SHAs (40 chars) are noisy in the UI — trim to short form.
-  if (/^[0-9a-f]{40}$/i.test(raw)) return raw.slice(0, 7);
-  return raw;
+  const env = (process.env.APP_VERSION || '').trim().replace(/^v/, '');
+  // A bare git SHA is not a version — fall back to package.json for display
+  // and keep the SHA as the commit marker instead.
+  if (/^\d+\.\d+\.\d+/.test(env)) return env;
+  return readPackageVersion() || env || 'dev';
+}
+function resolveAppCommit() {
+  const raw = (process.env.APP_COMMIT || process.env.APP_VERSION || '').trim();
+  return /^[0-9a-f]{7,40}$/i.test(raw) ? raw.slice(0, 7) : null;
 }
 function readVersionFile() {
   try { return fs.readFileSync(path.join(__dirname, 'VERSION'), 'utf8').trim(); }
@@ -221,8 +221,10 @@ function readPackageVersion() {
   catch (_) { return null; }
 }
 app.locals.appVersion = resolveAppVersion();
+app.locals.appCommit = resolveAppCommit();
 app.locals.appBootedAt = new Date().toISOString();
-console.log(`AwanStream version: ${app.locals.appVersion}`);
+console.log(`AwanStream version: v${app.locals.appVersion}` +
+  (app.locals.appCommit ? ` (${app.locals.appCommit})` : ''));
 
 app.use(injectUser);
 
