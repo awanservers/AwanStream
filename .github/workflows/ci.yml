@@ -9,7 +9,9 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  # Lowercase on purpose: github.repository is 'awanservers/AwanStream'
+  # and GHCR rejects uppercase repository names in push-by-digest output.
+  IMAGE_NAME: awanservers/awanstream
 
 jobs:
   # ─── Stage 1: Test ─────────────────────────────────────────────────────────
