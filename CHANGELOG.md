@@ -14,6 +14,7 @@ GitHub Release dari entri changelog versi tersebut.
 ### Fixed
 - **Versi webapp di panel** - sidebar kini menampilkan versi rilis + commit pendek (mis. `v0.2.1 - abc1234`); sebelumnya CI menimpa versi dengan SHA sehingga tampil `v03ce56c`. CI membakar `APP_VERSION` dari tag semver dan `APP_COMMIT` dari SHA; build main menampilkan versi package.json.
 - Catatan GitHub Release berhenti di heading changelog berikutnya format apa pun.
+- **Jam panel deteksi zona waktu otomatis** - jam topbar berlabel WIB/WITA/WIT mengikuti zona waktu browser pengguna (Asia/Jakarta/Pontianak, Asia/Makassar, Asia/Jayapura; di luar itu nama zona/offset UTC), sidebar menampilkan zona terdeteksi menggantikan tulisan permanen "Timezone Server: WIB".
 
 ## [0.2.0] - 2026-12-13
 

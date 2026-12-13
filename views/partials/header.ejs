@@ -31,7 +31,7 @@
           <span class="brand-title-blue">Awan</span><span class="brand-title-red">Stream</span>
         </div>
         <div class="sidebar-brand-sub">
-          <span>Timezone Server: WIB</span>
+          <span id="sidebar-timezone">Zona waktu: mendeteksi…</span>
         </div>
       </div>
     </div>
@@ -180,7 +180,7 @@
           <%- topbarActions %>
         <% } %>
         <!-- Live Clock -->
-        <div class="topbar-clock-pill">
+        <div class="topbar-clock-pill" id="topbar-clock-pill" title="Waktu perangkat Anda">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
           <span id="topbar-live-clock">--:--:--</span>
         </div>
@@ -196,6 +196,29 @@
     </header>
     <script>
       (function() {
+        // Detect the viewer's timezone from the browser and label the clock
+        // WIB (UTC+7) / WITA (UTC+8) / WIT (UTC+9) for Indonesian zones,
+        // falling back to the IANA name / UTC offset elsewhere.
+        var tz = '';
+        try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+        var ZONE_LABELS = {
+          'Asia/Jakarta': 'WIB', 'Asia/Pontianak': 'WIB',
+          'Asia/Makassar': 'WITA',
+          'Asia/Jayapura': 'WIT'
+        };
+        function zoneLabel(d) {
+          if (ZONE_LABELS[tz]) return ZONE_LABELS[tz];
+          var off = -d.getTimezoneOffset() / 60;
+          if (off === 7) return 'WIB';
+          if (off === 8) return 'WITA';
+          if (off === 9) return 'WIT';
+          return tz || ('UTC' + (off >= 0 ? '+' : '') + off);
+        }
+        var label = zoneLabel(new Date());
+        var side = document.getElementById('sidebar-timezone');
+        if (side) side.textContent = 'Zona waktu Anda: ' + label + (tz ? ' (' + tz + ')' : '');
+        var pill = document.getElementById('topbar-clock-pill');
+        if (pill) pill.title = 'Waktu perangkat Anda' + (tz ? ' — ' + tz : '');
         function tick() {
           var el = document.getElementById('topbar-live-clock');
           if (!el) return;
@@ -204,7 +227,7 @@
           var h = String(d.getHours()).padStart(2, '0');
           var m = String(d.getMinutes()).padStart(2, '0');
           var s = String(d.getSeconds()).padStart(2, '0');
-          el.textContent = d.getDate() + ' ' + months[d.getMonth()] + ' ' + d.getFullYear() + ', ' + h + ':' + m + ':' + s;
+          el.textContent = d.getDate() + ' ' + months[d.getMonth()] + ' ' + d.getFullYear() + ', ' + h + ':' + m + ':' + s + ' ' + label;
         }
         tick();
         setInterval(tick, 1000);
