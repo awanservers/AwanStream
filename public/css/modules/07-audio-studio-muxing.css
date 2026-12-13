@@ -2489,3 +2489,159 @@ dialog.modal {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+/* ── UI CLEANUP: halaman aset (satu aksen teal-cyan, hierarki jelas) ──
+   Blok override terakhir; menang cascade atas modul lama. */
+:root { --asset-accent: #14b8a6; --asset-accent-2: #06b6d4; }
+.asset-title-icon { color: var(--asset-accent) !important; }
+.asset-switch-btn.active,
+.asset-switch-btn.active-indigo {
+  background: linear-gradient(135deg, #0d9488, #0891b2) !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+}
+.asset-tab-btn.active {
+  color: var(--asset-accent) !important;
+  border-bottom-color: var(--asset-accent) !important;
+}
+.asset-tab-badge,
+.asset-tab-badge.badge-active,
+.playlist-pill-count {
+  background: rgba(148, 163, 184, 0.12) !important;
+  color: #94a3b8 !important;
+  font-size: 0.72rem !important;
+  font-weight: 500 !important;
+  padding: 0.05rem 0.45rem !important;
+  border-radius: 999px !important;
+  min-width: 0 !important;
+}
+.playlist-pill-btn.active,
+.playlist-pill-btn.active.muxing-active,
+.playlist-pill-btn.active.title-active,
+.playlist-pill-btn.active.thumbnail-active {
+  background: rgba(20, 184, 166, 0.14) !important;
+  border-color: rgba(20, 184, 166, 0.55) !important;
+  color: #5eead4 !important;
+  box-shadow: none !important;
+}
+/* Toolbar: wrap rapi, tidak overflow 1024px/mobile */
+.asset-toolbar { flex-wrap: wrap !important; gap: 0.75rem !important; }
+.asset-toolbar-left { flex-wrap: wrap !important; gap: 0.6rem !important; min-width: 0 !important; }
+.asset-toolbar-right { flex-wrap: wrap !important; gap: 0.6rem !important; }
+.asset-search-wrap { width: 260px !important; max-width: 100% !important; flex: 0 1 260px !important; }
+.asset-search-input:focus {
+  border-color: var(--asset-accent) !important;
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.18) !important;
+  background: #151e2e !important;
+}
+/* Dropdown sort: terlihat seperti dropdown (chevron + latar input) */
+.asset-select-wrap { position: relative !important; }
+.asset-select {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  background-color: #151e2e !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 0.7rem center !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-radius: 9px !important;
+  color: #cbd5e1 !important;
+  padding: 0.55rem 2.1rem 0.55rem 0.85rem !important;
+  cursor: pointer !important;
+}
+.asset-select:focus {
+  border-color: var(--asset-accent) !important;
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.18) !important;
+  outline: none !important;
+}
+/* Sekunder polos: Import Drive, Folder Baru, Audio Mastering */
+.btn-asset-action {
+  background: transparent !important;
+  border: 1px solid rgba(148, 163, 184, 0.28) !important;
+  color: #cbd5e1 !important;
+  box-shadow: none !important;
+  text-decoration: none !important;
+}
+.btn-asset-action:hover {
+  background: rgba(148, 163, 184, 0.1) !important;
+  border-color: rgba(148, 163, 184, 0.45) !important;
+  color: #ffffff !important;
+}
+/* Utama: satu-satunya tombol berwarna penuh (Upload / Buat ...) */
+.btn-asset-primary,
+.btn-upload-audio-pink.btn-asset-primary,
+.btn-upload-image-purple.btn-asset-primary,
+.btn-buat-playlist.btn-asset-primary,
+.btn-buat-muxing.btn-asset-primary,
+.btn-buat-grup-judul.btn-asset-primary,
+.btn-buat-grup-thumbnail.btn-asset-primary {
+  background: linear-gradient(135deg, #0d9488, #0891b2) !important;
+  border: 1px solid transparent !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  box-shadow: none !important;
+  text-decoration: none !important;
+}
+.btn-asset-primary:hover { filter: brightness(1.12) !important; color: #ffffff !important; }
+.view-btn.active { color: var(--asset-accent) !important; }
+/* Trash massal berlabel, disabled jelas saat belum ada pilihan */
+.btn-bulk-delete {
+  width: auto !important;
+  padding: 0 0.7rem !important;
+  gap: 0.4rem !important;
+  font-size: 0.82rem !important;
+  white-space: nowrap !important;
+}
+.btn-bulk-delete:disabled { opacity: 0.45 !important; cursor: not-allowed !important; }
+/* Empty state ringkas */
+.asset-empty-dashed-box {
+  min-height: 0 !important;
+  padding: 2rem 1.5rem !important;
+  flex-direction: column !important;
+  gap: 0.5rem !important;
+  text-align: center !important;
+  color: #94a3b8 !important;
+}
+.asset-empty > svg { color: #475569 !important; }
+.asset-empty-title { font-size: 1rem !important; font-weight: 600 !important; color: #e2e8f0 !important; }
+.asset-empty-text { font-size: 0.88rem !important; color: #94a3b8 !important; margin-bottom: 0.4rem !important; }
+@media (max-width: 1024px) {
+  .asset-toolbar { align-items: stretch !important; }
+  .asset-search-wrap { flex: 1 1 200px !important; width: auto !important; }
+}
+@media (max-width: 640px) {
+  .asset-toolbar-left, .asset-toolbar-right { width: 100% !important; }
+  .asset-select-wrap, .asset-select { flex: 1 1 auto !important; width: 100% !important; }
+  .asset-view-switch { width: 100% !important; }
+  .asset-switch-btn { flex: 1 1 0 !important; text-align: center !important; }
+}
+
+/* Dashboard: ikon statistik satu aksen, akses cepat ringkas, disk satu baris */
+.dash-stat-icon {
+  background: rgba(20, 184, 166, 0.12) !important;
+  color: var(--asset-accent) !important;
+}
+.dash-stat-icon-live {
+  background: rgba(229, 72, 77, 0.14) !important;
+  color: #e5484d !important;
+}
+.dash-quick-row {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 0.6rem !important;
+}
+.dash-disk-line {
+  margin-top: 0.7rem !important;
+  font-size: 0.88rem !important;
+  color: #94a3b8 !important;
+}
+.dash-disk-line span { color: #e2e8f0 !important; font-weight: 600 !important; }
+.dash-disk-bar-fill { background: linear-gradient(90deg, #0d9488, #0891b2) !important; }
+.dash-disk-badge-warn {
+  background: rgba(245, 165, 36, 0.14) !important;
+  color: #f5a524 !important;
+  border: 1px solid rgba(245, 165, 36, 0.4) !important;
+}
+.dash-bar-blue, .dash-bar-green {
+  background: linear-gradient(90deg, #0d9488, #0891b2) !important;
+}

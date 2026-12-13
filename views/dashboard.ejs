@@ -24,8 +24,6 @@
   }
   const bw = (typeof system !== 'undefined' && system && system.bandwidth) || { available: false, error: 'vnStat unavailable', totalBytes: 0, rxBytes: 0, txBytes: 0 };
   const disk = (typeof system !== 'undefined' && system && system.disk) || { total: 0, used: 0, free: 0, percent: 0 };
-  const diskStatus = disk.percent < 70 ? 'NORMAL' : (disk.percent < 90 ? 'WARNING' : 'CRITICAL');
-  const diskStatusColor = disk.percent < 70 ? '#30a46c' : (disk.percent < 90 ? '#f5a524' : '#e5484d');
 
   const _runningCount = typeof runningCount !== 'undefined' ? runningCount : (typeof locals !== 'undefined' && locals.runningCount != null ? locals.runningCount : 0);
   const _pendingSchedules = typeof pendingSchedules !== 'undefined' ? pendingSchedules : (typeof locals !== 'undefined' && locals.pendingSchedules != null ? locals.pendingSchedules : 0);
@@ -54,7 +52,7 @@
   <div class="dash-stat-grid dash-stat-grid-4">
     <!-- Sesi Live -->
     <div class="dash-stat-card">
-      <div class="dash-stat-icon dash-stat-icon-green">
+      <div class="dash-stat-icon<%= _runningCount > 0 ? ' dash-stat-icon-live' : '' %>">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12a7 7 0 0 1 14 0"/><path d="M2 12a10 10 0 0 1 20 0"/><circle cx="12" cy="12" r="2"/></svg>
       </div>
       <div class="dash-stat-value"><%= _runningCount %></div>
@@ -63,105 +61,43 @@
 
     <!-- Terjadwal (Pending) -->
     <div class="dash-stat-card">
-      <div class="dash-stat-icon dash-stat-icon-blue">
+      <div class="dash-stat-icon">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
       </div>
       <div class="dash-stat-value"><%= _pendingSchedules %></div>
       <div class="dash-stat-label">TERJADWAL</div>
     </div>
 
-    <!-- Total Stream Config -->
-    <div class="dash-stat-card">
-      <div class="dash-stat-icon dash-stat-icon-purple">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
-      </div>
-      <div class="dash-stat-value"><%= _streamCount %></div>
-      <div class="dash-stat-label">TOTAL STREAM</div>
-    </div>
-
-    <!-- History -->
-    <div class="dash-stat-card">
-      <div class="dash-stat-icon dash-stat-icon-orange">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-      </div>
-      <div class="dash-stat-value"><%= _historyCount %></div>
-      <div class="dash-stat-label">RIWAYAT STREAM</div>
-    </div>
-  </div>
-
-  <div class="dash-stat-grid dash-stat-grid-4" style="margin-top: 0.75rem">
-    <!-- Sesi Idle -->
-    <div class="dash-stat-card">
-      <div class="dash-stat-icon dash-stat-icon-green">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-      </div>
-      <div class="dash-stat-value"><%= _idleCount %></div>
-      <div class="dash-stat-label">SESI TIDAK AKTIF</div>
-    </div>
-
     <!-- Video -->
     <div class="dash-stat-card">
-      <div class="dash-stat-icon dash-stat-icon-blue">
+      <div class="dash-stat-icon">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="M22 7l-6 5 6 5V7z"/></svg>
       </div>
       <div class="dash-stat-value"><%= _videoCount %></div>
       <div class="dash-stat-label">JUMLAH VIDEO</div>
     </div>
 
-    <!-- Audio -->
-    <div class="dash-stat-card">
-      <div class="dash-stat-icon dash-stat-icon-purple">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-      </div>
-      <div class="dash-stat-value"><%= _audioCount %></div>
-      <div class="dash-stat-label">JUMLAH AUDIO</div>
-    </div>
-
     <!-- Playlist -->
     <div class="dash-stat-card">
-      <div class="dash-stat-icon dash-stat-icon-orange">
+      <div class="dash-stat-icon">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
       </div>
       <div class="dash-stat-value"><%= _playlistCount %></div>
       <div class="dash-stat-label">JUMLAH PLAYLIST</div>
     </div>
   </div>
-</div>
 
 <!-- ── Bottom Row: Akses Cepat + Penggunaan Disk ── -->
 <div class="dash-bottom-grid">
 
   <!-- Akses Cepat -->
   <div class="dash-section">
-    <h2 class="dash-section-title">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#f5a524" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-      Akses Cepat
-    </h2>
-    <div class="dash-quick-grid">
-      <a href="/videos" class="dash-quick-btn" title="Upload Video">
-        <div class="dash-quick-icon dash-quick-icon-blue">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-        </div>
-        <span>Upload</span>
-      </a>
-      <a href="/streams/single" class="dash-quick-btn" title="Live Stream">
-        <div class="dash-quick-icon dash-quick-icon-red">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="M22 7l-6 5 6 5V7z"/></svg>
-        </div>
-        <span>Live</span>
-      </a>
-      <a href="/schedules" class="dash-quick-btn" title="Jadwal Stream">
-        <div class="dash-quick-icon dash-quick-icon-purple">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-        </div>
-        <span>Jadwal</span>
-      </a>
-      <a href="/youtube" class="dash-quick-btn" title="YouTube Upload">
-        <div class="dash-quick-icon dash-quick-icon-green">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>
-        </div>
-        <span>YouTube</span>
-      </a>
+    <h2 class="dash-section-title">Akses Cepat</h2>
+    <div class="dash-quick-row">
+      <a href="/videos" class="btn-asset-action btn-asset-primary" title="Upload Video">Upload</a>
+      <a href="/streams/single" class="btn-asset-action" title="Buat Live Stream">Buat Live</a>
+      <a href="/schedules" class="btn-asset-action" title="Jadwal Stream">Jadwal</a>
+      <a href="/youtube" class="btn-asset-action" title="YouTube Upload">YouTube</a>
     </div>
   </div>
 
@@ -172,7 +108,7 @@
         <h2 class="dash-section-title" style="margin-bottom:0.15rem">Penggunaan Disk</h2>
         <div class="dash-disk-subtitle">Penyimpanan Server</div>
       </div>
-      <span class="dash-disk-badge" style="background: <%= diskStatusColor %>1a; color: <%= diskStatusColor %>; border: 1px solid <%= diskStatusColor %>44"><%= diskStatus %></span>
+      <% if (disk.percent > 85) { %><span class="dash-disk-badge dash-disk-badge-warn">Disk hampir penuh</span><% } %>
     </div>
 
     <!-- Progress bar -->
@@ -183,20 +119,8 @@
       <span class="dash-disk-percent" id="sys-disk-pct"><%= disk.percent %>%</span>
     </div>
 
-    <!-- Disk stats -->
-    <div class="dash-disk-stats">
-      <div class="dash-disk-stat">
-        <div class="dash-disk-stat-label">TOTAL</div>
-        <div class="dash-disk-stat-value" id="sys-disk-total"><%= fmtGB(disk.total) %></div>
-      </div>
-      <div class="dash-disk-stat">
-        <div class="dash-disk-stat-label">TERPAKAI</div>
-        <div class="dash-disk-stat-value dash-disk-used" id="sys-disk-used"><%= fmtGB(disk.used) %></div>
-      </div>
-      <div class="dash-disk-stat">
-        <div class="dash-disk-stat-label">BEBAS</div>
-        <div class="dash-disk-stat-value dash-disk-free" id="sys-disk-free"><%= fmtGB(disk.free) %></div>
-      </div>
+    <div class="dash-disk-line">
+      Terpakai <span id="sys-disk-used"><%= fmtGB(disk.used) %></span> dari <span id="sys-disk-total"><%= fmtGB(disk.total) %></span> &middot; bebas <span id="sys-disk-free"><%= fmtGB(disk.free) %></span>
     </div>
   </div>
 </div>

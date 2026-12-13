@@ -31,7 +31,6 @@ const imageRoutes = require('./src/routes/images');
 const youtubeRoutes = require('./src/routes/youtube');
 const profileRoutes = require('./src/routes/profile');
 const userRoutes = require('./src/routes/users');
-const clipperRoutes = require('./src/routes/clipper');
 
 ensureSchema();
 streamManager.reconcileOnBoot();
@@ -517,7 +516,6 @@ app.use('/images', requireAuth, imageRoutes);
 app.use('/youtube', requireAuth, youtubeRoutes);
 app.use('/profile', requireAuth, profileRoutes);
 app.use('/users', requireAuth, userRoutes);
-app.use('/videos/clipper', requireAuth, clipperRoutes);
 
 app.use((err, req, res, _next) => {
   console.error('Error:', err && err.message ? err.message : err);
@@ -582,7 +580,6 @@ async function shutdown(signal) {
     { name: 'audioManager', fn: () => audioManager.shutdown && audioManager.shutdown() },
     { name: 'audioNormalizerService', fn: () => audioNormalizerService.shutdown && audioNormalizerService.shutdown() },
     { name: 'audioMasteringService', fn: () => audioMasteringService.shutdown && audioMasteringService.shutdown() },
-    { name: 'clipperRoutes', fn: () => clipperRoutes.shutdown && clipperRoutes.shutdown() },
   ];
 
   await Promise.allSettled(serviceShutdowns.map(async ({ name, fn }) => {

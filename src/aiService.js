@@ -458,100 +458,11 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
   }
 }
 
-async function analyzeVideoHighlights(filePath, originalFilename) {
-  const config = getAISettings();
-  if (!config.apiKey) {
-    throw new Error('API Key belum dikonfigurasi. Silakan atur API Key di halaman Profile.');
-  }
-  validateAiBaseUrl(config.baseUrl);
-
-  const prompt = `Dengarkan audio dari video ini. Temukan bagian-bagian yang paling menarik, penting, lucu, atau memiliki klimaks pembahasan. Berikan rekomendasi daftar timestamp potongan video pendek (Shorts/TikTok) berdurasi maksimal 60 detik per segmen.
-Output harus dalam format JSON yang valid berupa objek dengan key 'highlights' yang berisi array objek dengan struktur berikut:
-{
-  "highlights": [
-    {
-      "start": "HH:MM:SS" atau "MM:SS" atau detik (angka/string),
-      "end": "HH:MM:SS" atau "MM:SS" atau detik (angka/string),
-      "title": "Judul klip pendek",
-      "explanation": "Alasan mengapa bagian ini menarik"
-    }
-  ]
-}
-
-Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wrapper seperti \`\`\`json.`;
-
-  if (config.provider === 'gemini') {
-    try {
-      if (!fs.existsSync(filePath)) {
-        throw new Error(`File audio tidak ditemukan: ${filePath}`);
-      }
-
-      const stats = fs.statSync(filePath);
-      const sizeMb = stats.size / (1024 * 1024);
-      if (sizeMb > 100) {
-        throw new Error(`Ukuran file (${sizeMb.toFixed(1)}MB) melebihi batas 100MB untuk analisis langsung Gemini.`);
-      }
-
-      const mimeType = getMimeType(filePath);
-      const audioBase64 = fs.readFileSync(filePath).toString('base64');
-
-      const endpoint = geminiEndpoint(config.baseUrl, config.model);
-
-      const payload = {
-        contents: [
-          {
-            parts: [
-              { text: prompt },
-              {
-                inlineData: {
-                  mimeType: mimeType,
-                  data: audioBase64
-                }
-              }
-            ]
-          }
-        ],
-        generationConfig: {
-          responseMimeType: 'application/json'
-        }
-      };
-
-      const response = await postAi(endpoint, payload, {
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey },
-        timeout: 300000 // 5 minutes timeout for audio analysis
-      });
-
-      if (!response.data || !response.data.candidates || response.data.candidates.length === 0) {
-        throw new Error('Respons API Gemini kosong atau tidak valid.');
-      }
-
-      const textResponse = response.data.candidates[0].content.parts[0].text;
-      return JSON.parse(textResponse.trim());
-    } catch (geminiError) {
-      console.warn('[clipper] Gemini audio analysis failed, falling back to dummy highlights:', redactErrorMessage(geminiError));
-      return {
-        highlights: [
-          { start: "00:00", end: "00:59", title: "Highlight Bagian 1", explanation: "Bagian awal video untuk menarik audiens." },
-          { start: "01:00", end: "01:59", title: "Highlight Bagian 2", explanation: "Penyampaian poin penting pertama dalam video." }
-        ]
-      };
-    }
-  } else {
-    return {
-      highlights: [
-        { start: "00:00", end: "00:59", title: "Highlight Bagian 1", explanation: "Bagian awal video untuk menarik audiens." },
-        { start: "01:00", end: "01:59", title: "Highlight Bagian 2", explanation: "Penyampaian poin penting pertama dalam video." }
-      ]
-    };
-  }
-}
-
 module.exports = {
   getAISettings,
   validateAiBaseUrl,
   redactErrorMessage,
   analyzeTrack,
   testConnection,
-  analyzeMastering,
-  analyzeVideoHighlights
+  analyzeMastering
 };

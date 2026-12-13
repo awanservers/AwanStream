@@ -85,14 +85,14 @@
 
     <!-- Audio Mastering Studio Button -->
     <a href="/audio/mastering" class="btn-asset-action" title="Smoke Mood Mastering Studio" style="text-decoration: none;">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a855f7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
       <span>Audio Mastering</span>
     </a>
 
     <!-- GDrive Import Button -->
-    <button type="button" class="btn-asset-action" data-open-modal="gdrive-audio-modal" title="Google Drive Import">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f43f5e" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-      <span>GDrive</span>
+    <button type="button" class="btn-asset-action" data-open-modal="gdrive-audio-modal" title="Import dari Google Drive">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span>Import Drive</span>
     </button>
 
     <!-- Folder Baru Button -->
@@ -102,9 +102,9 @@
     </button>
 
     <!-- Upload Button Pink Persis StreamHib -->
-    <button type="button" class="btn-upload-audio-pink" data-open-modal="upload-audio" title="Upload Audio">
+    <button type="button" class="btn-upload-audio-pink btn-asset-primary" data-open-modal="upload-audio" title="Upload Audio">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-      <span>UPLOAD</span>
+      <span>Upload</span>
     </button>
   </div>
 </div>
@@ -158,8 +158,11 @@
 
 <!-- ── Audio Content Area ── -->
 <% if (tracks.length === 0) { %>
-  <div class="asset-empty-dashed-box">
-    <span>Belum ada audio.</span>
+  <div class="asset-empty-dashed-box asset-empty">
+    <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+    <div class="asset-empty-title">Belum ada audio</div>
+    <div class="asset-empty-text">Upload audio pertamamu untuk overlay dan mastering.</div>
+    <button type="button" class="btn-asset-action btn-asset-primary" data-open-modal="upload-audio">Upload Audio</button>
   </div>
 <% } else { %>
   <!-- Grid View: Persis 100% Sesuai Screenshot Audio StreamHib -->

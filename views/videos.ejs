@@ -72,21 +72,14 @@
   </div>
 
   <div class="asset-toolbar-right">
-    <!-- Video Clipper Studio Button -->
-    <a href="/videos/clipper" class="btn-asset-action" title="Video Clipper Studio (9:16 Shorts & TikTok)" style="text-decoration: none;">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a855f7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
-      <span>Video Clipper</span>
-    </a>
-
-
     <!-- GDrive Import Button -->
-    <button type="button" class="btn-gdrive" data-open-modal="gdrive-modal" title="Google Drive Import">
+    <button type="button" class="btn-asset-action" data-open-modal="gdrive-modal" title="Import dari Google Drive">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-      <span>GDRIVE</span>
+      <span>Import Drive</span>
     </button>
 
     <!-- Upload Button -->
-    <button type="button" class="btn-asset-action" data-open-modal="upload" title="Upload Video">
+    <button type="button" class="btn-asset-action btn-asset-primary" data-open-modal="upload" title="Upload Video">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
       <span>Upload</span>
     </button>
@@ -105,8 +98,9 @@
       <button type="button" class="view-btn" id="btn-view-list" title="Tampilan Tabel / List">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
       </button>
-      <button type="button" class="view-btn" id="btn-toggle-select" title="Pilih Semua / Hapus Masal">
+      <button type="button" class="view-btn btn-bulk-delete" id="btn-toggle-select" title="Hapus terpilih" disabled>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        <span>Hapus terpilih</span>
       </button>
     </div>
   </div>
@@ -163,8 +157,11 @@
 
 <!-- ── Video Content Area ── -->
 <% if (videos.length === 0) { %>
-  <div class="asset-empty-dashed-box">
-    <span>Belum ada video.</span>
+  <div class="asset-empty-dashed-box asset-empty">
+    <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M22 8l-6 4 6 4V8z"/></svg>
+    <div class="asset-empty-title">Belum ada video</div>
+    <div class="asset-empty-text">Upload video pertamamu untuk mulai streaming.</div>
+    <button type="button" class="btn-asset-action btn-asset-primary" data-open-modal="upload">Upload Video</button>
   </div>
 <% } else { %>
   <!-- Grid View: Persis 100% Seperti Gambar Referensi User -->

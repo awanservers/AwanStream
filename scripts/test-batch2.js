@@ -141,9 +141,9 @@ async function runTests() {
   }
 
   // ---------------------------------------------------------------------------
-  // [6] AudioManager & Audio Services: Shutdown & Temp File Cleanup
+  // [5] AudioManager & Audio Services: Shutdown & Temp File Cleanup
   // ---------------------------------------------------------------------------
-  console.log('\n[6] AudioManager & Audio Services: Shutdown & Temp File Cleanup');
+  console.log('\n[5] AudioManager & Audio Services: Shutdown & Temp File Cleanup');
   {
     const audioManager = require('../src/audioManager');
     const normalizerService = require('../src/services/audioNormalizerService');
@@ -166,32 +166,6 @@ async function runTests() {
   }
 
   // ---------------------------------------------------------------------------
-  // [6] Clipper: Active FFmpeg Process Set Tracking & Shutdown
-  // ---------------------------------------------------------------------------
-  console.log('\n[6] Clipper Routes: Active FFmpeg Tracking & Shutdown');
-  {
-    const clipperRoutes = require('../src/routes/clipper');
-    check('clipperRoutes exports shutdown method', typeof clipperRoutes.shutdown === 'function');
-
-    // Call shutdown on clipper (empty or active)
-    let clipperShutdownOk = true;
-    try {
-      await clipperRoutes.shutdown();
-    } catch (_) {
-      clipperShutdownOk = false;
-    }
-    check('clipperRoutes.shutdown() executes without error', clipperShutdownOk);
-
-    // Idempotent second call
-    try {
-      await clipperRoutes.shutdown();
-    } catch (_) {
-      clipperShutdownOk = false;
-    }
-    check('clipperRoutes.shutdown() is idempotent on second call', clipperShutdownOk);
-  }
-
-  // ---------------------------------------------------------------------------
   // [6] Idempotent Shutdown & Fault Tolerance Across Services
   // ---------------------------------------------------------------------------
   console.log('\n[6] Multi-Service Parallel Shutdown (Promise.allSettled) & Fault Tolerance');
@@ -200,7 +174,6 @@ async function runTests() {
     const audioManager = require('../src/audioManager');
     const normalizerService = require('../src/services/audioNormalizerService');
     const masteringService = require('../src/services/audioMasteringService');
-    const clipperRoutes = require('../src/routes/clipper');
 
     // One service that deliberately throws
     const faultyService = {
@@ -212,7 +185,6 @@ async function runTests() {
       { name: 'audioManager', fn: () => audioManager.shutdown() },
       { name: 'normalizerService', fn: () => normalizerService.shutdown() },
       { name: 'masteringService', fn: () => masteringService.shutdown() },
-      { name: 'clipperRoutes', fn: () => clipperRoutes.shutdown() },
       { name: 'faultyService', fn: () => faultyService.shutdown() },
     ];
 
@@ -220,10 +192,10 @@ async function runTests() {
     const rejected = results.filter(r => r.status === 'rejected');
     const fulfilled = results.filter(r => r.status === 'fulfilled');
 
-    check('Promise.allSettled handled all services (5 fulfilled, 1 rejected)',
-      fulfilled.length === 5 && rejected.length === 1);
-    check('Faulty service error did not prevent other 5 services from completing',
-      fulfilled.length === 5);
+    check('Promise.allSettled handled all services (4 fulfilled, 1 rejected)',
+      fulfilled.length === 4 && rejected.length === 1);
+    check('Faulty service error did not prevent other 4 services from completing',
+      fulfilled.length === 4);
 
     // Call shutdown a second time to verify complete idempotency across all services
     const secondResults = await Promise.allSettled([
@@ -231,17 +203,16 @@ async function runTests() {
       audioManager.shutdown(),
       normalizerService.shutdown(),
       masteringService.shutdown(),
-      clipperRoutes.shutdown(),
     ]);
 
     const secondAllFulfilled = secondResults.every(r => r.status === 'fulfilled');
-    check('All 5 real services shut down cleanly and idempotently on second call', secondAllFulfilled);
+    check('All 4 real services shut down cleanly and idempotently on second call', secondAllFulfilled);
   }
 
   // ---------------------------------------------------------------------------
-  // [6] Job Rejection After Shutdown
+  // [7] Job Rejection After Shutdown
   // ---------------------------------------------------------------------------
-  console.log('\n[6] Job Rejection While Shutting Down');
+  console.log('\n[7] Job Rejection While Shutting Down');
   {
     const streamManager = require('../src/streamManager');
     const audioNormalizer = require('../src/services/audioNormalizerService');
@@ -268,9 +239,9 @@ async function runTests() {
   }
 
   // ---------------------------------------------------------------------------
-  // [6] End-to-End Forked Process Exit & Signal Verification
+  // [8] End-to-End Forked Process Exit & Signal Verification
   // ---------------------------------------------------------------------------
-  console.log('\n[6] End-to-End Application Signal Handler & Zero Orphan Verification');
+  console.log('\n[8] End-to-End Application Signal Handler & Zero Orphan Verification');
   {
     // Spawn an isolated test runner script that starts app-like services with child processes,
     // sends SIGTERM, and verifies zero orphan child processes remain in the system.

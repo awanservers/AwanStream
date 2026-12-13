@@ -9,6 +9,15 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-14
+
+### Removed
+- **Video Clipper dihapus** (tidak cocok di webapp ini, nanti app terpisah): route/view/tombol/fungsi AI highlight dibuang.
+
+### Changed - Perapian tampilan
+- Halaman aset (Video/Audio/Images/Playlist): satu aksen teal-cyan, Upload tombol utama, Import Drive/Folder Baru sekunder polos, empty state ringkas dengan tombol aksi, dropdown sort jelas, pill angka samar, trash massal berlabel.
+- Beranda: statistik 8 kartu warna-warni dipangkas jadi 4 (Sesi Live, Terjadwal, Video, Playlist), Akses Cepat satu baris tombol, disk satu bar + satu baris teks.
+
 ## [0.2.6] - 2026-12-14
 
 ### Fixed

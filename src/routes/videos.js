@@ -317,7 +317,7 @@ router.delete('/chunked/:uploadId', (req, res) => {
   res.json({ ok: true });
 });
 
-// Lightweight status endpoint (clipper reads duration from here).
+// Lightweight status endpoint (duration + readiness for UI polling).
 router.get('/:id/status', (req, res) => {
   const id = Number(req.params.id);
   const video = db.prepare(`SELECT id, title, status, last_error, duration_seconds,

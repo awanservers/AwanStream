@@ -84,9 +84,9 @@
     </div>
 
     <!-- GDrive Import Button -->
-    <button type="button" class="btn-asset-action" data-open-modal="gdrive-image-modal" title="Google Drive Import">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a855f7" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-      <span>GDrive</span>
+    <button type="button" class="btn-asset-action" data-open-modal="gdrive-image-modal" title="Import dari Google Drive">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span>Import Drive</span>
     </button>
 
     <!-- Folder Baru Button -->
@@ -96,9 +96,9 @@
     </button>
 
     <!-- Upload Button Purple Persis StreamHib -->
-    <button type="button" class="btn-upload-image-purple" data-open-modal="upload-image" title="Upload Gambar">
+    <button type="button" class="btn-upload-image-purple btn-asset-primary" data-open-modal="upload-image" title="Upload Gambar">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-      <span>UPLOAD</span>
+      <span>Upload</span>
     </button>
   </div>
 </div>
@@ -149,8 +149,11 @@
 
 <!-- ── Images Content Area ── -->
 <% if (images.length === 0) { %>
-  <div class="asset-empty-dashed-box">
-    <span>Belum ada gambar.</span>
+  <div class="asset-empty-dashed-box asset-empty">
+    <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+    <div class="asset-empty-title">Belum ada gambar</div>
+    <div class="asset-empty-text">Upload gambar pertamamu untuk thumbnail dan overlay.</div>
+    <button type="button" class="btn-asset-action btn-asset-primary" data-open-modal="upload-image">Upload Gambar</button>
   </div>
 <% } else { %>
   <!-- Grid View: Persis 100% Sesuai Screenshot StreamHib -->

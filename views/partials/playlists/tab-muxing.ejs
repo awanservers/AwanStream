@@ -8,6 +8,7 @@
     <div style="font-size: 0.88rem; color: #94a3b8;">
       <%= _type === 'muxing' ? 'Buat playlist baru untuk menggabungkan video loop dan audio sequence.' : 'Buat playlist baru untuk mengatur koleksi videomu.' %>
     </div>
+    <button type="button" class="btn-asset-action btn-asset-primary" data-open-modal="<%= _type === 'muxing' ? 'new-playlist-muxing' : 'new-playlist' %>"><%= _type === 'muxing' ? 'Buat Muxing' : 'Buat Playlist' %></button>
   </div>
 <% } else { %>
   <!-- Muxing Card Grid View (Exact StreamHib Match) -->
