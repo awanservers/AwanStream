@@ -41,6 +41,28 @@ jobs:
           sudo apt-get update && sudo apt-get install -y ffmpeg
           node scripts/test-codec.js || true
 
+  # ─── Stage 1b: Trivy scan (dependencies, secrets, misconfig) ───────────
+  # Gates the image build: HIGH/CRITICAL findings with a fix available
+  # fail the pipeline. Unfixed upstream issues are reported in the log
+  # summary only via ignore-unfixed, so the gate stays actionable.
+  trivy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+
   # ─── Stage 2: Build Docker image (native per architecture) ─────────────
   # Each platform builds on a native runner and pushes by digest; the
   # merge job then publishes one multi-arch manifest under the real tags.
@@ -48,7 +70,7 @@ jobs:
   # with "qemu: uncaught target signal 4 (Illegal instruction)" during
   # npm ci and the build hangs until cancelled (run 49133216816).
   build:
-    needs: test
+    needs: [test, trivy]
     strategy:
       fail-fast: false
       matrix:
