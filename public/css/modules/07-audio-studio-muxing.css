@@ -2326,3 +2326,156 @@ body.sidebar-collapsed .nav-item.active-orange {
   font-size: 11px;
   color: #64748b;
 }
+
+/* =====================================================================
+   QA FIXES v0.2.2 — overflow 1024px, modal pendek, dialog error
+   ===================================================================== */
+
+/* Konten tidak boleh mendorong layout melebihi lebar viewport */
+.main,
+.content,
+main.content {
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+.content {
+  overflow-x: clip;
+}
+
+/* Toolbar Live/Schedules: izinkan wrap saat sidebar terbuka di layar
+   sempit (1024px - sidebar 268px - padding = konten ~690px, toolbar
+   satu baris nowrap pasti overflow). */
+@media (max-width: 1280px) {
+  .live-toolbar {
+    flex-wrap: wrap !important;
+  }
+  .live-toolbar-left {
+    flex-wrap: wrap !important;
+    flex: 1 1 100% !important;
+  }
+  .live-search-box {
+    flex: 1 1 160px !important;
+    width: auto !important;
+    min-width: 140px !important;
+    max-width: none !important;
+  }
+  .live-select {
+    flex: 1 1 120px !important;
+    min-width: 0 !important;
+    max-width: none !important;
+  }
+  .live-toolbar-right {
+    margin-left: auto !important;
+  }
+  .live-cards-grid,
+  .schedule-cards-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)) !important;
+  }
+}
+
+/* Tabel Users (dan tabel generik non-videos): min-width 820px membuat
+   kolom Actions keluar layar; biarkan menyusut mengikuti kontainer,
+   wrapper tetap scroll-x bila benar-benar sempit. */
+.table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.card-flush {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 1280px) {
+  .card-flush .table:not(.videos-table) {
+    min-width: 0;
+  }
+  .card-flush .table:not(.videos-table) .col-w-actions {
+    width: 150px;
+  }
+}
+
+/* Profile: kartu statistik 4 kolom -> 2 kolom minmax(0,1fr) agar kartu
+   Library Storage tidak terpotong kanan di 1024px. */
+@media (max-width: 1280px) {
+  .stat-grid,
+  .stat-grid-4,
+  .stat-grid-5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stat-card {
+    min-width: 0;
+  }
+  .profile-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  }
+  .profile-service {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 560px) {
+  .stat-grid,
+  .stat-grid-4,
+  .stat-grid-5 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Modal di viewport pendek (mis. tinggi 501px): batasi 90dvh, body
+   scroll, footer selalu terlihat. Form Upload ada di dalam .tab-panel
+   (bukan anak langsung .modal-card) sehingga aturan flex lama tidak
+   kena dan footer terpotong overflow hidden kartu. */
+dialog.modal {
+  max-height: min(90vh, calc(100vh - 32px));
+  max-height: min(90dvh, calc(100dvh - 32px));
+}
+.modal-card {
+  max-height: min(90vh, calc(100vh - 32px));
+  max-height: min(90dvh, calc(100dvh - 32px));
+}
+.modal-card > .modal-header,
+.modal-card > .modal-tabs {
+  flex-shrink: 0;
+}
+.modal-card > .tab-panel.active {
+  display: flex !important;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.modal-card > .tab-panel.active > form,
+.modal-card > form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.modal-card .modal-body {
+  overflow-y: auto;
+  min-height: 0;
+}
+.modal-card .modal-footer {
+  flex-shrink: 0;
+  position: sticky;
+  bottom: 0;
+}
+
+/* Dialog SweetAlert (terutama error "Gagal"): latar gelap solid dan
+   teks kontras tinggi. Selector lebih spesifik + modul terakhir agar
+   menang atas theme-dark CDN yang dimuat sesudah app.css. */
+.swal2-container .swal2-popup {
+  background: #161b2c !important;
+  background-color: #161b2c !important;
+  opacity: 1 !important;
+  color: #f0f3f8 !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+}
+.swal2-container .swal2-title {
+  color: #ffffff !important;
+}
+.swal2-container .swal2-html-container {
+  color: #cbd5e1 !important;
+}
+.swal2-container .swal2-icon.swal2-error {
+  border-color: #e5484d !important;
+  color: #e5484d !important;
+}

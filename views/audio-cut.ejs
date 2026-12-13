@@ -1016,18 +1016,18 @@
 <dialog id="new-folder" class="modal modal-sm">
   <div class="modal-card">
     <header class="modal-header">
-      <h2>New folder</h2>
+      <h2>Folder Baru</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
     <form method="POST" action="/videos/folders/create">
       <input type="hidden" name="redirect" value="/audio/cut">
       <input type="hidden" name="type" value="audio">
       <div class="modal-body">
-        <label>Folder name <input name="name" required placeholder="e.g. Lofi, Gaming, Tutorial" style="width: 100%;"></label>
+        <label>Nama folder <input name="name" required placeholder="mis. Lofi, Gaming, Tutorial" style="width: 100%;"></label>
       </div>
       <footer class="modal-footer">
         <button type="button" class="btn" data-close-modal>Batal</button>
-        <button type="submit" class="btn btn-primary">Create</button>
+        <button type="submit" class="btn btn-primary">Buat</button>
       </footer>
     </form>
   </div>

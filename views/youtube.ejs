@@ -210,7 +210,7 @@
           <div class="yt-template-card">
             <div class="yt-template-card-header">
               <h3 class="yt-template-title"><%= t.title %></h3>
-              <form method="POST" action="/youtube/templates/<%= t.id %>/delete" class="inline"
+              <form method="POST" action="/youtube/templates/<%= t.id %>/delete" class="inline" onsubmit="rememberYtTab('templates')"
                     data-confirm="Hapus template '<%= t.title %>'?">
                 <button type="submit" class="btn-yt-icon-danger" title="Hapus Template">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
@@ -324,7 +324,7 @@ YOUTUBE_REDIRECT_URI=http://localhost:7575/youtube/callback</pre>
 <div class="modal" id="modal-create-template" style="display:none;">
   <div class="modal-backdrop" onclick="closeCreateTemplateModal()"></div>
   <div class="modal-dialog" style="max-width: 580px;">
-    <form method="POST" action="/youtube/templates">
+    <form method="POST" action="/youtube/templates" onsubmit="rememberYtTab('templates')">
       <div class="modal-header">
         <h3 class="modal-title">Buat Template Video &amp; Live</h3>
         <button type="button" class="modal-close" onclick="closeCreateTemplateModal()">&times;</button>
@@ -378,12 +378,28 @@ YOUTUBE_REDIRECT_URI=http://localhost:7575/youtube/callback</pre>
 function switchYtTab(tab) {
   document.querySelectorAll('.yt-tab-btn').forEach(b => b.classList.remove('active'));
   document.querySelectorAll('.yt-tab-content').forEach(c => c.classList.remove('active'));
-  
+
   const btn = document.getElementById('btn-tab-' + tab);
   const content = document.getElementById('tab-content-' + tab);
   if (btn) btn.classList.add('active');
   if (content) content.classList.add('active');
+  try { history.replaceState(null, '', '#' + tab); } catch (e) {}
 }
+// Redirect server sesudah POST template membuang hash, jadi titip tab aktif
+// di sessionStorage sebelum submit; dibaca sekali saat halaman dimuat lagi.
+function rememberYtTab(tab) {
+  try { sessionStorage.setItem('awanstream_yt_tab', tab); } catch (e) {}
+}
+(function restoreYtTab() {
+  var tab = '';
+  try {
+    tab = sessionStorage.getItem('awanstream_yt_tab') || '';
+    if (tab) sessionStorage.removeItem('awanstream_yt_tab');
+  } catch (e) {}
+  if (!tab) tab = (location.hash || '').replace('#', '');
+  if (tab === 'template') tab = 'templates';
+  if (['accounts', 'templates', 'analytics'].includes(tab)) switchYtTab(tab);
+})();
 
 function openYtSetupModal() {
   const m = document.getElementById('modal-yt-setup');
@@ -396,7 +412,12 @@ function closeYtSetupModal() {
 
 function openCreateTemplateModal() {
   const m = document.getElementById('modal-create-template');
-  if (m) m.style.display = 'flex';
+  if (!m) return;
+  m.style.display = 'flex';
+  const box = m.querySelector('.modal-dialog, .modal-content, .modal-box, form') || m;
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const first = m.querySelector('input[name="title"]');
+  if (first) first.focus({ preventScroll: true });
 }
 function closeCreateTemplateModal() {
   const m = document.getElementById('modal-create-template');

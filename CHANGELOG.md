@@ -9,6 +9,15 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-14
+
+### Fixed - Hasil QA panel v0.2.1
+- Menu sidebar "Auto Upload" placeholder (mengarah ke /videos, halaman belum ada) dihapus.
+- Overflow horizontal di lebar 1024px: toolbar Live/Schedules wrap, tabel Users tidak keluar layar, grid Profile menyesuaikan; footer dialog Upload selalu terlihat di viewport pendek (body modal yang scroll).
+- Dialog SweetAlert latar gelap solid + teks kontras (sebelumnya nyaris transparan).
+- Tab Template YouTube bertahan sesudah simpan/hapus dan form-nya auto-scroll; teks zona waktu sidebar dipersingkat (mis. "WIB - Jakarta"); label folder/loop disamakan Bahasa Indonesia.
+- Catatan: field API key AI sudah type=password sejak perbaikan keamanan v0.2.0 (temuan QA terkonfirmasi tertutup).
+
 ## [0.2.1] - 2026-12-13
 
 ### Fixed
