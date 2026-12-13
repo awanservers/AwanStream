@@ -1,36 +1,41 @@
-# ─── Stage 1: Build native dependencies ─────────────────────────────────────
+# syntax=docker/dockerfile:1
+# ─── Stage 1: Install dependencies ─────────────────────────────────────────
+# No compile toolchain: the only native dep (better-sqlite3) ships musl
+# prebuilds for amd64+arm64, so npm ci just downloads them. Keeping
+# python3/make/g++ here cost ~10s per platform for nothing.
 FROM node:20-alpine AS builder
-
-RUN apk add --no-cache python3 make g++
 
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm ci --omit=dev
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --omit=dev --no-audit --no-fund
 
 # ─── Stage 2: Production image ──────────────────────────────────────────────
 FROM node:20-alpine
 
-RUN apk add --no-cache ffmpeg vnstat
+RUN --mount=type=cache,target=/var/cache/apk \
+    apk add ffmpeg vnstat
 
 WORKDIR /app
 
-# Copy compiled node_modules from builder (includes native better-sqlite3)
-COPY --from=builder /app/node_modules ./node_modules
+# Copy node_modules from builder (includes native better-sqlite3).
+# --chown on COPY avoids a slow recursive chown over all of /app later.
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 
 # Copy application code
-COPY package*.json ./
-COPY . .
+COPY --chown=node:node package*.json ./
+COPY --chown=node:node . .
 
-# Build-time version arg — set by CI to e.g. git short SHA. Surfaced in the
-# UI sidebar so you can verify which container is actually serving requests.
-# Build with: docker build --build-arg APP_VERSION=$(git rev-parse --short HEAD)
+# Build-time version arg — set by CI to the git SHA. Surfaced in the UI
+# sidebar so you can verify which container is actually serving requests.
+# Build with: docker build --build-arg APP_VERSION=$(git rev-parse HEAD)
 ARG APP_VERSION=dev
 ENV APP_VERSION=${APP_VERSION}
 
-# Use built-in `node` user (UID 1000, GID 1000) — tidak perlu buat user baru
+# Runtime dirs owned by the built-in node user (UID 1000).
 RUN mkdir -p db logs public/uploads public/uploads/thumbs \
-    && chown -R node:node /app
+    && chown node:node /app db logs public/uploads public/uploads/thumbs
 
 USER node
 

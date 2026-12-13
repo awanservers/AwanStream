@@ -7,6 +7,10 @@ Versi belum di-tag — pakai tanggal sebagai penanda release.
 
 ## [Unreleased]
 
+### Fixed — CI Docker macet di arm64 (QEMU illegal instruction)
+- **Build image sekarang native per arsitektur** — amd64 di `ubuntu-latest`, arm64 di `ubuntu-24.04-arm`, push by digest lalu digabung jadi satu manifest multi-arch. Sebelumnya arm64 diemulasi QEMU: binary Node arm64 crash `qemu: uncaught target signal 4 (Illegal instruction)` saat `npm ci`, build menggantung sampai di-cancel (run 49133216816; amd64 sendiri selesai ~30 detik).
+- **Dockerfile lebih ramping** — toolchain compile (python3/make/g++) dibuang karena better-sqlite3 punya prebuild musl amd64+arm64; cache mount untuk npm/apk; `COPY --chown` menggantikan `chown -R /app`. Provenance/SBOM attestation dimatikan, cache GHA dipisah per platform.
+
 ### Fixed — Keamanan (temuan kritis)
 - **`/api/events` (SSE statistik server) sekarang wajib login sungguhan** — sebelumnya cukup cookie berisi string `connect.sid`, siapa pun bisa membaca CPU/RAM/disk/bandwidth server.
 - **Path traversal chunked upload ditutup** — `uploadId` divalidasi format hex 32 karakter sebelum menyentuh filesystem; id rekayasa tidak lagi bisa membaca/menghapus file di luar folder chunk. `tailLog` loop juga hanya menerima jobId numerik.
