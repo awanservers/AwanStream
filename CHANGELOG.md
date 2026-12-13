@@ -3,9 +3,28 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Versi belum di-tag — pakai tanggal sebagai penanda release.
+Rilis ditandai tag `vX.Y.Z`; CI menerbitkan image Docker
+`ghcr.io/awanservers/awanstream:X.Y.Z` (multi-arch amd64+arm64) dan halaman
+GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-13
+
+Rilis bertag pertama. Isinya seluruh pekerjaan sampai hari ini: audio studio
+(cut/mastering/normalize + analisis AI), video clipper, images, modular UI,
+hardening batch 1-4, perbaikan keamanan kritis, dan perbaikan CI Docker.
+
+### Fixed - Keamanan audit kode baru (sebelum rilis)
+- **AI service tidak bisa lagi dipakai SSRF / membocorkan API key** - `ai_base_url` wajib https + host publik (divalidasi saat simpan, test, dan sebelum tiap request; agent DNS anti-rebinding, redirect dimatikan). API key tidak lagi dirender ke halaman Profile, key Gemini dikirim via header `x-goog-api-key` (bukan query string), dan error axios diredaksi sebelum masuk log/client. Konsekuensi: provider AI custom via `http://`/LAN/localhost sekarang ditolak.
+- **Stored XSS ditutup di banyak titik** - MIME gambar/thumbnail ditentukan dari allowlist ekstensi, bukan mimetype kiriman client (file `.png` berisi HTML tersaji sebagai `image/png` + nosniff; ekstensi tak dikenal dipaksa download + CSP sandbox). Judul/nama/metadata ffprobe/output AI di-escape sebelum masuk `innerHTML`/dialog/atribut; pola `onclick` berisi nama channel diganti data-attribute + listener.
+- **Satu guard SSRF yang benar-benar jalan** - `src/ssrfProtection.js` (dead code, hanya dipakai test) dihapus, tesnya diarahkan ke `urlGuard`; `urlGuard` kini juga memblokir CGNAT `100.64.0.0/10` dan `*.arpa`.
+- **Target stream hanya `rtmp://`/`rtmps://`** - path lokal/`tcp://`/`http://` ditolak di route dan sebelum ffmpeg spawn, jadi ffmpeg tidak bisa diarahkan menulis file lokal.
+- **OAuth YouTube memakai `state`** acak sekali pakai (anti account-linking CSRF).
+- **Upload besar dicek disk dulu** (clipper, audio mastering, images, thumbnail), cut audio tidak lagi `spawnSync` yang membekukan server (async + timeout + stderr dibatasi), normalisasi massal maks 2 ffmpeg bersamaan, dan eskalasi SIGKILL proses macet diperbaiki.
+- **Ownership playlist ditegakkan** di endpoint title/thumbnail/export/file.
+- **`SESSION_SECRET` wajib di production** - image/compose menyetel `NODE_ENV=production` dan app menolak jalan dengan secret kosong/default.
+
 
 ### Fixed — CI Docker macet di arm64 (QEMU illegal instruction)
 - **Build image sekarang native per arsitektur** — amd64 di `ubuntu-latest`, arm64 di `ubuntu-24.04-arm`, push by digest lalu digabung jadi satu manifest multi-arch. Sebelumnya arm64 diemulasi QEMU: binary Node arm64 crash `qemu: uncaught target signal 4 (Illegal instruction)` saat `npm ci`, build menggantung sampai di-cancel (run 49133216816; amd64 sendiri selesai ~30 detik).

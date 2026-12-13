@@ -250,6 +250,15 @@
 </style>
 
 <script>
+// Escape user-controlled text before interpolating it into innerHTML /
+// SweetAlert `html:` strings. Titles/names come from the DB (possibly set by
+// another admin or imported metadata), so they must never be parsed as HTML.
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
   document.addEventListener('DOMContentLoaded', () => {
     // DOM Elements
     const audioSelect = document.getElementById('audio-select');
@@ -372,7 +381,7 @@
                 newItem.style.alignItems = 'center';
                 newItem.onmouseover = () => newItem.style.background = 'rgba(255,255,255,0.08)';
                 newItem.onmouseout = () => newItem.style.background = 'transparent';
-                newItem.innerHTML = `<span>${data.name}</span><span style="font-size: 0.8rem; color: var(--muted);">0 clips</span>`;
+                newItem.innerHTML = `<span>${escapeHtml(data.name)}</span><span style="font-size: 0.8rem; color: var(--muted);">0 clips</span>`;
                 
                 optionsList.appendChild(newItem);
                 bindOptionClick(newItem);
@@ -389,7 +398,7 @@
                 toast: true,
                 position: 'top-end',
                 icon: 'success',
-                title: `Folder "${data.name}" berhasil dibuat`,
+                title: `Folder "${escapeHtml(data.name)}" berhasil dibuat`,
                 showConfirmButton: false,
                 timer: 2000
               });
@@ -645,17 +654,17 @@
           <input type="checkbox" class="segment-check" checked />
         </td>
         <td>
-          <input type="text" class="segment-title" value="${titleVal}" placeholder="Nama lagu..." required style="width: 100%;" />
+          <input type="text" class="segment-title" value="${escapeHtml(titleVal)}" placeholder="Nama lagu..." required style="width: 100%;" />
         </td>
         <td>
           <div style="display: flex; gap: 4px; align-items: center;">
-            <input type="text" class="segment-start" value="${startVal}" placeholder="00:00" required style="width: 100%;" />
+            <input type="text" class="segment-start" value="${escapeHtml(startVal)}" placeholder="00:00" required style="width: 100%;" />
             <button type="button" class="btn btn-sm btn-set-row-start" style="margin-right:0; padding: 4px 8px;" title="Set start dari playhead">📍</button>
           </div>
         </td>
         <td>
           <div style="display: flex; gap: 4px; align-items: center;">
-            <input type="text" class="segment-end" value="${endVal}" placeholder="00:00" required style="width: 100%;" />
+            <input type="text" class="segment-end" value="${escapeHtml(endVal)}" placeholder="00:00" required style="width: 100%;" />
             <button type="button" class="btn btn-sm btn-set-row-end" style="margin-right:0; padding: 4px 8px;" title="Set end dari playhead">📍</button>
           </div>
         </td>
@@ -806,7 +815,7 @@
         logRow.className = 'log-row';
         logRow.innerHTML = `
           <div style="font-weight: 500; font-size: 0.9rem;">
-            ${idx + 1}. ${title} <span class="muted small">(${startTime} - ${endTime})</span>
+            ${idx + 1}. ${escapeHtml(title)} <span class="muted small">(${escapeHtml(startTime)} - ${escapeHtml(endTime)})</span>
           </div>
           <span class="log-status-badge badge-pending">Antre</span>
         `;

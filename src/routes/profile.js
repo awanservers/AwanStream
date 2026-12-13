@@ -4,6 +4,7 @@
 const express = require('express');
 const { db } = require('../db');
 const youtubeManager = require('../youtubeManager');
+const aiService = require('../aiService');
 
 const router = express.Router();
 
@@ -49,6 +50,10 @@ router.get('/', (req, res) => {
       aiSettings[row.key] = row.value;
     });
   } catch (_) {}
+  // Never render the stored API key back to the browser; the form only
+  // needs to know whether one is set (empty field = keep existing).
+  aiSettings.ai_api_key_set = !!aiSettings.ai_api_key;
+  delete aiSettings.ai_api_key;
 
   res.render('profile', {
     user,
@@ -64,15 +69,24 @@ router.get('/', (req, res) => {
 router.post('/ai-settings', (req, res) => {
   const { ai_provider, ai_base_url, ai_api_key, ai_model } = req.body;
   try {
+    // https + public host only: requests to this URL carry the API key.
+    const baseUrl = aiService.validateAiBaseUrl(
+      ai_base_url || 'https://generativelanguage.googleapis.com'
+    );
     const upsertSetting = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
     upsertSetting.run('ai_provider', ai_provider || 'gemini');
-    upsertSetting.run('ai_base_url', ai_base_url || 'https://generativelanguage.googleapis.com');
-    upsertSetting.run('ai_api_key', ai_api_key || '');
+    upsertSetting.run('ai_base_url', baseUrl);
+    // Empty field = keep the stored key (it is never sent to the browser).
+    if (ai_api_key && String(ai_api_key).trim()) {
+      upsertSetting.run('ai_api_key', String(ai_api_key).trim());
+    }
     upsertSetting.run('ai_model', ai_model || 'gemini-1.5-flash');
     res.redirect('/profile?notice=Pengaturan+AI+berhasil+disimpan');
   } catch (err) {
-    console.error('Error saving AI settings:', err);
-    res.redirect('/profile?error=Gagal+menyimpan+pengaturan+AI');
+    console.error('Error saving AI settings:', aiService.redactErrorMessage(err));
+    res.redirect('/profile?error=' + encodeURIComponent(
+      'Gagal menyimpan pengaturan AI: ' + aiService.redactErrorMessage(err)
+    ));
   }
 });
 
@@ -80,12 +94,17 @@ router.post('/ai-settings', (req, res) => {
 router.post('/test-ai', async (req, res) => {
   const { ai_provider, ai_base_url, ai_api_key, ai_model } = req.body;
   try {
-    const aiService = require('../aiService');
-    await aiService.testConnection(ai_provider, ai_base_url, ai_api_key, ai_model);
+    // Empty field = test with the stored key (never sent to browser).
+    let apiKey = ai_api_key && String(ai_api_key).trim();
+    if (!apiKey) {
+      const row = db.prepare("SELECT value FROM settings WHERE key='ai_api_key'").get();
+      apiKey = row ? row.value : '';
+    }
+    await aiService.testConnection(ai_provider, ai_base_url, apiKey, ai_model);
     res.json({ ok: true });
   } catch (err) {
-    console.error('Error testing AI settings:', err);
-    res.status(400).json({ ok: false, error: err.message || 'Koneksi gagal' });
+    console.error('Error testing AI settings:', aiService.redactErrorMessage(err));
+    res.status(400).json({ ok: false, error: aiService.redactErrorMessage(err) || 'Koneksi gagal' });
   }
 });
 

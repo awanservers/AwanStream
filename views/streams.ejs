@@ -177,7 +177,7 @@
         </div>
 
         <!-- Stop Button Bottom -->
-        <button type="button" class="live-card-stop-btn" onclick="confirmStopStream(<%= s.id %>, '<%= s.name.replace(/'/g, "\\'") %>')">
+        <button type="button" class="live-card-stop-btn js-stop-stream" data-stream-id="<%= s.id %>" data-stream-name="<%= s.name %>">
           Stop
         </button>
       </div>
@@ -495,7 +495,7 @@
 </dialog>
 
 <script>
-  const PLATFORM_PRESETS = <%- JSON.stringify(presets) %>;
+  const PLATFORM_PRESETS = <%- JSON.stringify(presets).replace(/</g, '\\u003c') %>;
 </script>
 <script src="/js/streams.js"></script>
 

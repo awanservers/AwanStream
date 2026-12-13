@@ -12,6 +12,33 @@ const { safeRedirectPath } = require('../inputUtils');
 
 const router = express.Router();
 
+
+// Axios errors embed the request URL/headers, which can carry the AI API
+// key (?key=... for Gemini, Authorization: Bearer ... elsewhere). Never log
+// or return the raw error object/message — redact key material first.
+function redactErrorMessage(err) {
+  const msg = err && err.message ? String(err.message) : String(err || 'Unknown error');
+  return msg
+    .replace(/([?&](?:key|api_key|apikey|access_token)=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/(Authorization:\s*Bearer\s+)[^\s"']+/gi, '$1[REDACTED]')
+    .replace(/(x-goog-api-key:\s*)[^\s"']+/gi, '$1[REDACTED]');
+}
+
+// Disk pre-check before multer drains an upload to disk (same pattern as
+// POST /audio/upload). `multiplier` accounts for the output file a job
+// writes next to the upload (mastering export ≈ upload + mastered copy).
+function uploadWithDiskCheck(label, multiplier = 1) {
+  return (req, res, next) => {
+    const cl = Number(req.headers['content-length']) || 0;
+    try { diskCheck.ensureSpace(Math.ceil(cl * multiplier), label); }
+    catch (e) { return res.status(507).json({ error: e.message }); }
+    upload.single('audioFile')(req, res, (err) => {
+      if (err) return res.status(400).json({ error: err.message });
+      next();
+    });
+  };
+}
+
 function getSessionUserId(req) {
   return req && req.session && req.session.userId ? Number(req.session.userId) : null;
 }
@@ -187,7 +214,7 @@ router.get('/mastering', (req, res) => {
 });
 
 // POST /audio/mastering/export -> Process audio using FFmpeg and save to database
-router.post('/mastering/export', upload.single('audioFile'), async (req, res) => {
+router.post('/mastering/export', uploadWithDiskCheck('Mastering export', 2), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'Tidak ada file audio yang diunggah.' });
   }
@@ -217,7 +244,7 @@ router.post('/mastering/export', upload.single('audioFile'), async (req, res) =>
 });
 
 // POST /audio/mastering/analyze -> Temporarily upload and analyze audio using Gemini/AI
-router.post('/mastering/analyze', upload.single('audioFile'), async (req, res) => {
+router.post('/mastering/analyze', uploadWithDiskCheck('Mastering analyze', 1), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'Tidak ada file audio yang diunggah.' });
   }
@@ -344,7 +371,7 @@ router.get('/:id/detect-silence', async (req, res) => {
 });
 
 // POST /audio/cut -> Processes the cut operation and registers the result track
-router.post('/cut', (req, res) => {
+router.post('/cut', async (req, res) => {
   const { audioId, startTime, endTime, title, folderId } = req.body;
 
   const returnError = (msg) => {
@@ -354,7 +381,7 @@ router.post('/cut', (req, res) => {
     return res.redirect('/audio/cut/new?error=' + encodeURIComponent(msg));
   };
 
-  const result = audioCutService.automaticCut({
+  const result = await audioCutService.automaticCut({
     audioId,
     startTime,
     endTime,
@@ -374,7 +401,7 @@ router.post('/cut', (req, res) => {
   res.redirect('/audio/cut?notice=' + encodeURIComponent(`Audio successfully cut: "${result.title}"`));
 });
 
-router.post('/manual-cut', (req, res) => {
+router.post('/manual-cut', async (req, res) => {
   const { audioId, startTime, endTime, redirect } = req.body;
   const redirectTo = safeRedirectPath(redirect, '/audio/cut');
 
@@ -385,7 +412,7 @@ router.post('/manual-cut', (req, res) => {
     return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(msg));
   };
 
-  const result = audioCutService.manualCut({
+  const result = await audioCutService.manualCut({
     audioId,
     startTime,
     endTime,
@@ -640,8 +667,8 @@ router.post('/:id/analyze-ai', async (req, res) => {
     
     res.json({ ok: true, analysis });
   } catch (err) {
-    console.error('AI Analysis Error:', err);
-    res.status(500).json({ ok: false, error: err.message || 'Gagal menjalankan analisis AI' });
+    console.error('AI Analysis Error:', redactErrorMessage(err));
+    res.status(500).json({ ok: false, error: redactErrorMessage(err) || 'Gagal menjalankan analisis AI' });
   }
 });
 

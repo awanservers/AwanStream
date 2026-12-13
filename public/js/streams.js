@@ -195,6 +195,14 @@ function shLoadExistingStream(streamId) {
   }
 }
 
+// Stop buttons carry id/name in data attributes (EJS-escaped) instead of an
+// inline onclick string, so a stream name can never break out into JS.
+document.querySelectorAll('.js-stop-stream').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    confirmStopStream(btn.getAttribute('data-stream-id'), btn.getAttribute('data-stream-name') || '');
+  });
+});
+
 function confirmStopStream(streamId, streamName) {
   Swal.fire({
     title: 'Hentikan Live?',

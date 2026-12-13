@@ -344,6 +344,15 @@
 </div>
 
 <script>
+// Escape user-controlled text before interpolating it into innerHTML /
+// SweetAlert `html:` strings. Titles/names come from the DB (possibly set by
+// another admin or imported metadata), so they must never be parsed as HTML.
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
   let activeVideoId = null;
   let activeVideoDuration = 0;
   let activeSourceType = 'library'; // 'library' | 'upload'
@@ -622,24 +631,61 @@
 
   function renderClipCard(filename, title, explanation, url, start, end) {
     const container = document.getElementById('clips-container');
-    const cleanExplanation = explanation.replace(/"/g, '&quot;');
     const startStr = typeof start === 'number' ? start + 's' : start;
     const endStr = typeof end === 'number' ? end + 's' : end;
+    // title/explanation may come from AI output influenced by the video's
+    // audio/title (prompt injection) — build the card with DOM APIs and
+    // textContent, never innerHTML/onclick string interpolation.
+    const safeTitle = String(title == null ? '' : title);
+    const safeExplanation = String(explanation == null ? '' : explanation);
 
-    const html = `
-      <div class="clip-card" id="card-${filename}">
-        <span class="clip-badge">Segmen: ${startStr} - ${endStr}</span>
-        <div class="clip-title">${title}</div>
-        <p class="clip-meta" style="margin: 0; line-height: 1.3;">${explanation}</p>
-        <div style="display: flex; gap: 0.5rem; margin-top: auto; border-top: 1px solid var(--border); padding-top: 0.75rem;">
-          <button type="button" class="btn btn-xs btn-primary" onclick="previewClip('${filename}', '${title}', '${cleanExplanation}')">Preview</button>
-          <a href="${url}" download="${filename}" class="btn btn-xs btn-secondary" style="text-align: center; display: inline-flex; align-items: center; justify-content: center;">Unduh</a>
-          <button type="button" class="btn btn-xs btn-success" onclick="saveClipToLibrary('${filename}', '${title}')">Simpan Library</button>
-        </div>
-      </div>
-    `;
+    const card = document.createElement('div');
+    card.className = 'clip-card';
+    card.dataset.filename = filename;
 
-    container.insertAdjacentHTML('beforeend', html);
+    const badge = document.createElement('span');
+    badge.className = 'clip-badge';
+    badge.textContent = 'Segmen: ' + startStr + ' - ' + endStr;
+    card.appendChild(badge);
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'clip-title';
+    titleEl.textContent = safeTitle;
+    card.appendChild(titleEl);
+
+    const metaEl = document.createElement('p');
+    metaEl.className = 'clip-meta';
+    metaEl.style.cssText = 'margin: 0; line-height: 1.3;';
+    metaEl.textContent = safeExplanation;
+    card.appendChild(metaEl);
+
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display: flex; gap: 0.5rem; margin-top: auto; border-top: 1px solid var(--border); padding-top: 0.75rem;';
+
+    const previewBtn = document.createElement('button');
+    previewBtn.type = 'button';
+    previewBtn.className = 'btn btn-xs btn-primary';
+    previewBtn.textContent = 'Preview';
+    previewBtn.addEventListener('click', () => previewClip(filename, safeTitle, safeExplanation));
+    actions.appendChild(previewBtn);
+
+    const downloadLink = document.createElement('a');
+    downloadLink.href = url;
+    downloadLink.download = filename;
+    downloadLink.className = 'btn btn-xs btn-secondary';
+    downloadLink.style.cssText = 'text-align: center; display: inline-flex; align-items: center; justify-content: center;';
+    downloadLink.textContent = 'Unduh';
+    actions.appendChild(downloadLink);
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn btn-xs btn-success';
+    saveBtn.textContent = 'Simpan Library';
+    saveBtn.addEventListener('click', () => saveClipToLibrary(filename, safeTitle));
+    actions.appendChild(saveBtn);
+
+    card.appendChild(actions);
+    container.appendChild(card);
 
     // Auto-select first clip as preview
     if (container.children.length === 1) {
@@ -652,18 +698,16 @@
     const titleLabel = document.getElementById('preview-clip-title');
     const descLabel = document.getElementById('preview-clip-desc');
 
-    player.src = `/videos/clipper/preview/${filename}`;
+    player.src = '/videos/clipper/preview/' + encodeURIComponent(filename);
     player.play();
 
     titleLabel.textContent = title;
     descLabel.textContent = explanation;
 
     // Highlight active card
-    document.querySelectorAll('.clip-card').forEach(c => c.style.borderColor = 'var(--border)');
-    const activeCard = document.getElementById(`card-${filename}`);
-    if (activeCard) {
-      activeCard.style.borderColor = 'var(--primary)';
-    }
+    document.querySelectorAll('.clip-card').forEach(c => {
+      c.style.borderColor = c.dataset.filename === filename ? 'var(--primary)' : 'var(--border)';
+    });
   }
 
   async function saveClipToLibrary(filename, title) {

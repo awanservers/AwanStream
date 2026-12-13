@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const youtubeManager = require('../youtubeManager');
 const youtubeUploader = require('../youtubeUploader');
 const { db } = require('../db');
@@ -37,7 +38,9 @@ router.get('/connect', (req, res) => {
     ));
   }
   try {
-    const url = youtubeManager.getAuthUrl();
+    const state = crypto.randomBytes(32).toString('hex');
+    req.session.youtubeOauthState = state;
+    const url = youtubeManager.getAuthUrl(state);
     res.redirect(url);
   } catch (e) {
     res.redirect('/youtube?error=' + encodeURIComponent(e.message));
@@ -46,7 +49,20 @@ router.get('/connect', (req, res) => {
 
 // Step 2 of OAuth: callback from Google with the auth code.
 router.get('/callback', async (req, res) => {
-  const { code, error: oauthError, error_description } = req.query;
+  const { code, error: oauthError, error_description, state } = req.query;
+
+  // Verify OAuth state (anti account-linking CSRF). One-time use:
+  // clear it whatever happens next.
+  const expectedState = req.session ? req.session.youtubeOauthState : null;
+  if (req.session) delete req.session.youtubeOauthState;
+  const stateOk = !!expectedState && !!state
+    && String(state).length === String(expectedState).length
+    && crypto.timingSafeEqual(Buffer.from(String(state)), Buffer.from(String(expectedState)));
+  if (!stateOk) {
+    return res.redirect('/youtube?error=' + encodeURIComponent(
+      'OAuth state tidak cocok. Mulai ulang koneksi YouTube dari halaman ini.'
+    ));
+  }
 
   if (oauthError) {
     return res.redirect('/youtube?error=' + encodeURIComponent(

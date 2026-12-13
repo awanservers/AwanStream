@@ -361,6 +361,23 @@ function schHandlePlatformChange(val) {
   }
 }
 
+// Delete/channel items carry values in data attributes (EJS-escaped)
+// instead of inline onclick strings, so names can never break out into JS.
+document.querySelectorAll('.js-delete-schedule').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    confirmDeleteSchedule(btn.getAttribute('data-schedule-id'), btn.getAttribute('data-stream-name') || '');
+  });
+});
+document.querySelectorAll('.js-channel-item').forEach(function (item) {
+  item.addEventListener('click', function () {
+    schSelectChannel(
+      item.getAttribute('data-channel-name') || '',
+      item.getAttribute('data-channel-code') || '',
+      item.getAttribute('data-channel-color') || '#ef4444'
+    );
+  });
+});
+
 // Delete Confirmation
 function confirmDeleteSchedule(id, name) {
   Swal.fire({

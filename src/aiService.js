@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 const { db } = require('./db');
+const { parsePublicHttpsUrl, safeHttpsAgent } = require('./urlGuard');
 
 function getAISettings() {
   const settings = {};
@@ -11,7 +12,7 @@ function getAISettings() {
       settings[r.key] = r.value;
     });
   } catch (err) {
-    console.error('Error fetching settings:', err);
+    console.error('Error fetching settings:', redactErrorMessage(err));
   }
   return {
     provider: settings.ai_provider || 'gemini',
@@ -19,6 +20,55 @@ function getAISettings() {
     apiKey: settings.ai_api_key || '',
     model: settings.ai_model || 'gemini-1.5-flash'
   };
+}
+
+
+// --- AI endpoint safety -------------------------------------------------
+// The base URL is admin-supplied and requests carry the API key plus
+// audio, so it must be https to a public host (no loopback/LAN/cloud
+// metadata/CGNAT), validated here before every request as well as at
+// save time in the profile route. Requests go through safeHttpsAgent
+// (socket-level DNS check, anti-rebinding) with redirects disabled so
+// a public host cannot bounce the key to an internal address.
+function validateAiBaseUrl(baseUrl) {
+  const url = parsePublicHttpsUrl(baseUrl);
+  if (url.search || url.hash) {
+    throw new Error('AI Base URL tidak boleh mengandung query/fragment.');
+  }
+  return url.toString().replace(/\/+$/, '');
+}
+
+function geminiEndpoint(baseUrl, model) {
+  let url = validateAiBaseUrl(baseUrl);
+  if (!url.includes('/v1')) url += '/v1beta';
+  return `${url}/models/${encodeURIComponent(model)}:generateContent`;
+}
+
+function chatEndpoint(baseUrl) {
+  return `${validateAiBaseUrl(baseUrl)}/chat/completions`;
+}
+
+// Never let an axios error object (which embeds request config, incl.
+// Authorization / x-goog-api-key headers) reach logs or clients.
+function redactErrorMessage(err) {
+  let msg = String((err && err.message) || err || 'unknown error');
+  msg = msg.replace(/([?&]key=)[^&\s'"]+/gi, '$1[redacted]');
+  msg = msg.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+  msg = msg.replace(/(x-goog-api-key['":\s]+)[^\s'",}]+/gi, '$1[redacted]');
+  return msg;
+}
+
+async function postAi(endpoint, payload, options = {}) {
+  parsePublicHttpsUrl(endpoint);
+  try {
+    return await axios.post(endpoint, payload, {
+      ...options,
+      httpsAgent: safeHttpsAgent,
+      maxRedirects: 0,
+    });
+  } catch (err) {
+    throw new Error(redactErrorMessage(err));
+  }
 }
 
 function getMimeType(filePath) {
@@ -39,6 +89,7 @@ async function analyzeTrack(filePath, trackTitle) {
   if (!config.apiKey) {
     throw new Error('API Key belum dikonfigurasi. Silakan atur API Key di halaman Profile.');
   }
+  validateAiBaseUrl(config.baseUrl);
 
   // 1. If provider is Gemini, we use direct audio analysis
   if (config.provider === 'gemini') {
@@ -55,14 +106,7 @@ async function analyzeTrack(filePath, trackTitle) {
     const mimeType = getMimeType(filePath);
     const audioBase64 = fs.readFileSync(filePath).toString('base64');
 
-    // Build Gemini generateContent endpoint
-    // Standard endpoint: https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=KEY
-    let url = config.baseUrl;
-    if (url.endsWith('/')) url = url.slice(0, -1);
-    if (!url.includes('/v1')) {
-      url += '/v1beta';
-    }
-    const endpoint = `${url}/models/${config.model}:generateContent?key=${config.apiKey}`;
+    const endpoint = geminiEndpoint(config.baseUrl, config.model);
 
     const prompt = `Dengarkan audio ini. Analisis lagu dengan memberikan output JSON terstruktur dengan keys:
 - 'genre' (string)
@@ -93,8 +137,8 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
       }
     };
 
-    const response = await axios.post(endpoint, payload, {
-      headers: { 'Content-Type': 'application/json' },
+    const response = await postAi(endpoint, payload, {
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey },
       timeout: 300000 // 5 minutes timeout for audio analysis
     });
 
@@ -108,9 +152,7 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
   
   // 2. OpenAI / DeepSeek / Custom Compatible Providers (Support audio if Gemini model is chosen)
   else {
-    let url = config.baseUrl;
-    if (url.endsWith('/')) url = url.slice(0, -1);
-    const endpoint = `${url}/chat/completions`;
+    const endpoint = chatEndpoint(config.baseUrl);
 
     const isAudioCapable = config.model.toLowerCase().includes('gemini') || config.model.toLowerCase().includes('gpt-4o-audio');
     let messages = [];
@@ -179,7 +221,7 @@ Tolong berikan respons dalam format JSON saja.`;
       response_format: { type: 'json_object' }
     };
 
-    const response = await axios.post(endpoint, payload, {
+    const response = await postAi(endpoint, payload, {
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${config.apiKey}`
@@ -200,20 +242,16 @@ async function testConnection(provider, baseUrl, apiKey, model) {
   if (!apiKey) {
     throw new Error('API Key tidak boleh kosong.');
   }
+  validateAiBaseUrl(baseUrl);
 
   if (provider === 'gemini') {
-    let url = baseUrl;
-    if (url.endsWith('/')) url = url.slice(0, -1);
-    if (!url.includes('/v1')) {
-      url += '/v1beta';
-    }
-    const endpoint = `${url}/models/${model}:generateContent?key=${apiKey}`;
+    const endpoint = geminiEndpoint(baseUrl, model);
     const payload = {
       contents: [{ parts: [{ text: 'Respond with the word "OK" only.' }] }],
       generationConfig: { responseMimeType: 'text/plain' }
     };
-    const response = await axios.post(endpoint, payload, {
-      headers: { 'Content-Type': 'application/json' },
+    const response = await postAi(endpoint, payload, {
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       timeout: 10000
     });
     if (!response.data || !response.data.candidates || response.data.candidates.length === 0) {
@@ -221,15 +259,13 @@ async function testConnection(provider, baseUrl, apiKey, model) {
     }
     return true;
   } else {
-    let url = baseUrl;
-    if (url.endsWith('/')) url = url.slice(0, -1);
-    const endpoint = `${url}/chat/completions`;
+    const endpoint = chatEndpoint(baseUrl);
     const payload = {
       model: model,
       messages: [{ role: 'user', content: 'Respond with the word "OK" only.' }],
       max_tokens: 5
     };
-    const response = await axios.post(endpoint, payload, {
+    const response = await postAi(endpoint, payload, {
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`
@@ -248,6 +284,7 @@ async function analyzeMastering(filePath, originalFilename) {
   if (!config.apiKey) {
     throw new Error('API Key belum dikonfigurasi. Silakan atur API Key di halaman Profile.');
   }
+  validateAiBaseUrl(config.baseUrl);
 
   const hasAudio = config.provider === 'gemini' || config.model.toLowerCase().includes('gemini') || config.model.toLowerCase().includes('gpt-4o-audio');
   
@@ -277,12 +314,7 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
       const mimeType = getMimeType(filePath);
       const audioBase64 = fs.readFileSync(filePath).toString('base64');
 
-      let url = config.baseUrl;
-      if (url.endsWith('/')) url = url.slice(0, -1);
-      if (!url.includes('/v1')) {
-        url += '/v1beta';
-      }
-      const endpoint = `${url}/models/${config.model}:generateContent?key=${config.apiKey}`;
+      const endpoint = geminiEndpoint(config.baseUrl, config.model);
 
       const payload = {
         contents: [
@@ -303,8 +335,8 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
         }
       };
 
-      const response = await axios.post(endpoint, payload, {
-        headers: { 'Content-Type': 'application/json' },
+      const response = await postAi(endpoint, payload, {
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey },
         timeout: 300000 // 5 minutes timeout for audio analysis
       });
 
@@ -315,14 +347,9 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
       const textResponse = response.data.candidates[0].content.parts[0].text;
       return JSON.parse(textResponse.trim());
     } catch (geminiError) {
-      console.warn('[mastering] Gemini audio analysis failed, falling back to text analysis:', geminiError.message);
+      console.warn('[mastering] Gemini audio analysis failed, falling back to text analysis:', redactErrorMessage(geminiError));
       
-      let url = config.baseUrl;
-      if (url.endsWith('/')) url = url.slice(0, -1);
-      if (!url.includes('/v1')) {
-        url += '/v1beta';
-      }
-      const endpoint = `${url}/models/${config.model}:generateContent?key=${config.apiKey}`;
+      const endpoint = geminiEndpoint(config.baseUrl, config.model);
       const fallbackPrompt = prompt + `\nNama file lagu: "${originalFilename}". Karena analisis file audio langsung mengalami kendala, buat estimasi parameter mastering berdasarkan judul/nama file lagu tersebut.`;
       
       const payload = {
@@ -330,8 +357,8 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
         generationConfig: { responseMimeType: 'application/json' }
       };
 
-      const response = await axios.post(endpoint, payload, {
-        headers: { 'Content-Type': 'application/json' },
+      const response = await postAi(endpoint, payload, {
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey },
         timeout: 30000
       });
 
@@ -343,9 +370,7 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
     }
   } else {
     // Other providers
-    let url = config.baseUrl;
-    if (url.endsWith('/')) url = url.slice(0, -1);
-    const endpoint = `${url}/chat/completions`;
+    const endpoint = chatEndpoint(config.baseUrl);
     
     if (hasAudio) {
       try {
@@ -385,7 +410,7 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
           response_format: { type: 'json_object' }
         };
 
-        const response = await axios.post(endpoint, payload, {
+        const response = await postAi(endpoint, payload, {
           headers: {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${config.apiKey}`
@@ -400,7 +425,7 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
         const textResponse = response.data.choices[0].message.content;
         return JSON.parse(textResponse.trim());
       } catch (audioError) {
-        console.warn('[mastering] OpenAI audio analysis failed, falling back to text-only analysis:', audioError.message);
+        console.warn('[mastering] OpenAI audio analysis failed, falling back to text-only analysis:', redactErrorMessage(audioError));
       }
     }
 
@@ -416,7 +441,7 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
       response_format: { type: 'json_object' }
     };
 
-    const response = await axios.post(endpoint, payload, {
+    const response = await postAi(endpoint, payload, {
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${config.apiKey}`
@@ -438,6 +463,7 @@ async function analyzeVideoHighlights(filePath, originalFilename) {
   if (!config.apiKey) {
     throw new Error('API Key belum dikonfigurasi. Silakan atur API Key di halaman Profile.');
   }
+  validateAiBaseUrl(config.baseUrl);
 
   const prompt = `Dengarkan audio dari video ini. Temukan bagian-bagian yang paling menarik, penting, lucu, atau memiliki klimaks pembahasan. Berikan rekomendasi daftar timestamp potongan video pendek (Shorts/TikTok) berdurasi maksimal 60 detik per segmen.
 Output harus dalam format JSON yang valid berupa objek dengan key 'highlights' yang berisi array objek dengan struktur berikut:
@@ -469,12 +495,7 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
       const mimeType = getMimeType(filePath);
       const audioBase64 = fs.readFileSync(filePath).toString('base64');
 
-      let url = config.baseUrl;
-      if (url.endsWith('/')) url = url.slice(0, -1);
-      if (!url.includes('/v1')) {
-        url += '/v1beta';
-      }
-      const endpoint = `${url}/models/${config.model}:generateContent?key=${config.apiKey}`;
+      const endpoint = geminiEndpoint(config.baseUrl, config.model);
 
       const payload = {
         contents: [
@@ -495,8 +516,8 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
         }
       };
 
-      const response = await axios.post(endpoint, payload, {
-        headers: { 'Content-Type': 'application/json' },
+      const response = await postAi(endpoint, payload, {
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey },
         timeout: 300000 // 5 minutes timeout for audio analysis
       });
 
@@ -507,7 +528,7 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
       const textResponse = response.data.candidates[0].content.parts[0].text;
       return JSON.parse(textResponse.trim());
     } catch (geminiError) {
-      console.warn('[clipper] Gemini audio analysis failed, falling back to dummy highlights:', geminiError.message);
+      console.warn('[clipper] Gemini audio analysis failed, falling back to dummy highlights:', redactErrorMessage(geminiError));
       return {
         highlights: [
           { start: "00:00", end: "00:59", title: "Highlight Bagian 1", explanation: "Bagian awal video untuk menarik audiens." },
@@ -527,6 +548,8 @@ Tolong berikan respons dalam format JSON yang valid. Jangan sertakan markdown wr
 
 module.exports = {
   getAISettings,
+  validateAiBaseUrl,
+  redactErrorMessage,
   analyzeTrack,
   testConnection,
   analyzeMastering,

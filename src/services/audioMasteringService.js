@@ -6,6 +6,17 @@ const defaultAiService = require('../aiService');
 const { terminateProcess } = require('../processUtils');
 
 const masteringJobs = new Map();
+const STDERR_TAIL_BYTES = 64 * 1024;
+
+// Axios errors embed the request URL/headers, which can carry the AI API
+// key. Never log or return the raw error object/message.
+function redactErrorMessage(err) {
+  const msg = err && err.message ? String(err.message) : String(err || 'Unknown error');
+  return msg
+    .replace(/([?&](?:key|api_key|apikey|access_token)=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/(Authorization:\s*Bearer\s+)[^\s"']+/gi, '$1[REDACTED]')
+    .replace(/(x-goog-api-key:\s*)[^\s"']+/gi, '$1[REDACTED]');
+}
 let jobCounter = 0;
 
 /**
@@ -118,7 +129,8 @@ function createAudioMasteringService(deps = {}) {
 
       let stderr = '';
       ffmpeg.stderr.on('data', (data) => {
-        stderr += data.toString();
+        // Tail only — unbounded stderr from a corrupt/long file eats RAM.
+        stderr = (stderr + data.toString()).slice(-STDERR_TAIL_BYTES);
       });
 
       ffmpeg.on('close', (code) => {
@@ -157,7 +169,7 @@ function createAudioMasteringService(deps = {}) {
             title: `${originalBase} Mastered`,
           });
         } catch (err) {
-          logger.error('[mastering] Database registration failed:', err);
+          logger.error('[mastering] Database registration failed:', redactErrorMessage(err));
           return resolve({ ok: false, status: 500, error: 'Gagal meregistrasi hasil master ke database.' });
         }
       });
@@ -170,7 +182,7 @@ function createAudioMasteringService(deps = {}) {
         try {
           if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
         } catch (_) {}
-        logger.error('[mastering] FFmpeg spawn error:', err);
+        logger.error('[mastering] FFmpeg spawn error:', redactErrorMessage(err));
         resolve({ ok: false, status: 500, error: 'Proses mastering gagal pada server.' });
       });
     });
@@ -210,11 +222,11 @@ function createAudioMasteringService(deps = {}) {
         analysis,
       };
     } catch (err) {
-      logger.error('[mastering] AI analysis failed:', err);
+      logger.error('[mastering] AI analysis failed:', redactErrorMessage(err));
       return {
         ok: false,
         status: 500,
-        error: err.message || 'Gagal melakukan analisis AI.',
+        error: redactErrorMessage(err) || 'Gagal melakukan analisis AI.',
       };
     } finally {
       masteringJobs.delete(jobId);
@@ -232,11 +244,9 @@ function createAudioMasteringService(deps = {}) {
     }
     job.cancelled = true;
     if (job.process) {
-      try { job.process.kill('SIGTERM'); } catch (_) {}
-      const killTimer = setTimeout(() => {
-        try { if (job.process && !job.process.killed) job.process.kill('SIGKILL'); } catch (_) {}
-      }, 1000);
-      if (typeof killTimer.unref === 'function') killTimer.unref();
+      // terminateProcess checks exitCode/signalCode before SIGKILL;
+      // the old `!proc.killed` check was always false after SIGTERM.
+      terminateProcess(job.process, { sigtermTimeout: 1000, sigkillTimeout: 1000 }).catch(() => {});
     }
     return { ok: true };
   }

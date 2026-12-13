@@ -8,12 +8,11 @@
 // 5. Disable Mock YouTube Live Event (rejection of auto_youtube_event, manual stream key required)
 
 const assert = require('assert');
-const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const Database = require('better-sqlite3');
 
-const ssrf = require('../src/ssrfProtection');
+const { isPrivateIp, parseImportUrl, parsePublicHttpsUrl, safeGet, safeLookup } = require('../src/urlGuard');
 const { safeRedirectPath } = require('../src/inputUtils');
 
 let passes = 0;
@@ -45,176 +44,105 @@ async function run() {
   console.log('=== BATCH 4 SECURITY HARDENING TESTS ===\n');
 
   // ───────────────────────────────────────────────────────────────────────────
-  // 1. SSRF Protection Tests
+  // 1. SSRF Protection Tests — against src/urlGuard.js, the guard that
+  // actually runs in production (downloader import + AI base URL).
+  // (The former ssrfProtection.js module was dead code and is deleted.)
   // ───────────────────────────────────────────────────────────────────────────
-  console.log('1. SSRF Protection (IP & URL Validation)');
+  console.log('1. SSRF Protection (urlGuard: IP & URL Validation)');
 
-  test('isPrivateOrReservedIP detects IPv4 loopback (127.0.0.1, 127.0.1.1)', () => {
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('127.0.0.1'), true);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('127.0.1.1'), true);
+  test('isPrivateIp detects IPv4 loopback (127.0.0.1, 127.0.1.1)', () => {
+    assert.strictEqual(isPrivateIp('127.0.0.1'), true);
+    assert.strictEqual(isPrivateIp('127.0.1.1'), true);
   });
 
-  test('isPrivateOrReservedIP detects RFC 1918 private ranges (10.x, 172.16-31.x, 192.168.x)', () => {
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('10.0.0.1'), true);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('10.255.255.254'), true);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('172.16.0.1'), true);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('172.31.255.254'), true);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('172.15.0.1'), false); // public
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('172.32.0.1'), false); // public
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('192.168.1.1'), true);
+  test('isPrivateIp detects RFC 1918 private ranges (10.x, 172.16-31.x, 192.168.x)', () => {
+    assert.strictEqual(isPrivateIp('10.0.0.1'), true);
+    assert.strictEqual(isPrivateIp('10.255.255.254'), true);
+    assert.strictEqual(isPrivateIp('172.16.0.1'), true);
+    assert.strictEqual(isPrivateIp('172.31.255.254'), true);
+    assert.strictEqual(isPrivateIp('172.15.0.1'), false); // public
+    assert.strictEqual(isPrivateIp('172.32.0.1'), false); // public
+    assert.strictEqual(isPrivateIp('192.168.1.1'), true);
   });
 
-  test('isPrivateOrReservedIP detects Cloud Metadata (169.254.169.254) and link-local', () => {
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('169.254.169.254'), true);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('169.254.1.1'), true);
+  test('isPrivateIp detects Cloud Metadata (169.254.169.254) and link-local', () => {
+    assert.strictEqual(isPrivateIp('169.254.169.254'), true);
+    assert.strictEqual(isPrivateIp('169.254.1.1'), true);
   });
 
-  test('isPrivateOrReservedIP detects 0.0.0.0, CGNAT, broadcast, and multicast', () => {
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('0.0.0.0'), true);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('100.64.0.1'), true); // CGNAT
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('224.0.0.1'), true);  // Multicast
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('255.255.255.255'), true);
+  test('isPrivateIp detects 0.0.0.0, CGNAT 100.64.0.0/10, broadcast, and multicast', () => {
+    assert.strictEqual(isPrivateIp('0.0.0.0'), true);
+    assert.strictEqual(isPrivateIp('100.64.0.1'), true);   // CGNAT start
+    assert.strictEqual(isPrivateIp('100.127.255.255'), true); // CGNAT end
+    assert.strictEqual(isPrivateIp('100.63.255.255'), false); // just below CGNAT
+    assert.strictEqual(isPrivateIp('100.128.0.1'), false);    // just above CGNAT
+    assert.strictEqual(isPrivateIp('224.0.0.1'), true);  // Multicast
+    assert.strictEqual(isPrivateIp('255.255.255.255'), true);
   });
 
-  test('isPrivateOrReservedIP detects IPv6 loopback, link-local, ULA, and mapped IPv4', () => {
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('::1'), true);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('::'), true);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('fe80::1'), true); // link-local
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('fc00::1'), true); // ULA
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('fd12:3456::1'), true); // ULA
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('::ffff:127.0.0.1'), true); // mapped loopback
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('::ffff:169.254.169.254'), true); // mapped metadata
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('::ffff:10.0.0.1'), true); // mapped private
+  test('isPrivateIp detects IPv6 loopback, link-local, ULA, and mapped IPv4', () => {
+    assert.strictEqual(isPrivateIp('::1'), true);
+    assert.strictEqual(isPrivateIp('::'), true);
+    assert.strictEqual(isPrivateIp('fe80::1'), true); // link-local
+    assert.strictEqual(isPrivateIp('fc00::1'), true); // ULA
+    assert.strictEqual(isPrivateIp('fd12:3456::1'), true); // ULA
+    assert.strictEqual(isPrivateIp('::ffff:127.0.0.1'), true); // mapped loopback
+    assert.strictEqual(isPrivateIp('::ffff:169.254.169.254'), true); // mapped metadata
+    assert.strictEqual(isPrivateIp('::ffff:100.64.0.1'), true); // mapped CGNAT
   });
 
-  test('isPrivateOrReservedIP allows legitimate public IP addresses', () => {
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('8.8.8.8'), false);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('1.1.1.1'), false);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('142.250.190.46'), false);
-    assert.strictEqual(ssrf.isPrivateOrReservedIP('2607:f8b0:4005:805::200e'), false);
+  test('isPrivateIp allows legitimate public IP addresses', () => {
+    assert.strictEqual(isPrivateIp('8.8.8.8'), false);
+    assert.strictEqual(isPrivateIp('1.1.1.1'), false);
+    assert.strictEqual(isPrivateIp('142.250.190.46'), false);
+    assert.strictEqual(isPrivateIp('2607:f8b0:4005:805::200e'), false);
   });
 
-  await test('validateUrl blocks disallowed schemes (file:, gopher:, ftp:, javascript:)', async () => {
-    await assert.rejects(
-      async () => await ssrf.validateUrl('file:///etc/passwd'),
-      /Hanya http: dan https: yang diperbolehkan/
-    );
-    await assert.rejects(
-      async () => await ssrf.validateUrl('ftp://example.com/file'),
-      /Hanya http: dan https: yang diperbolehkan/
-    );
-    await assert.rejects(
-      async () => await ssrf.validateUrl('gopher://127.0.0.1:70/'),
-      /Hanya http: dan https: yang diperbolehkan/
-    );
+  test('parseImportUrl blocks disallowed schemes (file:, gopher:, ftp:, javascript:)', () => {
+    assert.throws(() => parseImportUrl('file:///etc/passwd'), /http/);
+    assert.throws(() => parseImportUrl('ftp://example.com/file'), /http/);
+    assert.throws(() => parseImportUrl('gopher://127.0.0.1:70/'), /http/);
   });
 
-  await test('validateUrl blocks forbidden hostnames (localhost, *.local, *.internal)', async () => {
-    await assert.rejects(
-      async () => await ssrf.validateUrl('http://localhost:7575/api'),
-      /Akses ke hostname "localhost" dilarang/
-    );
-    await assert.rejects(
-      async () => await ssrf.validateUrl('http://app.internal/secret'),
-      /Akses ke hostname "app.internal" dilarang/
-    );
-    await assert.rejects(
-      async () => await ssrf.validateUrl('http://server.local/'),
-      /Akses ke hostname "server.local" dilarang/
-    );
+  test('parseImportUrl blocks forbidden hostnames (localhost, *.local, *.internal, *.arpa)', () => {
+    assert.throws(() => parseImportUrl('http://localhost:7575/api'), /tidak diizinkan/);
+    assert.throws(() => parseImportUrl('http://app.internal/secret'), /tidak diizinkan/);
+    assert.throws(() => parseImportUrl('http://server.local/'), /tidak diizinkan/);
+    assert.throws(() => parseImportUrl('http://10.0.0.1.in-addr.arpa/'), /tidak diizinkan/);
+    assert.throws(() => parseImportUrl('https://host.arpa/'), /tidak diizinkan/);
   });
 
-  await test('validateUrl blocks direct private IP literals in URL', async () => {
-    await assert.rejects(
-      async () => await ssrf.validateUrl('http://127.0.0.1:8080/'),
-      /Akses ke alamat IP privat\/reserved "127.0.0.1" dilarang/
-    );
-    await assert.rejects(
-      async () => await ssrf.validateUrl('http://169.254.169.254/latest/meta-data/'),
-      /Akses ke alamat IP privat\/reserved "169.254.169.254" dilarang/
-    );
-    await assert.rejects(
-      async () => await ssrf.validateUrl('http://[::1]:8080/'),
-      /Akses ke alamat IP privat\/reserved/
-    );
+  test('parseImportUrl blocks direct private/CGNAT IP literals and URL credentials', () => {
+    assert.throws(() => parseImportUrl('http://127.0.0.1:8080/'), /tidak diizinkan/);
+    assert.throws(() => parseImportUrl('http://169.254.169.254/latest/meta-data/'), /tidak diizinkan/);
+    assert.throws(() => parseImportUrl('http://100.64.0.1/'), /tidak diizinkan/);
+    assert.throws(() => parseImportUrl('http://[::1]:8080/'), /tidak diizinkan/);
+    assert.throws(() => parseImportUrl('https://user:pass@example.com/'), /username/);
   });
 
-  await test('validateUrl blocks hostnames resolving to private IPs (DNS resolver check)', async () => {
-    const fakeResolver = async () => [{ address: '192.168.1.100', family: 4 }];
-    await assert.rejects(
-      async () => await ssrf.validateUrl('http://attacker-controlled.com/', { dnsLookup: fakeResolver }),
-      /teresolusi ke IP privat\/reserved "192.168.1.100"/
-    );
+  test('parsePublicHttpsUrl requires https + public host (AI base URL rule)', () => {
+    assert.throws(() => parsePublicHttpsUrl('http://generativelanguage.googleapis.com'), /https/);
+    assert.throws(() => parsePublicHttpsUrl('https://169.254.169.254/'), /tidak diizinkan/);
+    assert.throws(() => parsePublicHttpsUrl('https://100.64.0.1/'), /tidak diizinkan/);
+    assert.throws(() => parsePublicHttpsUrl('https://localhost/'), /tidak diizinkan/);
+    const ok = parsePublicHttpsUrl('https://generativelanguage.googleapis.com');
+    assert.strictEqual(ok.hostname, 'generativelanguage.googleapis.com');
   });
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // 1B. Mock Server Tests: SSRF Redirect & Agent Interception
-  // ───────────────────────────────────────────────────────────────────────────
-  console.log('\n1B. SSRF Mock Server & Redirect Interception');
-
-  // Spin up temporary local mock servers
-  let mockPort1, mockPort2;
-  const mockServer1 = http.createServer((req, res) => {
-    if (req.url === '/redirect-to-private') {
-      res.writeHead(302, { Location: `http://127.0.0.1:${mockPort1}/secret` });
-      return res.end();
-    }
-    if (req.url === '/redirect-loop') {
-      res.writeHead(302, { Location: '/redirect-loop' });
-      return res.end();
-    }
-    if (req.url === '/safe-redirect') {
-      res.writeHead(302, { Location: '/target' });
-      return res.end();
-    }
-    if (req.url === '/target') {
-      res.writeHead(200, { 'Content-Type': 'text/plain' });
-      return res.end('SAFE_CONTENT');
-    }
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end('HELLO');
-  });
-
-  await new Promise((resolve) => mockServer1.listen(0, '127.0.0.1', () => {
-    mockPort1 = mockServer1.address().port;
-    resolve();
-  }));
-
-  try {
-    await test('safeAxiosRequest prevents redirect to private IP literal (302 -> 127.0.0.1)', async () => {
-      // We simulate an external server that issues a redirect to 127.0.0.1
-      // Use dnsLookup fake to pass the initial hostname check
-      const fakeDns = async () => [{ address: '93.184.216.34', family: 4 }]; // example.com
-      
-      // Override validateUrl's initial step by pointing directly to the mock, but we test
-      // that following a redirect to 127.0.0.1 is blocked!
-      await assert.rejects(
-        async () => {
-          await ssrf.safeAxiosRequest({
-            method: 'GET',
-            url: `http://127.0.0.1:${mockPort1}/redirect-to-private`,
-          });
-        },
-        /SSRF: Akses ke alamat IP privat\/reserved "127.0.0.1" dilarang/
-      );
+  await test('safeLookup rejects private/CGNAT literals, accepts public literal', async () => {
+    const lookup = (host) => new Promise((resolve, reject) => {
+      safeLookup(host, {}, (err, address) => (err ? reject(err) : resolve(address)));
     });
+    await assert.rejects(() => lookup('127.0.0.1'), /tidak diizinkan/);
+    await assert.rejects(() => lookup('100.64.0.1'), /tidak diizinkan/);
+    assert.strictEqual(await lookup('8.8.8.8'), '8.8.8.8');
+  });
 
-    await test('safeAxiosRequest detects and stops redirect loops', async () => {
-      await assert.rejects(
-        async () => {
-          // Temporarily mock isPrivateOrReservedIP for this specific test so initial connect succeeds
-          await ssrf.safeAxiosRequest({
-            method: 'GET',
-            url: `http://127.0.0.1:${mockPort1}/redirect-loop`,
-            maxRedirects: 3,
-          });
-        },
-        /SSRF:/
-      );
-    });
-  } finally {
-    mockServer1.close();
-  }
+  await test('safeGet refuses private targets before any request', async () => {
+    await assert.rejects(() => safeGet('http://127.0.0.1:7575/secret'), /tidak diizinkan/);
+    await assert.rejects(() => safeGet('https://100.64.0.1/secret'), /tidak diizinkan/);
+    await assert.rejects(() => safeGet('http://169.254.169.254/latest/meta-data/'), /tidak diizinkan/);
+  });
 
   // ───────────────────────────────────────────────────────────────────────────
   // 2. SVG Stored XSS Protection Tests

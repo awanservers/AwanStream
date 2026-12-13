@@ -112,7 +112,7 @@
   </div>
   <div class="profile-service-info">
     <div class="profile-service-title">AI Integration (Gemini / Claude / DeepSeek)</div>
-    <% if (aiSettings && aiSettings.ai_api_key) { %>
+    <% if (aiSettings && aiSettings.ai_api_key_set) { %>
       <div class="muted small">
         Configured: <strong><%= aiSettings.ai_provider.toUpperCase() %></strong> (<%= aiSettings.ai_model %>)
       </div>
@@ -121,7 +121,7 @@
     <% } %>
   </div>
   <button type="button" class="btn btn-sm" data-open-modal="ai-settings">
-    <%= (aiSettings && aiSettings.ai_api_key) ? 'Configure' : 'Setup' %>
+    <%= (aiSettings && aiSettings.ai_api_key_set) ? 'Configure' : 'Setup' %>
   </button>
 </div>
 
@@ -157,8 +157,9 @@
 
         <div class="form-group" style="margin: 0;">
           <label for="ai_api_key" class="form-label">API Key</label>
-          <input type="password" name="ai_api_key" id="ai_api_key" class="form-input" style="width: 100%;" 
-                 value="<%= (aiSettings && aiSettings.ai_api_key) || '' %>" placeholder="••••••••••••••••••••" />
+          <input type="password" name="ai_api_key" id="ai_api_key" class="form-input" style="width: 100%;"
+                 value="" autocomplete="new-password"
+                 placeholder="<%= (aiSettings && aiSettings.ai_api_key_set) ? 'Sudah diatur — kosongkan jika tidak ingin mengubah' : 'Masukkan API Key' %>" />
         </div>
 
         <div class="form-group" style="margin: 0;">

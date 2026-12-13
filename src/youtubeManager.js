@@ -41,13 +41,16 @@ function isConfigured() {
 /**
  * Generate authorization URL for user to visit.
  */
-function getAuthUrl() {
+function getAuthUrl(state) {
   const oauth2 = buildOAuthClient();
   return oauth2.generateAuthUrl({
     access_type: 'offline',
     scope: SCOPES,
     prompt: 'consent',
     include_granted_scopes: true,
+    // Anti-CSRF: caller stores this random value in the session and
+    // verifies it on callback before exchanging the code.
+    state,
   });
 }
 

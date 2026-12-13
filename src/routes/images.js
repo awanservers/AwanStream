@@ -23,9 +23,26 @@ const storage = multer.diskStorage({
   },
 });
 
+
+// MIME type is derived ONLY from the file extension allowlist — never from
+// the client-supplied mimetype, which an attacker can set to text/html to
+// get stored XSS when the file is later served inline.
+const IMAGE_MIME_BY_EXT = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.bmp': 'image/bmp',
+};
+
+function imageMimeForFilename(filename) {
+  return IMAGE_MIME_BY_EXT[path.extname(String(filename || '')).toLowerCase()] || null;
+}
+
 const fileFilter = (_req, file, cb) => {
-  const allowed = /\.(jpe?g|png|webp|gif|svg|bmp)$/i;
-  if (allowed.test(file.originalname) || (file.mimetype && file.mimetype.startsWith('image/'))) {
+  if (imageMimeForFilename(file.originalname)) {
     cb(null, true);
   } else {
     cb(new Error('Hanya file gambar (JPG, PNG, WEBP, GIF, SVG, BMP) yang diizinkan'));
@@ -125,6 +142,18 @@ router.get('/', (req, res) => {
 
 // ── POST /images/upload ──
 router.post('/upload', (req, res) => {
+  // Pre-check disk before letting multer drain the request body to disk
+  // (same pattern as the video/audio upload routes).
+  const cl = Number(req.headers['content-length']) || 0;
+  if (cl > 0) {
+    try { diskCheck.ensureSpace(cl, 'Image upload'); }
+    catch (e) {
+      if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+        return res.status(400).json({ ok: false, error: e.message });
+      }
+      return res.redirect('/images?error=' + encodeURIComponent(e.message));
+    }
+  }
   upload.array('files', 50)(req, res, (err) => {
     if (err) {
       const msg = err.message || 'Gagal mengupload gambar';
@@ -157,7 +186,7 @@ router.post('/upload', (req, res) => {
       const sizeBytes = f.size || 0;
       const dimensions = probeImageDimensions(filePath);
       const title = path.parse(f.originalname).name;
-      insertStmt.run(title, f.filename, sizeBytes, dimensions.width, dimensions.height, f.mimetype, validFolderId);
+      insertStmt.run(title, f.filename, sizeBytes, dimensions.width, dimensions.height, imageMimeForFilename(f.filename), validFolderId);
       uploadedCount++;
     }
 
@@ -183,9 +212,12 @@ router.post('/import-url', async (req, res) => {
     const { db } = require('../db');
     const downloader = require('../downloader');
     const dl = await downloader.downloadFileToDir(url.trim(), imagesDir, '.jpg');
+    const mime = imageMimeForFilename(dl.destFilename);
+    if (!mime) {
+      try { fs.unlinkSync(dl.destPath); } catch (_) {}
+      throw new Error('Format gambar tidak didukung (JPG, PNG, WEBP, GIF, SVG, BMP)');
+    }
     const dimensions = probeImageDimensions(dl.destPath);
-    const ext = path.extname(dl.destFilename).toLowerCase().replace('.', '') || 'jpeg';
-    const mime = ext === 'jpg' ? 'image/jpeg' : (ext === 'svg' ? 'image/svg+xml' : `image/${ext}`);
     const validFolderId = folder_id ? (db.prepare("SELECT id FROM folders WHERE id=? AND type='image'").get(Number(folder_id))?.id || null) : null;
     db.prepare(`
       INSERT INTO images (title, filename, size_bytes, width, height, mime_type, folder_id)
@@ -202,21 +234,33 @@ router.get('/:id/file', (req, res) => {
   const { db } = require('../db');
   const img = db.prepare('SELECT * FROM images WHERE id=?').get(Number(req.params.id));
   if (!img) return res.status(404).send('Gambar tidak ditemukan');
-  const filePath = path.join(imagesDir, img.filename);
+  const safeFilename = path.basename(img.filename);
+  const filePath = path.join(imagesDir, safeFilename);
   if (!fs.existsSync(filePath)) return res.status(404).send('File gambar tidak ada di server');
 
-  const isSvg = (img.mime_type && img.mime_type.toLowerCase() === 'image/svg+xml') ||
-                img.filename.toLowerCase().endsWith('.svg');
+  // Never trust the stored/client mime_type: derive it from the extension
+  // allowlist so a legacy row (e.g. evil.png saved as text/html) can no
+  // longer be served as HTML on this origin.
+  const mime = imageMimeForFilename(safeFilename);
+  const dispositionName = safeFilename.replace(/["\r\n]/g, '_');
 
-  if (isSvg) {
+  if (mime === 'image/svg+xml') {
     res.setHeader('Content-Type', 'image/svg+xml');
     res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(img.filename)}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${dispositionName}"`);
     return res.sendFile(filePath, { maxAge: '7d' });
   }
 
-  res.setHeader('Content-Type', img.mime_type || 'application/octet-stream');
+  if (!mime) {
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `attachment; filename="${dispositionName}"`);
+    return res.sendFile(filePath, { maxAge: '7d' });
+  }
+
+  res.setHeader('Content-Type', mime);
   res.setHeader('Content-Disposition', 'inline');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.sendFile(filePath, { maxAge: '7d' });

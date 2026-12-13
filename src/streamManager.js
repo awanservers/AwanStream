@@ -28,8 +28,27 @@ const state = {
   isShuttingDown: false,
 };
 
+// Only rtmp:// or rtmps:// targets may reach ffmpeg. Anything else
+// (local path, file:, tcp:, http:) would make ffmpeg write to disk or
+// connect to internal services. Checked at save time in the streams
+// route and again here, right before spawn (defense in depth for rows
+// saved before this validation existed).
+function assertValidRtmpUrl(rtmpUrl) {
+  let url;
+  try {
+    url = new URL(String(rtmpUrl || '').trim());
+  } catch (_) {
+    throw new Error('RTMP URL tidak valid. Gunakan rtmp:// atau rtmps://');
+  }
+  if ((url.protocol !== 'rtmp:' && url.protocol !== 'rtmps:') || !url.hostname) {
+    throw new Error('RTMP URL harus rtmp:// atau rtmps:// dengan host yang valid.');
+  }
+  return url;
+}
+
 function buildRtmpTarget(rtmpUrl, key) {
-  const trimmed = rtmpUrl.replace(/\/+$/, '');
+  assertValidRtmpUrl(rtmpUrl);
+  const trimmed = String(rtmpUrl).trim().replace(/\/+$/, '');
   return `${trimmed}/${key}`;
 }
 
@@ -444,6 +463,7 @@ async function shutdown() {
 }
 
 module.exports = {
+  assertValidRtmpUrl,
   startStream,
   stopStream,
   isRunning,

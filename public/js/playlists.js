@@ -1,3 +1,12 @@
+// Escape user-controlled text before interpolating it into innerHTML /
+// SweetAlert `html:` strings. Titles/names come from the DB (possibly set by
+// another admin or imported metadata), so they must never be parsed as HTML.
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
 (function () {
   // Wire up dynamic data before edit dialog shows
   document.addEventListener('modal:before-open', function (e) {
@@ -69,7 +78,7 @@
           Swal.fire({
             icon: 'error',
             title: 'Tidak Dapat Dihapus',
-            html: 'Playlist <b>"' + name + '"</b> sedang digunakan dalam menu Live dan tidak dapat dihapus.<br><span style="font-size: 0.84rem; color: #94a3b8; display: block; margin-top: 8px;">Hentikan atau hapus stream yang menggunakan playlist ini di menu Live terlebih dahulu.</span>',
+            html: 'Playlist <b>"' + escapeHtml(name) + '"</b> sedang digunakan dalam menu Live dan tidak dapat dihapus.<br><span style="font-size: 0.84rem; color: #94a3b8; display: block; margin-top: 8px;">Hentikan atau hapus stream yang menggunakan playlist ini di menu Live terlebih dahulu.</span>',
             background: '#182438',
             color: '#ffffff',
             confirmButtonColor: '#ef4444'
@@ -127,7 +136,7 @@
       if (window.Swal) {
         Swal.fire({
           title: 'Hapus Playlist?',
-          html: 'Apakah Anda yakin ingin menghapus playlist <b>"' + name + '"</b>?',
+          html: 'Apakah Anda yakin ingin menghapus playlist <b>"' + escapeHtml(name) + '"</b>?',
           icon: 'warning',
           showCancelButton: true,
           confirmButtonColor: '#ef4444',
@@ -245,7 +254,7 @@
             Swal.fire({
               icon: 'error',
               title: 'Tidak Dapat Dihapus',
-              html: 'Grup judul <b>"' + name + '"</b> sedang digunakan dalam menu Live dan tidak dapat dihapus.<br><span style="font-size: 0.84rem; color: #94a3b8; display: block; margin-top: 8px;">Lepaskan atau hapus stream yang menggunakan playlist ini di menu Live terlebih dahulu.</span>',
+              html: 'Grup judul <b>"' + escapeHtml(name) + '"</b> sedang digunakan dalam menu Live dan tidak dapat dihapus.<br><span style="font-size: 0.84rem; color: #94a3b8; display: block; margin-top: 8px;">Lepaskan atau hapus stream yang menggunakan playlist ini di menu Live terlebih dahulu.</span>',
               background: '#1e293b',
               color: '#ffffff',
               confirmButtonColor: '#ef4444'
@@ -303,7 +312,7 @@
         if (window.Swal) {
           Swal.fire({
             title: 'Hapus Grup Judul?',
-            html: 'Apakah Anda yakin ingin menghapus grup <b>"' + name + '"</b> beserta seluruh judul di dalamnya?<br><span style="font-size: 0.84rem; color: #94a3b8; display: block; margin-top: 8px;">Tindakan ini tidak dapat dibatalkan.</span>',
+            html: 'Apakah Anda yakin ingin menghapus grup <b>"' + escapeHtml(name) + '"</b> beserta seluruh judul di dalamnya?<br><span style="font-size: 0.84rem; color: #94a3b8; display: block; margin-top: 8px;">Tindakan ini tidak dapat dibatalkan.</span>',
             icon: 'warning',
             showCancelButton: true,
             confirmButtonColor: '#ef4444',
@@ -368,7 +377,7 @@
         if (window.Swal) {
           Swal.fire({
             title: 'Hapus Judul Video?',
-            html: 'Apakah Anda yakin ingin menghapus judul <b>"' + titleName + '"</b>?',
+            html: 'Apakah Anda yakin ingin menghapus judul <b>"' + escapeHtml(titleName) + '"</b>?',
             icon: 'warning',
             showCancelButton: true,
             confirmButtonColor: '#ef4444',
@@ -424,7 +433,7 @@
             Swal.fire({
               icon: 'error',
               title: 'Tidak Dapat Dihapus',
-              html: 'Grup thumbnail <b>"' + name + '"</b> sedang digunakan dalam menu Live dan tidak dapat dihapus.<br><span style="font-size: 0.84rem; color: #94a3b8; display: block; margin-top: 8px;">Lepaskan atau hapus stream yang menggunakan playlist ini di menu Live terlebih dahulu.</span>',
+              html: 'Grup thumbnail <b>"' + escapeHtml(name) + '"</b> sedang digunakan dalam menu Live dan tidak dapat dihapus.<br><span style="font-size: 0.84rem; color: #94a3b8; display: block; margin-top: 8px;">Lepaskan atau hapus stream yang menggunakan playlist ini di menu Live terlebih dahulu.</span>',
               background: '#1e293b',
               color: '#ffffff',
               confirmButtonColor: '#ef4444'
@@ -482,7 +491,7 @@
         if (window.Swal) {
           Swal.fire({
             title: 'Hapus Grup Thumbnail?',
-            html: 'Apakah Anda yakin ingin menghapus grup <b>"' + name + '"</b> beserta seluruh thumbnail di dalamnya?<br><span style="font-size: 0.84rem; color: #94a3b8; display: block; margin-top: 8px;">Tindakan ini tidak dapat dibatalkan.</span>',
+            html: 'Apakah Anda yakin ingin menghapus grup <b>"' + escapeHtml(name) + '"</b> beserta seluruh thumbnail di dalamnya?<br><span style="font-size: 0.84rem; color: #94a3b8; display: block; margin-top: 8px;">Tindakan ini tidak dapat dibatalkan.</span>',
             icon: 'warning',
             showCancelButton: true,
             confirmButtonColor: '#ef4444',

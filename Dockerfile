@@ -32,6 +32,7 @@ COPY --chown=node:node . .
 # Build with: docker build --build-arg APP_VERSION=$(git rev-parse HEAD)
 ARG APP_VERSION=dev
 ENV APP_VERSION=${APP_VERSION}
+ENV NODE_ENV=production
 
 # Runtime dirs owned by the built-in node user (UID 1000).
 RUN mkdir -p db logs public/uploads public/uploads/thumbs \

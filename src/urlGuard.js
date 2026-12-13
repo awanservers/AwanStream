@@ -16,6 +16,7 @@ function isPrivateIp(ip) {
   if (net.isIPv4(ip)) {
     const [a, b] = ip.split('.').map(Number);
     return a === 0 || a === 10 || a === 127
+      || (a === 100 && b >= 64 && b <= 127) // CGNAT 100.64.0.0/10
       || (a === 169 && b === 254)
       || (a === 172 && b >= 16 && b <= 31)
       || (a === 192 && b === 168)
@@ -79,11 +80,26 @@ function parseImportUrl(raw) {
   }
   // URL keeps brackets around IPv6 hostnames: [::1] -> ::1
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')
+      || host === 'arpa' || host.endsWith('.arpa')) {
     throw new Error('Alamat tujuan tidak diizinkan.');
   }
   if (net.isIP(host) && isPrivateIp(host)) {
     throw new Error('Alamat tujuan tidak diizinkan (IP privat/lokal).');
+  }
+  return url;
+}
+
+
+// Stricter variant for server-side API calls carrying secrets (AI
+// providers): https only, public host. Callers must also send the
+// request through safeHttpsAgent so the connected address is checked
+// at socket level (anti DNS rebinding) and disable redirects, or a
+// public host could bounce the request (and the API key) inward.
+function parsePublicHttpsUrl(raw) {
+  const url = parseImportUrl(raw);
+  if (url.protocol !== 'https:') {
+    throw new Error('URL harus https:// (http polos tidak diizinkan).');
   }
   return url;
 }
@@ -116,4 +132,4 @@ async function safeGet(rawUrl, options = {}) {
   throw new Error('Terlalu banyak redirect.');
 }
 
-module.exports = { isPrivateIp, parseImportUrl, safeGet, safeLookup };
+module.exports = { isPrivateIp, parseImportUrl, parsePublicHttpsUrl, safeGet, safeLookup, safeHttpAgent, safeHttpsAgent };

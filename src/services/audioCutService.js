@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 const { db: defaultDb } = require('../db');
 const defaultAudioManager = require('../audioManager');
 const defaultNormalizerService = require('./audioNormalizerService');
@@ -95,6 +95,51 @@ function createAudioCutService(deps = {}) {
   const normalizerService = deps.normalizerService || defaultNormalizerService;
   const audioDir = deps.audioDir || audioManager.audioDir;
   let isShuttingDown = false;
+  const cutProcesses = new Set();
+  const STDERR_TAIL_BYTES = 64 * 1024;
+  const FFMPEG_TIMEOUT_MS = 10 * 60 * 1000;
+
+  // Async ffmpeg runner: spawnSync froze the whole event loop (dashboard,
+  // SSE, stream control) for the entire cut. Keeps only the stderr tail
+  // (server-side log material) and kills the process after the timeout.
+  function runFfmpeg(args) {
+    return new Promise((resolve) => {
+      let child;
+      try {
+        child = spawn('ffmpeg', args);
+      } catch (err) {
+        return resolve({ status: -1, stderr: '', error: err });
+      }
+      cutProcesses.add(child);
+      let stderr = '';
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        terminateProcess(child, { sigtermTimeout: 5000, sigkillTimeout: 2000 }).catch(() => {});
+      }, FFMPEG_TIMEOUT_MS);
+      if (typeof timer.unref === 'function') timer.unref();
+      child.stderr.on('data', (data) => {
+        stderr = (stderr + data.toString()).slice(-STDERR_TAIL_BYTES);
+      });
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        cutProcesses.delete(child);
+        resolve({ status: -1, stderr, error: err, timedOut });
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        cutProcesses.delete(child);
+        resolve({ status: timedOut ? -1 : code, stderr, timedOut });
+      });
+    });
+  }
+
+  // Client-facing cut error: never leak raw ffmpeg stderr or absolute
+  // server paths. The tail goes to the server log only.
+  function cutFailure(label, result) {
+    console.error(`[audio-cut] ${label} failed (status ${result.status}${result.timedOut ? ', timeout' : ''}):`, result.stderr || (result.error && result.error.message) || '');
+    return { ok: false, error: result.timedOut ? 'FFmpeg cut timed out' : 'FFmpeg cut failed' };
+  }
 
   function detectSilence(audioId, opts = {}) {
     if (isShuttingDown) return Promise.resolve({ ok: false, error: 'Service is shutting down' });
@@ -127,15 +172,29 @@ function createAudioCutService(deps = {}) {
         };
         silenceJobs.set(id, jobEntry);
 
-        let stderr = '';
+        // Keep only silence_start/silence_end lines, parsed incrementally:
+        // buffering all ffmpeg stderr for a multi-hour track grows RAM
+        // without bound, and a plain tail cap would drop early segments.
+        const silenceLines = [];
+        let pending = '';
         child.stderr.on('data', (data) => {
-          stderr += data.toString();
+          pending += data.toString();
+          const lines = pending.split('\n');
+          pending = lines.pop();
+          for (const line of lines) {
+            if (line.includes('silence_start:') || line.includes('silence_end:')) {
+              silenceLines.push(line);
+            }
+          }
         });
 
         child.on('close', () => {
           silenceJobs.delete(id);
+          if (pending.includes('silence_start:') || pending.includes('silence_end:')) {
+            silenceLines.push(pending);
+          }
           const totalDuration = track.duration_seconds || 0;
-          const { segments } = parseSilenceStderr(stderr, totalDuration);
+          const { segments } = parseSilenceStderr(silenceLines.join('\n'), totalDuration);
           resolve({ ok: true, segments });
         });
 
@@ -150,7 +209,7 @@ function createAudioCutService(deps = {}) {
     });
   }
 
-  function automaticCut({ audioId, startTime, endTime, title, folderId }) {
+  async function automaticCut({ audioId, startTime, endTime, title, folderId }) {
     if (isShuttingDown) return { ok: false, error: 'Service is shutting down' };
     const id = Number(audioId);
     const track = audioManager.get(id);
@@ -159,10 +218,19 @@ function createAudioCutService(deps = {}) {
     if (!title || !String(title).trim()) return { ok: false, error: 'Title is required' };
 
     const startSec = parseTimeToSeconds(startTime);
-    const endSec = parseTimeToSeconds(endTime);
+    let endSec = parseTimeToSeconds(endTime);
 
     if (startSec === null || endSec === null || startSec < 0 || endSec <= startSec) {
       return { ok: false, error: 'Invalid start or end time format' };
+    }
+
+    // Clamp to the track duration (manualCut rejects instead; automatic
+    // segments come from silence detection and may overshoot slightly).
+    if (track.duration_seconds && endSec > track.duration_seconds) {
+      endSec = track.duration_seconds;
+    }
+    if (endSec <= startSec) {
+      return { ok: false, error: 'Start time exceeds track duration' };
     }
 
     const inputPath = audioManager.getFilePath(id);
@@ -184,7 +252,7 @@ function createAudioCutService(deps = {}) {
       outputPath,
     ];
 
-    let result = spawnSync('ffmpeg', args);
+    let result = await runFfmpeg(args);
     if (result.status !== 0) {
       // Fallback: transcode instead of copy if copy fails
       args = [
@@ -194,11 +262,10 @@ function createAudioCutService(deps = {}) {
         '-i', inputPath,
         outputPath,
       ];
-      result = spawnSync('ffmpeg', args);
+      result = await runFfmpeg(args);
       if (result.status !== 0) {
         try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch (_) {}
-        const errorMsg = result.stderr ? result.stderr.toString() : 'FFmpeg failed';
-        return { ok: false, error: 'FFmpeg cut failed: ' + errorMsg };
+        return cutFailure('automaticCut', result);
       }
     }
 
@@ -218,7 +285,7 @@ function createAudioCutService(deps = {}) {
     return { ok: true, id: newId, title: trimmedTitle, filename: outputFilename };
   }
 
-  function manualCut({ audioId, startTime, endTime, userId }) {
+  async function manualCut({ audioId, startTime, endTime, userId }) {
     if (isShuttingDown) return { ok: false, error: 'Service is shutting down' };
     const id = Number(audioId);
     const track = audioManager.get(id);
@@ -264,7 +331,7 @@ function createAudioCutService(deps = {}) {
       '-c', 'copy',
       cutPath,
     ];
-    let cutResult = spawnSync('ffmpeg', cutArgs);
+    let cutResult = await runFfmpeg(cutArgs);
     if (cutResult.status !== 0) {
       cutArgs = [
         '-y',
@@ -273,11 +340,10 @@ function createAudioCutService(deps = {}) {
         '-i', filePath,
         cutPath,
       ];
-      cutResult = spawnSync('ffmpeg', cutArgs);
+      cutResult = await runFfmpeg(cutArgs);
       if (cutResult.status !== 0) {
         try { if (fs.existsSync(cutPath)) fs.unlinkSync(cutPath); } catch (_) {}
-        const errorMsg = cutResult.stderr ? cutResult.stderr.toString() : 'FFmpeg failed';
-        return { ok: false, error: 'FFmpeg cut failed: ' + errorMsg };
+        return cutFailure('manualCut segment', cutResult);
       }
     }
 
@@ -295,12 +361,12 @@ function createAudioCutService(deps = {}) {
       remainderArgs = ['-y', '-to', String(startSec), '-i', filePath, tempPath];
     }
 
-    const remainderResult = spawnSync('ffmpeg', remainderArgs);
+    const remainderResult = await runFfmpeg(remainderArgs);
     if (remainderResult.status !== 0) {
       try { fs.unlinkSync(cutPath); } catch (_) {}
       try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch (_) {}
-      const errorMsg = remainderResult.stderr ? remainderResult.stderr.toString() : 'FFmpeg failed';
-      return { ok: false, error: 'Failed to modify original track audio: ' + errorMsg };
+      cutFailure('manualCut remainder', remainderResult);
+      return { ok: false, error: 'Failed to modify original track audio' + (remainderResult.timedOut ? ' (timeout)' : '') };
     }
 
     // 3. Swap the files on disk for the original track
@@ -360,6 +426,11 @@ function createAudioCutService(deps = {}) {
   async function shutdown() {
     if (isShuttingDown) return;
     isShuttingDown = true;
+
+    const cutProcs = Array.from(cutProcesses);
+    await Promise.allSettled(cutProcs.map((proc) =>
+      terminateProcess(proc, { sigtermTimeout: 2000, sigkillTimeout: 1000 }).catch(() => {})));
+    cutProcesses.clear();
 
     const entries = Array.from(silenceJobs.entries());
     await Promise.allSettled(entries.map(async ([id, job]) => {

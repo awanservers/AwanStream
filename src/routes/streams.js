@@ -210,6 +210,11 @@ router.post('/', (req, res) => {
   if (!name || !effectiveRtmpUrl || !effectiveStreamKey) {
     return res.redirect(back + '?error=All+fields+are+required');
   }
+  try {
+    streamManager.assertValidRtmpUrl(effectiveRtmpUrl);
+  } catch (err) {
+    return res.redirect(back + '?error=' + encodeURIComponent(err.message));
+  }
   const vid = Number(video_id) || null;
   const plid = Number(playlist_id) || null;
   if (!vid && !plid) {
@@ -403,6 +408,11 @@ router.post('/:id/edit', (req, res) => {
           re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode } = req.body;
   if (!name || !rtmp_url) {
     return res.redirect(back + '?error=All+fields+are+required');
+  }
+  try {
+    streamManager.assertValidRtmpUrl(rtmp_url);
+  } catch (err) {
+    return res.redirect(back + '?error=' + encodeURIComponent(err.message));
   }
   const nextStreamKey = String(stream_key || '').trim() || stream.stream_key;
   const vid = Number(video_id) || null;

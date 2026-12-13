@@ -163,20 +163,37 @@ jobs:
           docker buildx imagetools inspect \
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
 
-  # ─── Stage 3: Deploy (optional, on tag push) ──────────────────────────────
-  deploy:
+  # ─── Stage 3: GitHub Release (on tag push) ────────────────────────────────
+  # Image tags come from docker/metadata-action semver: tag v0.2.0 publishes
+  # ghcr.io/awanservers/awanstream:0.2.0 and :0.2 (no leading v).
+  release:
     needs: merge
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
-      contents: read
-      packages: read
+      contents: write
     steps:
-      - name: Deploy notification
+      - uses: actions/checkout@v4
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "🚀 New release ${{ github.ref_name }} pushed to GHCR"
-          echo "Image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}"
-          echo ""
-          echo "To deploy on your server:"
-          echo "  docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}"
-          echo "  docker compose up -d"
+          VERSION="${GITHUB_REF_NAME#v}"
+          # Release notes = this version's CHANGELOG section, if present.
+          awk -v ver="$VERSION" '
+            $0 ~ "^## \[" ver "\]" {flag=1; next}
+            flag && /^## \[/ {flag=0}
+            flag {print}
+          ' CHANGELOG.md > /tmp/notes.md
+          {
+            echo ""
+            echo "## Docker"
+            echo ""
+            echo '```bash'
+            echo "docker pull ghcr.io/awanservers/awanstream:$VERSION"
+            echo '```'
+            echo ""
+            echo "Multi-arch image (linux/amd64 + linux/arm64). Pin this version in compose instead of :main so deploys and rollbacks are exact."
+          } >> /tmp/notes.md
+          gh release create "$GITHUB_REF_NAME" --title "AwanStream $GITHUB_REF_NAME" --notes-file /tmp/notes.md

@@ -649,11 +649,12 @@ function cancel(jobId) {
   const j = jobs.get(String(jobId));
   if (!j) return false;
   j.cancelRequested = true;
-  try { if (j.process) j.process.kill('SIGTERM'); } catch (_) {}
-  const killTimer = setTimeout(() => {
-    try { if (j.process && !j.process.killed) j.process.kill('SIGKILL'); } catch (_) {}
-  }, 1000);
-  if (typeof killTimer.unref === 'function') killTimer.unref();
+  if (j.process) {
+    // terminateProcess checks exitCode/signalCode before SIGKILL; the old
+    // `!proc.killed` check was always false after SIGTERM, so a hung
+    // ffmpeg was never force-killed.
+    terminateProcess(j.process, { sigtermTimeout: 1000, sigkillTimeout: 1000 }).catch(() => {});
+  }
   return true;
 }
 

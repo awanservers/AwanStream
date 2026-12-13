@@ -26,10 +26,11 @@ const { detectSource } = require('../src/downloader');
 ok('private/reserved IPs are flagged', () => {
   for (const ip of ['127.0.0.1', '10.0.0.5', '172.16.1.1', '172.31.255.255',
     '192.168.1.1', '169.254.169.254', '0.0.0.0', '224.0.0.1', '::1',
+    '100.64.0.1', '100.127.255.255',
     'fe80::1', 'fd00::1', '::ffff:127.0.0.1']) {
     assert.strictEqual(isPrivateIp(ip), true, ip);
   }
-  for (const ip of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '2606:4700:4700::1111']) {
+  for (const ip of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '100.128.0.1', '2606:4700:4700::1111']) {
     assert.strictEqual(isPrivateIp(ip), false, ip);
   }
 });
@@ -128,6 +129,36 @@ ok('/api/events is behind requireAuth', () => {
     'SSE route must use requireAuth');
   assert.ok(!app.includes("includes('connect.sid')"),
     'cookie substring check must be gone');
+});
+
+// --- 6. AI base URL SSRF + key handling --------------------------------------
+ok('AI base URL must be public https', () => {
+  const { validateAiBaseUrl } = require('../src/aiService');
+  for (const u of ['http://example.com', 'https://127.0.0.1', 'https://169.254.169.254',
+    'https://100.64.0.1', 'https://foo.arpa', 'https://user:pass@example.com',
+    'https://example.com/?key=x']) {
+    assert.throws(() => validateAiBaseUrl(u), undefined, u);
+  }
+  assert.ok(validateAiBaseUrl('https://generativelanguage.googleapis.com'));
+});
+
+ok('AI API key is not rendered into profile HTML', () => {
+  const view = fs.readFileSync(path.join(__dirname, '..', 'views', 'profile.ejs'), 'utf8');
+  assert.ok(!view.includes('ai_api_key %>') && !view.includes('settings.ai_api_key'),
+    'profile view must not echo the stored key');
+  const svc = fs.readFileSync(path.join(__dirname, '..', 'src', 'aiService.js'), 'utf8');
+  assert.ok(!svc.includes('?key='), 'Gemini key must travel in a header, not the URL');
+});
+
+// --- 7. RTMP target scheme ----------------------------------------------------
+ok('ffmpeg stream target only accepts rtmp/rtmps', () => {
+  const { assertValidRtmpUrl } = require('../src/streamManager');
+  assert.ok(assertValidRtmpUrl('rtmp://a.rtmp.youtube.com/live2'));
+  assert.ok(assertValidRtmpUrl('rtmps://live-api-s.facebook.com:443/rtmp'));
+  for (const u of ['/tmp/out.flv', 'tcp://127.0.0.1:9999', 'http://127.0.0.1/x',
+    'file:///tmp/x', 'rtmp://', '']) {
+    assert.throws(() => assertValidRtmpUrl(u), undefined, u);
+  }
 });
 
 console.log(`test-security: ${passed} passed`);

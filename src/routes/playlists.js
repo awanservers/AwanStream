@@ -14,11 +14,38 @@ const imageStorage = multer.diskStorage({
     cb(null, `${Date.now()}_${safe}`);
   },
 });
+
+// MIME type is derived ONLY from the file extension allowlist — never from
+// the client-supplied mimetype, which an attacker can set to text/html to
+// get stored XSS when the file is later served inline.
+const IMAGE_MIME_BY_EXT = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.bmp': 'image/bmp',
+};
+
+function imageMimeForFilename(filename) {
+  return IMAGE_MIME_BY_EXT[path.extname(String(filename || '')).toLowerCase()] || null;
+}
+
 const imageUpload = multer({
   storage: imageStorage,
   limits: { fileSize: 50 * 1024 * 1024 },
+  // Extension allowlist only — never trust the client-supplied mimetype.
+  fileFilter: (_req, file, cb) => {
+    if (imageMimeForFilename(file.originalname)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Hanya file gambar (JPG, PNG, WEBP, GIF, SVG, BMP) yang diizinkan'));
+    }
+  },
 });
 const express = require('express');
+const diskCheck = require('../diskCheck');
 const { db } = require('../db');
 
 const router = express.Router();
@@ -34,6 +61,13 @@ function canAccessPlaylist(playlist, req) {
     return Number(playlist.user_id) === uid;
   }
   return true;
+}
+
+// Fetch a playlist only if the current user may access it (ownership check
+// shared by the title/thumbnail/export/file endpoints below).
+function getAccessiblePlaylist(req, id) {
+  const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(Number(id));
+  return playlist && canAccessPlaylist(playlist, req) ? playlist : null;
 }
 
 function parseOrderedIds(raw) {
@@ -541,6 +575,9 @@ router.post('/:id/delete', (req, res) => {
 // ── Title Playlist Endpoints ──
 router.post('/:id/titles', (req, res) => {
   const playlistId = Number(req.params.id);
+  if (!getAccessiblePlaylist(req, playlistId)) {
+    return res.redirect('/playlists?type=title&error=Playlist+not+found');
+  }
   const { title, description, tags } = req.body;
   if (!title || !title.trim()) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent('Judul harus diisi'));
@@ -557,6 +594,9 @@ router.post('/:id/titles', (req, res) => {
 
 router.post('/:id/titles/:titleId/edit', (req, res) => {
   const playlistId = Number(req.params.id);
+  if (!getAccessiblePlaylist(req, playlistId)) {
+    return res.redirect('/playlists?type=title&error=Playlist+not+found');
+  }
   const titleId = Number(req.params.titleId);
   const { title, description, tags } = req.body;
   if (!title || !title.trim()) {
@@ -574,6 +614,12 @@ router.post('/:id/titles/:titleId/edit', (req, res) => {
 router.post('/:id/titles/:titleId/delete', (req, res) => {
   const playlistId = Number(req.params.id);
   const titleId = Number(req.params.titleId);
+  if (!getAccessiblePlaylist(req, playlistId)) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(404).json({ ok: false, error: 'Playlist tidak ditemukan' });
+    }
+    return res.redirect('/playlists?type=title&error=Playlist+not+found');
+  }
   db.prepare('DELETE FROM playlist_title_items WHERE id=? AND playlist_id=?').run(titleId, playlistId);
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
     return res.json({ ok: true });
@@ -584,6 +630,9 @@ router.post('/:id/titles/:titleId/delete', (req, res) => {
 // Bulk Delete Titles
 router.post('/:id/titles/bulk-delete', (req, res) => {
   const playlistId = Number(req.params.id);
+  if (!getAccessiblePlaylist(req, playlistId)) {
+    return res.redirect('/playlists?type=title&error=Playlist+not+found');
+  }
   let itemIds = req.body.item_ids;
   if (!Array.isArray(itemIds)) itemIds = itemIds ? [itemIds] : [];
   const ids = itemIds.map(Number).filter(n => n > 0);
@@ -595,8 +644,15 @@ router.post('/:id/titles/bulk-delete', (req, res) => {
 });
 
 // Import CSV/TXT
-router.post('/:id/titles/import', upload.single('file'), (req, res) => {
+router.post('/:id/titles/import', (req, res) => {
   const playlistId = Number(req.params.id);
+  if (!getAccessiblePlaylist(req, playlistId)) {
+    return res.redirect('/playlists?type=title&error=Playlist+not+found');
+  }
+  upload.single('file')(req, res, (uploadErr) => {
+  if (uploadErr) {
+    return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(uploadErr.message || 'Gagal mengupload file'));
+  }
   let textData = '';
   if (req.file && req.file.buffer) {
     textData = req.file.buffer.toString('utf8');
@@ -650,12 +706,14 @@ router.post('/:id/titles/import', upload.single('file'), (req, res) => {
   }
 
   res.redirect('/playlists?type=title&group_id=' + playlistId + '&notice=' + encodeURIComponent(imported + ' judul berhasil diimport'));
+  });
 });
 
 // Export CSV
 router.get('/:id/titles/export', (req, res) => {
   const playlistId = Number(req.params.id);
-  const group = db.prepare('SELECT name FROM playlists WHERE id=?').get(playlistId);
+  const group = getAccessiblePlaylist(req, playlistId);
+  if (!group) return res.status(404).send('Playlist tidak ditemukan');
   const items = db.prepare('SELECT title, description, tags FROM playlist_title_items WHERE playlist_id=? ORDER BY position ASC, id ASC').all(playlistId);
 
   const csvRows = ['Judul,Deskripsi,Tags'];
@@ -678,6 +736,9 @@ router.get('/:id/titles/export', (req, res) => {
 // ── Thumbnail Playlist Endpoints ──
 router.post('/:id/thumbnails/pull-folder', (req, res) => {
   const playlistId = Number(req.params.id);
+  if (!getAccessiblePlaylist(req, playlistId)) {
+    return res.redirect('/playlists?type=thumbnail&error=Playlist+not+found');
+  }
   const folderId = Number(req.body.folder_id);
   if (!folderId) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('Pilih folder terlebih dahulu'));
@@ -702,6 +763,9 @@ router.post('/:id/thumbnails/pull-folder', (req, res) => {
 
 router.post('/:id/thumbnails/pull-file', (req, res) => {
   const playlistId = Number(req.params.id);
+  if (!getAccessiblePlaylist(req, playlistId)) {
+    return res.redirect('/playlists?type=thumbnail&error=Playlist+not+found');
+  }
   const imageId = Number(req.body.image_id);
   if (!imageId) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('Pilih file gambar terlebih dahulu'));
@@ -716,26 +780,47 @@ router.post('/:id/thumbnails/pull-file', (req, res) => {
   res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&notice=` + encodeURIComponent(`Gambar "${img.title}" berhasil ditambahkan`));
 });
 
-router.post('/:id/thumbnails/upload', imageUpload.single('file'), (req, res) => {
+router.post('/:id/thumbnails/upload', (req, res) => {
   const playlistId = Number(req.params.id);
+  if (!getAccessiblePlaylist(req, playlistId)) {
+    return res.redirect('/playlists?type=thumbnail&error=Playlist+not+found');
+  }
+  const cl = Number(req.headers['content-length']) || 0;
+  if (cl > 0) {
+    try { diskCheck.ensureSpace(cl, 'Thumbnail upload'); }
+    catch (e) {
+      return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent(e.message));
+    }
+  }
+  imageUpload.single('file')(req, res, (uploadErr) => {
+  if (uploadErr) {
+    return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent(uploadErr.message || 'Gagal mengupload gambar'));
+  }
   if (!req.file) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('Pilih file gambar untuk diupload'));
   }
   const title = (req.body.title || '').trim() || path.parse(req.file.originalname).name;
   const filename = req.file.filename;
   const size_bytes = req.file.size;
-  const mime_type = req.file.mimetype;
+  const mime_type = imageMimeForFilename(req.file.filename);
   const insertImage = db.prepare('INSERT INTO images (title, filename, size_bytes, mime_type) VALUES (?, ?, ?, ?)').run(title, filename, size_bytes, mime_type);
   const imageId = insertImage.lastInsertRowid;
   const posRow = db.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS next_pos FROM playlist_thumbnail_items WHERE playlist_id=?').get(playlistId);
   const nextPos = posRow ? posRow.next_pos : 1;
   db.prepare('INSERT INTO playlist_thumbnail_items (playlist_id, image_id, custom_title, position) VALUES (?, ?, ?, ?)').run(playlistId, imageId, title, nextPos);
   res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&notice=` + encodeURIComponent('Gambar berhasil diupload dan ditambahkan ke grup'));
+  });
 });
 
 router.post('/:id/thumbnails/:itemId/delete', (req, res) => {
   const playlistId = Number(req.params.id);
   const itemId = Number(req.params.itemId);
+  if (!getAccessiblePlaylist(req, playlistId)) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(404).json({ ok: false, error: 'Playlist tidak ditemukan' });
+    }
+    return res.redirect('/playlists?type=thumbnail&error=Playlist+not+found');
+  }
   db.prepare('DELETE FROM playlist_thumbnail_items WHERE id=? AND playlist_id=?').run(itemId, playlistId);
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
     return res.json({ ok: true });
@@ -746,8 +831,25 @@ router.post('/:id/thumbnails/:itemId/delete', (req, res) => {
 router.get('/thumbnail-item/:itemId/file', (req, res) => {
   const item = db.prepare('SELECT pti.*, img.filename FROM playlist_thumbnail_items pti LEFT JOIN images img ON img.id = pti.image_id WHERE pti.id=?').get(Number(req.params.itemId));
   if (!item || !item.filename) return res.status(404).send('File thumbnail tidak ditemukan');
-  const filePath = path.join(imagesDir, item.filename);
+  if (!getAccessiblePlaylist(req, item.playlist_id)) {
+    return res.status(404).send('File thumbnail tidak ditemukan');
+  }
+  const safeFilename = path.basename(item.filename);
+  const filePath = path.join(imagesDir, safeFilename);
   if (!fs.existsSync(filePath)) return res.status(404).send('File thumbnail tidak ada di server');
+  // Content-Type from the extension allowlist only; SVG and unknown
+  // extensions (e.g. a legacy .html upload) are forced to download.
+  const mime = imageMimeForFilename(safeFilename);
+  const dispositionName = safeFilename.replace(/["\r\n]/g, '_');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (!mime || mime === 'image/svg+xml') {
+    res.setHeader('Content-Type', mime || 'application/octet-stream');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Content-Disposition', `attachment; filename="${dispositionName}"`);
+  } else {
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Disposition', 'inline');
+  }
   res.sendFile(filePath);
 });
 

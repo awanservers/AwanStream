@@ -2,6 +2,21 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
+// Same scheme whitelist as streamManager.assertValidRtmpUrl — repeated
+// here so the muxing path validates right before spawn even if the
+// injected buildRtmpTarget ever changes.
+function assertValidRtmpUrl(rtmpUrl) {
+  let url;
+  try {
+    url = new URL(String(rtmpUrl || '').trim());
+  } catch (_) {
+    throw new Error('RTMP URL tidak valid. Gunakan rtmp:// atau rtmps://');
+  }
+  if ((url.protocol !== 'rtmp:' && url.protocol !== 'rtmps:') || !url.hostname) {
+    throw new Error('RTMP URL harus rtmp:// atau rtmps:// dengan host yang valid.');
+  }
+}
+
 function cleanupStreamEntry(entry) {
   if (!entry) return;
   entry.stopped = true;
@@ -128,6 +143,7 @@ function createMuxingEngine({
     db.prepare('UPDATE streams SET video_id=?, audio_id=? WHERE id=?')
       .run(firstVideo.video_id, validAudios[0].audio_id, stream.id);
 
+    assertValidRtmpUrl(stream.rtmp_url);
     const target = buildRtmpTarget(stream.rtmp_url, stream.stream_key);
     const args = [
       '-hide_banner',

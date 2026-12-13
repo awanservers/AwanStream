@@ -249,7 +249,7 @@
             </form>
 
             <!-- Delete Button -->
-            <button type="button" class="schedule-icon-btn btn-delete" title="Hapus Jadwal" onclick="confirmDeleteSchedule(<%= sc.id %>, '<%= sc.stream_name.replace(/'/g, "\\'") %>')">
+            <button type="button" class="schedule-icon-btn btn-delete js-delete-schedule" title="Hapus Jadwal" data-schedule-id="<%= sc.id %>" data-stream-name="<%= sc.stream_name %>">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
             </button>
           </div>
@@ -527,7 +527,7 @@
                 
                 <div class="sh-channel-menu" id="sch-channel-menu" style="display: none;">
                   <% channelList.forEach((ch, idx) => { %>
-                    <div class="sh-channel-item <%= idx === 0 ? 'selected' : '' %>" onclick="schSelectChannel('<%= ch.name.replace(/'/g, "\\'") %>', '<%= ch.code %>', '<%= ch.color || '#ef4444' %>')">
+                    <div class="sh-channel-item js-channel-item <%= idx === 0 ? 'selected' : '' %>" data-channel-name="<%= ch.name %>" data-channel-code="<%= ch.code %>" data-channel-color="<%= ch.color || '#ef4444' %>">
                       <div class="sh-channel-avatar-circle" style="background: <%= ch.color || '#ef4444' %>;"><%= ch.code %></div>
                       <span><%= ch.name %></span>
                     </div>
@@ -888,7 +888,7 @@
   </div>
 </dialog>
 <script>
-  const PLATFORM_PRESETS = <%- JSON.stringify(_presets) %>;
+  const PLATFORM_PRESETS = <%- JSON.stringify(_presets).replace(/</g, '\\u003c') %>;
 </script>
 <script src="/js/schedules.js"></script>
 

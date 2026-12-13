@@ -185,6 +185,15 @@
 </style>
 
 <script>
+// Escape user-controlled text before interpolating it into innerHTML /
+// SweetAlert `html:` strings. Titles/names come from the DB (possibly set by
+// another admin or imported metadata), so they must never be parsed as HTML.
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
 (function() {
   const dlg = document.getElementById('video-detail');
   if (!dlg) return;
@@ -323,14 +332,14 @@
             <strong style="display: block; margin-bottom: 0.25rem;">⚠ Siap Stream (Suboptimal):</strong>
             <div style="font-size: 0.9rem; margin-bottom: 0.5rem;">Video ini ditandai siap stream, namun memiliki parameter suboptimal:</div>
             <ul style="margin: 0; padding-left: 1.25rem; font-size: 0.9rem;">
-              ${issues.map(iss => `<li>${iss}</li>`).join('')}
+              ${issues.map(iss => `<li>${escapeHtml(iss)}</li>`).join('')}
             </ul>
           </div>`;
         readinessHTML = `
           <div class="alert alert-warning" style="margin: 0; background: rgba(245, 158, 11, 0.1); border-left: 4px solid #f59e0b; color: #fbbf24; border-radius: 6px; padding: 0.75rem 1rem;">
             <strong style="display: block; margin-bottom: 0.25rem;">⚠ Butuh Prepare / Transcode:</strong>
             <ul style="margin: 0; padding-left: 1.25rem; font-size: 0.9rem;">
-              ${issues.map(iss => `<li>${iss}</li>`).join('')}
+              ${issues.map(iss => `<li>${escapeHtml(iss)}</li>`).join('')}
             </ul>
             <div style="margin-top: 0.5rem; font-size: 0.85rem; opacity: 0.9;">
               Gunakan tombol <strong>Prepare</strong> di perpustakaan video untuk mengonversinya secara otomatis.
@@ -349,31 +358,31 @@
           let detailsHTML = '';
           if (type === 'video') {
             detailsHTML = `
-              <div><strong>Codec:</strong> ${s.codec_name} (${s.codec_long_name || ''})</div>
-              <div><strong>Profile / Level:</strong> ${s.profile || 'N/A'} / ${s.level || 'N/A'}</div>
-              <div><strong>Resolusi:</strong> ${s.width}x${s.height} [SAR ${s.sample_aspect_ratio || '1:1'} DAR ${s.display_aspect_ratio || '1:1'}]</div>
-              <div><strong>FPS:</strong> ${s.r_frame_rate || 'N/A'}</div>
-              <div><strong>Pixel Format:</strong> ${s.pix_fmt || 'N/A'}</div>
-              <div><strong>Color Range:</strong> ${s.color_range || 'N/A'} · Space: ${s.color_space || 'N/A'}</div>
+              <div><strong>Codec:</strong> ${escapeHtml(s.codec_name)} (${escapeHtml(s.codec_long_name || '')})</div>
+              <div><strong>Profile / Level:</strong> ${escapeHtml(s.profile || 'N/A')} / ${escapeHtml(s.level || 'N/A')}</div>
+              <div><strong>Resolusi:</strong> ${escapeHtml(s.width)}x${escapeHtml(s.height)} [SAR ${escapeHtml(s.sample_aspect_ratio || '1:1')} DAR ${escapeHtml(s.display_aspect_ratio || '1:1')}]</div>
+              <div><strong>FPS:</strong> ${escapeHtml(s.r_frame_rate || 'N/A')}</div>
+              <div><strong>Pixel Format:</strong> ${escapeHtml(s.pix_fmt || 'N/A')}</div>
+              <div><strong>Color Range:</strong> ${escapeHtml(s.color_range || 'N/A')} · Space: ${escapeHtml(s.color_space || 'N/A')}</div>
             `;
           } else if (type === 'audio') {
             detailsHTML = `
-              <div><strong>Codec:</strong> ${s.codec_name} (${s.codec_long_name || ''})</div>
-              <div><strong>Sample Rate:</strong> ${s.sample_rate} Hz</div>
-              <div><strong>Channel Layout:</strong> ${s.channel_layout || 'N/A'} (${s.channels} channels)</div>
-              <div><strong>Sample Format:</strong> ${s.sample_fmt || 'N/A'}</div>
+              <div><strong>Codec:</strong> ${escapeHtml(s.codec_name)} (${escapeHtml(s.codec_long_name || '')})</div>
+              <div><strong>Sample Rate:</strong> ${escapeHtml(s.sample_rate)} Hz</div>
+              <div><strong>Channel Layout:</strong> ${escapeHtml(s.channel_layout || 'N/A')} (${escapeHtml(s.channels)} channels)</div>
+              <div><strong>Sample Format:</strong> ${escapeHtml(s.sample_fmt || 'N/A')}</div>
               <div><strong>Bitrate:</strong> ${s.bit_rate ? Math.round(parseInt(s.bit_rate)/1000) + ' kbps' : 'N/A'}</div>
             `;
           } else {
             detailsHTML = `
-              <div><strong>Type:</strong> ${type}</div>
-              <div><strong>Codec:</strong> ${s.codec_name}</div>
+              <div><strong>Type:</strong> ${escapeHtml(type)}</div>
+              <div><strong>Codec:</strong> ${escapeHtml(s.codec_name)}</div>
             `;
           }
 
           streamsHTML += `
             <div class="stream-card" style="margin-bottom: 1rem;">
-              <span class="stream-header-badge ${badgeClass}">${type.toUpperCase()} STREAM #${idx}</span>
+              <span class="stream-header-badge ${badgeClass}">${escapeHtml(String(type).toUpperCase())} STREAM #${idx}</span>
               <div class="stream-info-grid small muted" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0.5rem; font-size: 0.9rem;">
                 ${detailsHTML}
               </div>
@@ -390,9 +399,9 @@
       if (probe && probe.format) {
         const fmt = probe.format;
         tagsHTML += `
-          <tr><td><strong>Format Name</strong></td><td>${fmt.format_name} (${fmt.format_long_name || ''})</td></tr>
-          <tr><td><strong>Duration</strong></td><td>${fmt.duration} s</td></tr>
-          <tr><td><strong>Size</strong></td><td>${formatBytes(parseInt(fmt.size))} (${fmt.size} bytes)</td></tr>
+          <tr><td><strong>Format Name</strong></td><td>${escapeHtml(fmt.format_name)} (${escapeHtml(fmt.format_long_name || '')})</td></tr>
+          <tr><td><strong>Duration</strong></td><td>${escapeHtml(fmt.duration)} s</td></tr>
+          <tr><td><strong>Size</strong></td><td>${formatBytes(parseInt(fmt.size))} (${escapeHtml(fmt.size)} bytes)</td></tr>
           <tr><td><strong>Total Bitrate</strong></td><td>${fmt.bit_rate ? Math.round(parseInt(fmt.bit_rate)/1000) + ' kbps' : 'N/A'}</td></tr>
         `;
         
@@ -400,8 +409,8 @@
           Object.keys(fmt.tags).forEach(tag => {
             tagsHTML += `
               <tr>
-                <td><code style="background: rgba(255,255,255,0.05); padding: 0.1rem 0.3rem; border-radius: 3px;">${tag}</code></td>
-                <td style="word-break: break-all;">${fmt.tags[tag]}</td>
+                <td><code style="background: rgba(255,255,255,0.05); padding: 0.1rem 0.3rem; border-radius: 3px;">${escapeHtml(tag)}</code></td>
+                <td style="word-break: break-all;">${escapeHtml(fmt.tags[tag])}</td>
               </tr>
             `;
           });
@@ -409,11 +418,11 @@
       } else {
         // Fallback to DB info
         tagsHTML = `
-          <tr><td><strong>Title</strong></td><td>${video.title}</td></tr>
-          <tr><td><strong>Filename</strong></td><td>${video.filename}</td></tr>
+          <tr><td><strong>Title</strong></td><td>${escapeHtml(video.title)}</td></tr>
+          <tr><td><strong>Filename</strong></td><td>${escapeHtml(video.filename)}</td></tr>
           <tr><td><strong>Size</strong></td><td>${formatBytes(video.size_bytes)}</td></tr>
-          <tr><td><strong>Duration</strong></td><td>${video.duration_seconds ? video.duration_seconds + ' s' : 'N/A'}</td></tr>
-          <tr><td><strong>Status</strong></td><td>${video.status}</td></tr>
+          <tr><td><strong>Duration</strong></td><td>${video.duration_seconds ? escapeHtml(video.duration_seconds) + ' s' : 'N/A'}</td></tr>
+          <tr><td><strong>Status</strong></td><td>${escapeHtml(video.status)}</td></tr>
         `;
       }
       dlg.querySelector('#tags-tbody').innerHTML = tagsHTML;
@@ -422,7 +431,7 @@
       console.error(err);
       dlg.querySelector('#readiness-card-container').innerHTML = `
         <div class="alert alert-error" style="margin: 0;">
-          Gagal memuat metadata video: ${err.message}
+          Gagal memuat metadata video: ${escapeHtml(err.message)}
         </div>`;
     }
   });

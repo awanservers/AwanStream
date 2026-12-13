@@ -15,6 +15,26 @@ function createAudioNormalizerService(deps = {}) {
   const audioManager = deps.audioManager || defaultAudioManager;
   const logger = deps.logger || console;
   let isShuttingDown = false;
+  // Bulk normalization queue: at most 2 ffmpeg jobs at once, otherwise a
+  // bulk select spawns one ffmpeg per track and saturates CPU/RAM.
+  const BULK_CONCURRENCY = 2;
+  const bulkQueue = [];
+  let bulkRunning = 0;
+
+  function pumpBulkQueue() {
+    while (!isShuttingDown && bulkRunning < BULK_CONCURRENCY && bulkQueue.length > 0) {
+      const item = bulkQueue.shift();
+      if (item.cancelled) continue;
+      bulkRunning++;
+      Promise.resolve()
+        .then(() => startNormalization(item.id, item.track, item.filePath, item.opts))
+        .catch(() => {})
+        .finally(() => {
+          bulkRunning--;
+          pumpBulkQueue();
+        });
+    }
+  }
 
   function canAccessJob(job, userId) {
     if (!job) return false;
@@ -280,22 +300,31 @@ function createAudioNormalizerService(deps = {}) {
   function bulkNormalize(idArray, opts = {}) {
     if (isShuttingDown) return 0;
     let count = 0;
+    const seen = new Set();
     for (const rawId of idArray) {
       const id = Number(rawId);
+      if (seen.has(id)) continue;
+      seen.add(id);
       const track = audioManager.get(id);
       if (!track) continue;
       const filePath = audioManager.getFilePath(id);
       if (!filePath) continue;
       if (track.status === 'normalizing') continue;
+      if (normJobs.has(id) || bulkQueue.some((q) => q.id === id && !q.cancelled)) continue;
 
-      startNormalization(id, track, filePath, opts);
+      bulkQueue.push({ id, track, filePath, opts, cancelled: false });
       count++;
     }
+    pumpBulkQueue();
     return count;
   }
 
   function cancelJob(id, opts = {}) {
     const numId = Number(id);
+    // Drop a still-queued bulk job so it never starts after cancel.
+    for (const item of bulkQueue) {
+      if (item.id === numId) item.cancelled = true;
+    }
     const job = normJobs.get(numId) || analyzeJobs.get(numId) || audioManager.getActiveJob(numId);
     if (job && !canAccessJob(job, opts.userId)) {
       return { ok: false, forbidden: true };
@@ -304,11 +333,9 @@ function createAudioNormalizerService(deps = {}) {
     if (job) {
       job.cancelled = true;
       if (job.process) {
-        try { job.process.kill('SIGTERM'); } catch (_) {}
-        const killTimer = setTimeout(() => {
-          try { if (job.process && !job.process.killed) job.process.kill('SIGKILL'); } catch (_) {}
-        }, 1000);
-        if (typeof killTimer.unref === 'function') killTimer.unref();
+        // terminateProcess checks exitCode/signalCode before SIGKILL;
+        // the old `!proc.killed` check was always false after SIGTERM.
+        terminateProcess(job.process, { sigtermTimeout: 1000, sigkillTimeout: 1000 }).catch(() => {});
       }
     }
     return { ok: Boolean(cancelled || job) };
@@ -334,6 +361,7 @@ function createAudioNormalizerService(deps = {}) {
   async function shutdown() {
     if (isShuttingDown) return;
     isShuttingDown = true;
+    bulkQueue.length = 0;
 
     const allJobs = [
       ...Array.from(normJobs.entries()),

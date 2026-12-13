@@ -1,3 +1,12 @@
+// Escape user-controlled text before interpolating it into innerHTML /
+// SweetAlert `html:` strings. Titles/names come from the DB (possibly set by
+// another admin or imported metadata), so they must never be parsed as HTML.
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
 (function () {
   var gridBtn = document.getElementById('btn-view-grid');
   var listBtn = document.getElementById('btn-view-list');
@@ -254,7 +263,7 @@ document.querySelectorAll('.btn-delete-folder').forEach(function (btn) {
     if (window.Swal) {
       Swal.fire({
         title: 'Hapus Folder?',
-        html: 'Folder <b>' + folderName + '</b> akan dihapus.<br><small style="color:#94a3b8">File di dalamnya akan dipindahkan keluar folder (tidak ikut terhapus).</small>',
+        html: 'Folder <b>' + escapeHtml(folderName) + '</b> akan dihapus.<br><small style="color:#94a3b8">File di dalamnya akan dipindahkan keluar folder (tidak ikut terhapus).</small>',
         icon: 'warning',
         showCancelButton: true,
         confirmButtonColor: '#ef4444',
@@ -300,8 +309,8 @@ document.addEventListener('modal:before-open', (e) => {
   document.getElementById('prepare-form').action = '/videos/' + id + '/prepare';
   document.getElementById('prepare-title').textContent = title;
   document.getElementById('prepare-desc').innerHTML = isReprepare
-    ? 'Re-encode <strong>' + title + '</strong> ke preset baru. File yang sudah ready sekarang akan <strong>ditimpa</strong>. Stream yang lagi running akan error.'
-    : 'Transcode <strong>' + title + '</strong> jadi stream-ready (H.264 + AAC, GOP 2 detik). File original akan diganti.';
+    ? 'Re-encode <strong>' + escapeHtml(title) + '</strong> ke preset baru. File yang sudah ready sekarang akan <strong>ditimpa</strong>. Stream yang lagi running akan error.'
+    : 'Transcode <strong>' + escapeHtml(title) + '</strong> jadi stream-ready (H.264 + AAC, GOP 2 detik). File original akan diganti.';
 
   // Auto-select best matching preset based on source resolution/fps.
   const w = Number(btn.dataset.srcWidth) || 0;
@@ -1175,7 +1184,7 @@ document.addEventListener('modal:before-open', (e) => {
         clearInterval(pollTimer); pollTimer = null;
         cancelBtn.style.display = 'none';
         doneEl.style.display = 'block';
-        const ytId = j.youtubeVideoId;
+        const ytId = encodeURIComponent(j.youtubeVideoId || '');
         doneEl.innerHTML =
           '✓ Upload selesai!<br>' +
           '<a href="https://studio.youtube.com/video/' + ytId + '/edit" target="_blank" rel="noopener" class="btn btn-primary" style="margin-top:8px;">Open in YouTube Studio</a> ' +

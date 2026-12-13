@@ -6,6 +6,7 @@ const multer = require('multer');
 const { db } = require('../db');
 const transcoder = require('../transcoder');
 const aiService = require('../aiService');
+const diskCheck = require('../diskCheck');
 const { terminateProcess } = require('../processUtils');
 
 const router = express.Router();
@@ -52,6 +53,20 @@ function uniqueTitle(raw) {
   return title;
 }
 
+
+// Axios errors embed the request URL/headers, which can carry the AI API
+// key (?key=... for Gemini, Authorization: Bearer ... elsewhere). Never log
+// or return the raw error object/message — redact key material first.
+function redactErrorMessage(err) {
+  const msg = err && err.message ? String(err.message) : String(err || 'Unknown error');
+  return msg
+    .replace(/([?&](?:key|api_key|apikey|access_token)=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/(Authorization:\s*Bearer\s+)[^\s"']+/gi, '$1[REDACTED]')
+    .replace(/(x-goog-api-key:\s*)[^\s"']+/gi, '$1[REDACTED]');
+}
+
+const STDERR_TAIL_BYTES = 64 * 1024;
+
 // Helper to run FFmpeg command in a promise wrapper
 function runFFmpeg(args) {
   if (isShuttingDown) {
@@ -62,14 +77,18 @@ function runFFmpeg(args) {
     activeProcesses.add(child);
     let stderr = '';
     child.stderr.on('data', (data) => {
-      stderr += data.toString();
+      // Keep only the tail — a chatty/corrupt input must not grow RAM
+      // without bound. The tail is for server-side logs only.
+      stderr = (stderr + data.toString()).slice(-STDERR_TAIL_BYTES);
     });
     child.on('close', (code) => {
       activeProcesses.delete(child);
       if (code === 0) {
         resolve();
       } else {
-        reject(new Error(`FFmpeg failed with code ${code}. Error: ${stderr}`));
+        const err = new Error(`FFmpeg failed with code ${code}`);
+        err.stderrTail = stderr;
+        reject(err);
       }
     });
     child.on('error', (err) => {
@@ -125,7 +144,17 @@ router.get('/preview/:filename', (req, res) => {
 });
 
 // Upload and register video to library first
-router.post('/upload', upload.single('videoFile'), (req, res) => {
+router.post('/upload', (req, res, next) => {
+  // Pre-check disk before letting multer drain up to 2 GB to disk
+  // (same pattern as the video/audio upload routes).
+  const cl = Number(req.headers['content-length']) || 0;
+  try { diskCheck.ensureSpace(cl, 'Clipper upload'); }
+  catch (e) { return res.status(507).json({ success: false, error: e.message }); }
+  upload.single('videoFile')(req, res, (err) => {
+    if (err) return res.status(400).json({ success: false, error: err.message });
+    next();
+  });
+}, (req, res) => {
   if (!req.file) {
     return res.status(400).json({ success: false, error: 'Tidak ada file video yang diunggah.' });
   }
@@ -163,7 +192,7 @@ router.post('/upload', upload.single('videoFile'), (req, res) => {
 
     res.json({ success: true, video: { id: videoId, title, duration: 0 } });
   } catch (err) {
-    console.error('[clipper] Upload DB insert failed:', err);
+    console.error('[clipper] Upload DB insert failed:', redactErrorMessage(err));
     res.status(500).json({ success: false, error: 'Gagal memasukkan video ke database.' });
   }
 });
@@ -216,8 +245,9 @@ router.post('/analyze', express.json(), async (req, res) => {
 
   } catch (err) {
     try { fs.unlinkSync(tempAudioPath); } catch (_) {}
-    console.error('[clipper] AI analyze failed:', err);
-    res.status(500).json({ success: false, error: err.message || 'Gagal menganalisis video dengan AI.' });
+    console.error('[clipper] AI analyze failed:', redactErrorMessage(err));
+    if (err.stderrTail) console.error('[clipper] ffmpeg stderr tail:', err.stderrTail);
+    res.status(500).json({ success: false, error: redactErrorMessage(err) || 'Gagal menganalisis video dengan AI.' });
   }
 });
 
@@ -281,7 +311,8 @@ router.post('/process', express.json(), async (req, res) => {
     });
 
   } catch (err) {
-    console.error('[clipper] Process clip failed:', err);
+    console.error('[clipper] Process clip failed:', redactErrorMessage(err));
+    if (err.stderrTail) console.error('[clipper] ffmpeg stderr tail:', err.stderrTail);
     res.status(500).json({ success: false, error: 'Gagal memotong/crop video.' });
   }
 });
@@ -337,7 +368,7 @@ router.post('/save-library', express.json(), async (req, res) => {
     });
 
   } catch (err) {
-    console.error('[clipper] Save library failed:', err);
+    console.error('[clipper] Save library failed:', redactErrorMessage(err));
     res.status(500).json({ success: false, error: 'Gagal menyimpan klip ke library.' });
   }
 });

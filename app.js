@@ -67,7 +67,12 @@ const PORT = Number(process.env.PORT) || 7575;
   return app.set('trust proxy', raw.split(',').map((s) => s.trim()).filter(Boolean));
 })();
 
-if (!process.env.SESSION_SECRET) {
+if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET === 'insecure-dev-secret') {
+  if (process.env.NODE_ENV === 'production') {
+    console.error('FATAL: SESSION_SECRET belum diset (atau masih nilai default) di production. ' +
+      'Set SESSION_SECRET acak yang panjang di .env (lihat generate-secret.js), lalu restart.');
+    process.exit(1);
+  }
   console.warn('WARN: SESSION_SECRET not set. Run `node generate-secret.js` first.');
 }
 
@@ -498,7 +503,7 @@ app.use('/users', requireAuth, userRoutes);
 app.use('/videos/clipper', requireAuth, clipperRoutes);
 
 app.use((err, req, res, _next) => {
-  console.error(err);
+  console.error('Error:', err && err.message ? err.message : err);
   res.status(500).render('error', { message: err.message });
 });
 
