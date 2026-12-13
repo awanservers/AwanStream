@@ -12,9 +12,36 @@ Self-hosted web app untuk live streaming video pre-recorded ke platform RTMP (Yo
 - **Multi-admin** — beberapa user admin, profile page dengan stats, last login tracking, brute-force protection
 - **System monitor** — CPU/RAM/Disk/Network speed real-time via SSE + bandwidth bulanan via vnStat, disk space pre-check di semua operasi upload/transcode/loop
 
-## Quick start
+## Instalasi Cepat (Docker)
 
-### Docker (recommended)
+Satu perintah, script menginstall Docker bila belum ada, membuat
+`SESSION_SECRET` acak, mengunduh `docker-compose.yml`, lalu menjalankan
+AwanStream:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/awanservers/AwanStream/main/install.sh | bash
+```
+
+Buka `http://localhost:8080`, buat admin pertama di halaman setup.
+Script aman dijalankan ulang untuk update (data dan `.env` tidak ditimpa).
+
+Opsi lewat environment:
+
+```bash
+INSTALL_DIR=~/awanstream   # folder instalasi (default ~/awanstream)
+PORT=8080                  # port HTTP (default 8080)
+AWANSTREAM_VERSION=0.2.9   # pin versi image (default release terbaru)
+```
+
+Contoh: `PORT=9090 bash install.sh` atau
+`curl -fsSL .../install.sh | PORT=9090 bash`.
+
+Uninstall: `cd ~/awanstream && docker compose down -v` lalu hapus foldernya
+(`-v` ikut menghapus volume data).
+
+## Quick start manual
+
+### Docker (clone repo)
 
 ```bash
 git clone https://github.com/awanservers/AwanStream.git
@@ -22,7 +49,7 @@ cd AwanStream
 cp .env.example .env
 node generate-secret.js     # populate SESSION_SECRET di .env
 
-docker compose up -d --build
+docker compose up -d
 ```
 
 Buka `http://localhost:8080` — first run akan tampilkan halaman setup untuk buat admin pertama.

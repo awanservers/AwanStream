@@ -363,7 +363,7 @@ One-shot / utility scripts yang **bukan** bagian dari route app:
 
 Runtime directories, gitignored:
 - `db/awanstream.db` — schema: users, videos, streams, schedules, playlists, playlist_items, folders, stream_history
-- `db/sessions.db` — session store (dikelola `connect-sqlite3`)
+- `db/sessions.db` — session store (dikelola session store sendiri di atas better-sqlite3)
 - `logs/stream-<id>.log` — FFmpeg output per stream (redacted)
 - `logs/transcode-<id>.log` — FFmpeg output per Prepare job
 

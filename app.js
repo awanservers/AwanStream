@@ -1,7 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const session = require('express-session');
-const SQLiteStore = require('connect-sqlite3')(session);
+const { createSessionStore } = require('./src/sessionStore');
 const morgan = require('morgan');
 const path = require('path');
 const fs = require('fs');
@@ -148,7 +148,7 @@ const dbDir = path.join(__dirname, 'db');
 if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
 
 app.use(session({
-  store: new SQLiteStore({ db: 'sessions.db', dir: dbDir }),
+  store: createSessionStore(session, { db: 'sessions.db', dir: dbDir }),
   secret: process.env.SESSION_SECRET || 'insecure-dev-secret',
   resave: false,
   saveUninitialized: false,
@@ -163,7 +163,7 @@ app.use(session({
 // Format any UTC-ish timestamp string (SQLite "YYYY-MM-DD HH:MM:SS") into the
 // configured timezone. Only TZ comes from .env (default Asia/Jakarta); the
 // short label (WIB/WITA/WIT/UTC offset) is derived from it.
-const { tzLabel } = require('./src/timezone');
+const { tzLabel, dayKeyInTz } = require('./src/timezone');
 let TZ = process.env.TZ || 'Asia/Jakarta';
 let tzLabelText = tzLabel(TZ);
 let wibFormatter;
@@ -283,21 +283,25 @@ app.get('/', requireAuth, (req, res) => {
     ORDER BY s.started_at ASC
   `).all();
 
-  // Live hours per day, last 14 days (UTC dates, matching how
-  // stream_history.started_at is stored), for the activity chart.
+  // Live hours per day, last 14 days grouped by the app timezone's
+  // calendar day (started_at is stored in UTC; grouping by UTC day made
+  // the axis end on local "yesterday" for WIB mornings).
   const activityRows = db.prepare(`
-    SELECT date(started_at) AS day,
-           COALESCE(SUM(duration_seconds), 0) AS seconds
+    SELECT started_at, COALESCE(duration_seconds, 0) AS seconds
     FROM stream_history
     WHERE started_at IS NOT NULL
-      AND date(started_at) >= date('now', '-13 days')
-    GROUP BY date(started_at)
+      AND started_at >= datetime('now', '-15 days')
   `).all();
-  const secondsByDay = new Map(activityRows.map((r) => [r.day, r.seconds]));
+  const secondsByDay = new Map();
+  for (const r of activityRows) {
+    const started = new Date(String(r.started_at).replace(' ', 'T') + 'Z');
+    if (Number.isNaN(started.getTime())) continue;
+    const day = dayKeyInTz(started, TZ);
+    secondsByDay.set(day, (secondsByDay.get(day) || 0) + r.seconds);
+  }
   const activity14 = [];
   for (let i = 13; i >= 0; i--) {
-    const d = new Date(Date.now() - i * 86400000);
-    const day = d.toISOString().slice(0, 10);
+    const day = dayKeyInTz(new Date(Date.now() - i * 86400000), TZ);
     activity14.push({ day, hours: (secondsByDay.get(day) || 0) / 3600 });
   }
 

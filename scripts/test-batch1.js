@@ -28,9 +28,6 @@ Module._load = function patchedLoad(request) {
     PatchedDatabase.prototype = Real.prototype;
     return PatchedDatabase;
   }
-  if (request === 'connect-sqlite3') {
-    return (session) => session.MemoryStore;
-  }
   return mod;
 };
 

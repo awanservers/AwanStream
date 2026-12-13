@@ -164,7 +164,7 @@ JSON endpoints untuk polling:
 
 ## Data model
 
-8 tabel application + 1 session table. Main data di `db/awanstream.db`, session terpisah di `db/sessions.db` (dikelola `connect-sqlite3`).
+8 tabel application + 1 session table. Main data di `db/awanstream.db`, session terpisah di `db/sessions.db` (dikelola session store sendiri di atas better-sqlite3 (`src/sessionStore.js`)).
 
 ```sql
 users (

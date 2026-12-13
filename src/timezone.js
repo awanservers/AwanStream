@@ -77,4 +77,18 @@ function tzLabel(tz) {
   }
 }
 
-module.exports = { parseLocalToUTC, formatUTCToLocalInput, tzLabel };
+// Calendar day (YYYY-MM-DD) of an instant in the given timezone. Chart
+// grouping must use the app TZ, not UTC: for WIB (UTC+7) a UTC grouping
+// ends the axis on "yesterday" for the first 7 hours of the local day.
+function dayKeyInTz(date, tz) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz || 'Asia/Jakarta',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(date);
+  } catch (_) {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+module.exports = { parseLocalToUTC, formatUTCToLocalInput, tzLabel, dayKeyInTz };

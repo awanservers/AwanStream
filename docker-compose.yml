@@ -1,6 +1,6 @@
 services:
   awanstream:
-    image: ${DOCKER_IMAGE:-awanstream:local}
+    image: ghcr.io/awanservers/awanstream:${AWANSTREAM_VERSION:-main}
     container_name: awanstream
     restart: unless-stopped
     # Allocate a TTY so Node.js uses line-buffered stdout. Without this,

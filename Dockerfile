@@ -14,8 +14,7 @@ RUN --mount=type=cache,target=/root/.npm \
 # ─── Stage 2: Production image ──────────────────────────────────────────────
 FROM node:20-alpine
 
-RUN --mount=type=cache,target=/var/cache/apk \
-    apk add ffmpeg vnstat
+RUN apk add --no-cache ffmpeg vnstat
 
 WORKDIR /app
 
