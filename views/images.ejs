@@ -157,7 +157,7 @@
   <div id="asset-grid-view" class="asset-image-grid">
     <% images.forEach(img => { %>
       <%
-        const sizeMb = img.size_bytes ? (img.size_bytes / (1024*1024)).toFixed(2) + ' MB' : '0.00 MB';
+        const sizeMb = !img.size_bytes ? '0 KB' : img.size_bytes < 1024*1024 ? Math.max(1, Math.round(img.size_bytes / 1024)) + ' KB' : (img.size_bytes / (1024*1024)).toFixed(2) + ' MB';
         const dimStr = (img.width && img.height) ? (img.width + '×' + img.height) : '';
       %>
       <div class="streamhib-image-card" draggable="true" data-id="<%= img.id %>" data-title="<%= img.title %>" data-size="<%= img.size_bytes || 0 %>" data-time="<%= new Date(img.created_at || 0).getTime() %>">
@@ -247,7 +247,7 @@
       <tbody>
         <% images.forEach(img => { %>
           <%
-            const sizeMb = img.size_bytes ? (img.size_bytes / (1024*1024)).toFixed(2) + ' MB' : '0.00 MB';
+            const sizeMb = !img.size_bytes ? '0 KB' : img.size_bytes < 1024*1024 ? Math.max(1, Math.round(img.size_bytes / 1024)) + ' KB' : (img.size_bytes / (1024*1024)).toFixed(2) + ' MB';
             const dimStr = (img.width && img.height) ? (img.width + '×' + img.height) : '—';
           %>
           <tr data-id="<%= img.id %>" data-title="<%= img.title %>" class="streamhib-image-row" draggable="true">

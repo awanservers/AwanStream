@@ -9,6 +9,14 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-14
+
+### Fixed - QA ulang v0.2.2 + uji upload
+- **Tombol Prepare kembali ada** di kartu dan tabel Videos (dialog Prepare yatim tanpa pemicu sejak UI modular; video status uploaded tidak bisa jadi ready sehingga playlist terblokir). Video ready mendapat Re-Prepare.
+- **CSS modul di-cache-bust** (`@import ...?v=0.2.3`): perbaikan overflow v0.2.2 tidak termuat browser pengguna lama karena modul CSS ter-cache terpisah dari app.css. Naikkan ?v= tiap rilis.
+- Ukuran file kecil tampil KB (bukan 0.00 MB) di Images/Audio; kartu audio menampilkan durasi.
+- Terverifikasi QA: upload video/audio/image sungguhan berhasil, menu Auto Upload hilang, dialog error gelap, tab Template bertahan.
+
 ## [0.2.2] - 2026-12-14
 
 ### Fixed - Hasil QA panel v0.2.1

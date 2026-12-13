@@ -1,6 +1,6 @@
 {
   "name": "awanstream",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Web-based multi-platform RTMP streaming (basic clone of StreamFlow)",
   "main": "app.js",
   "scripts": {

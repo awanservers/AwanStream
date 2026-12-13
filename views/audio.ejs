@@ -171,7 +171,7 @@
   <div id="asset-grid-view" class="asset-video-grid asset-audio-grid">
     <% tracks.forEach(t => { %>
       <%
-        const sizeMb = t.size_bytes ? (t.size_bytes / (1024*1024)).toFixed(2) + ' MB' : '0.00 MB';
+        const sizeMb = !t.size_bytes ? '0 KB' : t.size_bytes < 1024*1024 ? Math.max(1, Math.round(t.size_bytes / 1024)) + ' KB' : (t.size_bytes / (1024*1024)).toFixed(2) + ' MB';
       %>
       <div class="streamhib-audio-card" draggable="true" data-id="<%= t.id %>" data-title="<%= t.title %>" data-size="<%= t.size_bytes || 0 %>" data-time="<%= new Date(t.created_at || 0).getTime() %>">
         <!-- Top: Checkbox on Top-Left -->
@@ -207,7 +207,7 @@
 
         <!-- Size Pill Centered -->
         <div class="sh-audio-size-pill">
-          <%= sizeMb %>
+          <%= sizeMb %><% if (t.duration_seconds) { const d = Math.round(t.duration_seconds); %> · <%= Math.floor(d/60) %>:<%= String(d%60).padStart(2,'0') %><% } %>
         </div>
 
         <!-- Bottom 3 Action Buttons (Play, Download, Edit) -->

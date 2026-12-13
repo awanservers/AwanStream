@@ -2479,3 +2479,13 @@ dialog.modal {
   border-color: #e5484d !important;
   color: #e5484d !important;
 }
+
+/* Teks hanya untuk pembaca layar / penanda tombol ikon (mis. Prepare) */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
