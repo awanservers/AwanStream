@@ -4,13 +4,15 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { db } = require('./db');
+const { terminateProcess } = require('./processUtils');
 
 const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
 const logsDir = path.join(__dirname, '..', 'logs');
 if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
 
-// videoId -> { process, progress }
+// videoId -> { process, progress, outPath, srcPath }
 const jobs = new Map();
+let isShuttingDown = false;
 
 const PRESETS = {
   // Bitrates aligned with YouTube Live recommendation (2026):
@@ -253,6 +255,7 @@ function getProgress(videoId) {
 }
 
 function start(videoId, presetName, x264Preset = 'medium') {
+  if (isShuttingDown) throw new Error('Transcoder is shutting down');
   const id = Number(videoId);
   if (jobs.has(id)) throw new Error('Transcode already running for this video');
 
@@ -354,7 +357,7 @@ function start(videoId, presetName, x264Preset = 'medium') {
   // Stderr is the normal warnings/info output (we disabled stats). Keep it in log.
   proc.stderr.on('data', (c) => logStream.write(c));
 
-  jobs.set(id, { process: proc, progress });
+  jobs.set(id, { process: proc, progress, outPath, srcPath });
 
   proc.on('exit', (code, signal) => {
     logStream.write(`\n=== ${new Date().toISOString()} transcode exit code=${code} signal=${signal}\n`);
@@ -498,8 +501,30 @@ function generateThumbnail(videoPath, videoId, opts = {}) {
   return null;
 }
 
+async function shutdown() {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+
+  const entries = Array.from(jobs.entries());
+  await Promise.allSettled(entries.map(async ([id, job]) => {
+    try {
+      await terminateProcess(job.process, { sigtermTimeout: 2000, sigkillTimeout: 1000 });
+      if (job.outPath && fs.existsSync(job.outPath)) {
+        try { fs.unlinkSync(job.outPath); } catch (_) {}
+      }
+      try {
+        db.prepare("UPDATE videos SET status='error', last_error='transcoding cancelled: server shutdown' WHERE id=?").run(id);
+      } catch (_) {}
+    } catch (_) {
+    } finally {
+      jobs.delete(id);
+    }
+  }));
+}
+
 module.exports = {
   presets, start, cancel, isRunning, reconcileOnBoot, tailLog,
   getProgress, probeDuration, probeVideoInfo, validateCodec,
   generateThumbnail, assessStreamReadiness, measureGopSeconds,
+  shutdown,
 };

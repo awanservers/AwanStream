@@ -9,6 +9,7 @@ const chunkUpload = require('../chunkUpload');
 const youtubeManager = require('../youtubeManager');
 const youtubeUploader = require('../youtubeUploader');
 const diskCheck = require('../diskCheck');
+const { safeRedirectPath } = require('../inputUtils');
 
 const router = express.Router();
 const uploadDir = path.join(__dirname, '..', '..', 'public', 'uploads');
@@ -41,10 +42,12 @@ router.get('/', (req, res) => {
 
   const folders = db.prepare(`
     SELECT f.*, (SELECT COUNT(*) FROM videos v WHERE v.folder_id = f.id AND v.loop_job_id IS NULL) AS video_count
-    FROM folders f ORDER BY f.name ASC
+    FROM folders f WHERE f.type = 'video' ORDER BY f.name ASC
   `).all();
   // Count videos without a folder.
   const unfolderedCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id IS NULL AND loop_job_id IS NULL').get().c;
+
+  const allVideosCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE loop_job_id IS NULL').get().c;
 
   let videos;
   let totalCount;
@@ -53,21 +56,15 @@ router.get('/', (req, res) => {
     videos = db.prepare(
       'SELECT * FROM videos WHERE folder_id=? AND loop_job_id IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?'
     ).all(folderId, perPage, offset);
-  } else if (req.query.folder === '0') {
-    // Explicitly show "unfiled" videos only.
+  } else {
+    // Di root (Beranda Video): hanya tampilkan video yang belum dimasukkan ke folder (unfiled)
     totalCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id IS NULL AND loop_job_id IS NULL').get().c;
     videos = db.prepare(
       'SELECT * FROM videos WHERE folder_id IS NULL AND loop_job_id IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?'
     ).all(perPage, offset);
-  } else {
-    // Show all videos.
-    totalCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE loop_job_id IS NULL').get().c;
-    videos = db.prepare(
-      'SELECT * FROM videos WHERE loop_job_id IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?'
-    ).all(perPage, offset);
   }
 
-  const currentFolder = folderId ? db.prepare('SELECT * FROM folders WHERE id=?').get(folderId) : null;
+  const currentFolder = folderId ? db.prepare('SELECT * FROM folders WHERE id=? AND type=?').get(folderId, 'video') : null;
   const totalPages = Math.max(1, Math.ceil(totalCount / perPage));
 
   // Annotate each video with its latest YouTube upload state (if any).
@@ -114,8 +111,14 @@ router.get('/', (req, res) => {
     }
   });
 
+  let audioCount = 0; try { audioCount = db.prepare("SELECT COUNT(*) AS c FROM audio_tracks WHERE filename NOT LIKE 'cut_%'").get().c; } catch(_) {}
+  let imageCount = 0; try { imageCount = db.prepare('SELECT COUNT(*) AS c FROM images').get().c; } catch(_) {}
+
   res.render('videos', {
-    videos, folders, currentFolder, unfolderedCount,
+    imageCount,
+    audioCount,
+    allVideosCount, videos, folders, currentFolder, unfolderedCount,
+    folderFilter: req.query.folder || '',
     page, perPage, totalPages, totalCount,
     presets: transcoder.presets(),
     youtubeConnected,
@@ -365,21 +368,26 @@ router.get('/:id/status', (req, res) => {
 });
 
 // Import video from URL (Google Drive, Mega, MediaFire, direct link).
-router.post('/import-url', async (req, res) => {
-  const { url, title } = req.body;
+async function handleVideoUrlImport(req, res) {
+  const { url, title, folder_id } = req.body;
+  const backBase = folder_id ? '/videos?folder=' + encodeURIComponent(folder_id) : '/videos';
+  const sep = backBase.includes('?') ? '&' : '?';
   if (!url || !url.trim()) {
-    return res.redirect('/videos?error=URL+is+required');
+    return res.redirect(backBase + sep + 'error=URL+is+required');
   }
   // Await start(): URL validation and filename resolution happen there,
   // and their errors must reach the user — not become an unhandled
   // rejection that takes the whole process down.
   try {
-    await downloader.start(url.trim(), title);
-    res.redirect('/videos?notice=Download+started+in+background');
+    await downloader.start(url.trim(), title, folder_id || null);
+    res.redirect(backBase + sep + 'notice=Download+started+in+background');
   } catch (e) {
-    res.redirect('/videos?error=' + encodeURIComponent(e.message));
+    res.redirect(backBase + sep + 'error=' + encodeURIComponent(e.message));
   }
-});
+}
+
+router.post('/import-url', handleVideoUrlImport);
+router.post('/url', handleVideoUrlImport);
 
 // Download progress for import jobs.
 router.get('/download/:jobId/progress', (req, res) => {
@@ -419,7 +427,7 @@ router.get('/:id/prepare-log', (req, res) => {
 
 router.post('/:id/delete', (req, res) => {
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
-  const back = req.body.back || '/videos';
+  const back = safeRedirectPath(req.body.back, '/videos');
   if (!video) return res.redirect(back + (back.includes('?') ? '&' : '?') + 'error=Video+not+found');
   if (transcoder.isRunning(video.id)) transcoder.cancel(video.id);
   const inUse = db.prepare(`SELECT COUNT(*) AS c FROM streams
@@ -428,6 +436,7 @@ router.post('/:id/delete', (req, res) => {
     return res.redirect(back + (back.includes('?') ? '&' : '?') + 'error=Video+is+used+by+a+running+stream');
   }
   db.prepare('DELETE FROM streams WHERE video_id=?').run(video.id);
+  db.prepare('DELETE FROM playlist_items WHERE video_id=?').run(video.id);
   db.prepare('DELETE FROM videos WHERE id=?').run(video.id);
   const p = path.join(uploadDir, video.filename);
   if (fs.existsSync(p)) try { fs.unlinkSync(p); } catch (_) {}
@@ -443,24 +452,38 @@ router.post('/:id/delete', (req, res) => {
 
 router.post('/folders/create', (req, res) => {
   const { name } = req.body;
-  if (!name || !name.trim()) return res.redirect('/videos?error=Folder+name+is+required');
-  db.prepare('INSERT INTO folders (name) VALUES (?)').run(name.trim());
-  res.redirect('/videos?notice=Folder+created');
+  const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/videos');
+  if (!name || !name.trim()) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: 'Folder name is required' });
+    }
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Folder+name+is+required');
+  }
+  const type = req.body.type || 'video';
+  const info = db.prepare('INSERT INTO folders (name, type) VALUES (?, ?)').run(name.trim(), type);
+  if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+    return res.json({ ok: true, id: info.lastInsertRowid, name: name.trim() });
+  }
+  res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'notice=Folder+created');
 });
 
 router.post('/folders/:id/rename', (req, res) => {
   const { name } = req.body;
-  if (!name || !name.trim()) return res.redirect('/videos?error=Name+is+required');
+  const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/videos');
+  if (!name || !name.trim()) return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Name+is+required');
   db.prepare('UPDATE folders SET name=? WHERE id=?').run(name.trim(), Number(req.params.id));
-  res.redirect('/videos?folder=' + req.params.id + '&notice=Folder+renamed');
+  const delim = redirect.includes('?') ? '&' : '?';
+  res.redirect(redirect + delim + 'folder=' + req.params.id + '&notice=Folder+renamed');
 });
 
 router.post('/folders/:id/delete', (req, res) => {
   const folderId = Number(req.params.id);
-  // Move videos back to unfiled (don't delete them).
+  const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/videos');
+  // Move videos and audio back to unfiled (don't delete them).
   db.prepare('UPDATE videos SET folder_id=NULL WHERE folder_id=?').run(folderId);
+  db.prepare('UPDATE audio_tracks SET folder_id=NULL WHERE folder_id=?').run(folderId);
   db.prepare('DELETE FROM folders WHERE id=?').run(folderId);
-  res.redirect('/videos?notice=Folder+deleted');
+  res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'notice=Folder+deleted');
 });
 
 // Bulk: prepare all 'uploaded' videos in a folder.
@@ -511,6 +534,7 @@ router.post('/folders/:id/delete-videos', (req, res) => {
     ).get(video.id).c;
     if (inUse > 0) { skipped++; continue; }
     db.prepare('DELETE FROM streams WHERE video_id=?').run(video.id);
+    db.prepare('DELETE FROM playlist_items WHERE video_id=?').run(video.id);
     db.prepare('DELETE FROM videos WHERE id=?').run(video.id);
     const p = path.join(uploadDir, video.filename);
     if (fs.existsSync(p)) try { fs.unlinkSync(p); } catch (_) {}
@@ -529,7 +553,7 @@ router.post('/folders/:id/delete-videos', (req, res) => {
 // Convert folder to playlist — creates a new playlist with all 'ready' videos.
 router.post('/folders/:id/create-playlist', (req, res) => {
   const folderId = Number(req.params.id);
-  const folder = db.prepare('SELECT * FROM folders WHERE id=?').get(folderId);
+  const folder = db.prepare('SELECT * FROM folders WHERE id=? AND type=?').get(folderId, 'video');
   if (!folder) return res.redirect('/videos?error=Folder+not+found');
   const videos = db.prepare(
     "SELECT id FROM videos WHERE folder_id=? AND status='ready' ORDER BY created_at ASC"
@@ -554,9 +578,13 @@ router.post('/folders/:id/create-playlist', (req, res) => {
 
 router.post('/:id/move-folder', (req, res) => {
   const videoId = Number(req.params.id);
-  const folderId = req.body.folder_id ? Number(req.body.folder_id) : null;
+  const rawFolder = req.body.folder_id;
+  const folderId = (rawFolder && rawFolder !== '0' && rawFolder !== 'null' && String(rawFolder).trim() !== '') ? Number(rawFolder) : null;
   db.prepare('UPDATE videos SET folder_id=? WHERE id=?').run(folderId, videoId);
-  const back = req.body.back || '/videos';
+  if (req.xhr || (req.headers.accept && req.headers.accept.includes('application/json'))) {
+    return res.json({ ok: true, videoId, folderId });
+  }
+  const back = safeRedirectPath(req.body.back, '/videos');
   res.redirect(back + (back.includes('?') ? '&' : '?') + 'notice=Video+moved');
 });
 
@@ -575,7 +603,7 @@ router.post('/:id/edit', (req, res) => {
   }
   db.prepare('UPDATE videos SET title=?, folder_id=? WHERE id=?')
     .run(newTitle, folderId, videoId);
-  const back = req.body.back || '/videos';
+  const back = safeRedirectPath(req.body.back, '/videos');
   res.redirect(back + (back.includes('?') ? '&' : '?') + 'notice=Video+updated');
 });
 

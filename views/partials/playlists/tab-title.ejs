@@ -1,0 +1,136 @@
+<% if (typeof selectedGroup !== 'undefined' && selectedGroup) { %>
+  <!-- Detail View Unified Card Container (Exact StreamHib Match) -->
+  <div class="title-detail-card-container">
+    <div class="title-detail-header-row">
+      <div class="title-detail-header-left">
+        <a href="/playlists?type=title" class="title-back-btn" title="Kembali ke Daftar Grup Judul">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+        </a>
+        <h2 class="title-detail-name"><%= selectedGroup.name %></h2>
+        <span class="title-badge-group">GRUP JUDUL</span>
+      </div>
+      <div class="title-detail-header-actions">
+        <button type="button" class="title-btn-action btn-tambah-manual" data-open-modal="new-title-manual">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>Tambah Manual</span>
+        </button>
+        <a href="/playlists/titles/template" class="title-btn-action btn-template" download="template_judul.csv" title="Download Template CSV">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Template ∨</span>
+        </a>
+        <button type="button" class="title-btn-action btn-import-csv" data-open-modal="import-titles-modal">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span>Import CSV/TXT</span>
+        </button>
+        <a href="/playlists/<%= selectedGroup.id %>/titles/export" class="title-btn-action btn-export-csv" title="Export Judul ke CSV">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Export CSV</span>
+        </a>
+      </div>
+    </div>
+
+    <div class="title-detail-body">
+      <% if (!titleItems || titleItems.length === 0) { %>
+        <div class="asset-empty-dashed-box" style="flex-direction:column; gap:0.5rem; padding: 3.5rem 1.5rem; text-align:center;">
+          <div style="font-size: 1.05rem; font-weight: 600; color: #ffffff;">
+            Grup ini belum memiliki judul video.
+          </div>
+          <div style="font-size: 0.88rem; color: #94a3b8;">
+            Klik tombol <strong>+ Tambah Manual</strong> atau <strong>Import CSV/TXT</strong> di atas untuk menambahkan judul.
+          </div>
+        </div>
+      <% } else { %>
+        <div class="title-items-list">
+          <% titleItems.forEach(function(it, idx) { %>
+            <div class="title-item-card" data-title="<%= (it.title || '').toLowerCase() %>">
+              <div class="title-item-left">
+                <input type="checkbox" class="title-item-cb bpm-checkbox" value="<%= it.id %>" />
+                <span class="title-item-seq"><%= idx + 1 %></span>
+                <div class="title-item-details">
+                  <div class="title-item-text"><%= it.title %></div>
+                  <div class="title-item-subtags">
+                    <% if (it.description && it.description.trim()) { %>
+                      <span class="title-subtag-pill" title="<%= it.description %>">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+                        Ada Deskripsi
+                      </span>
+                    <% } %>
+                    <% if (it.tags && it.tags.trim()) { %>
+                      <span class="title-subtag-pill" title="<%= it.tags %>">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+                        Ada Tags
+                      </span>
+                    <% } %>
+                  </div>
+                </div>
+              </div>
+              <div class="title-item-actions">
+                <button type="button" class="btn-icon-subtle btn-edit-title" data-id="<%= it.id %>" data-title="<%= it.title %>" data-description="<%= it.description || '' %>" data-tags="<%= it.tags || '' %>" title="Edit Judul">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                </button>
+                <button type="button" class="btn-icon-subtle danger btn-delete-single-title" data-group-id="<%= selectedGroup.id %>" data-title-id="<%= it.id %>" data-title="<%= it.title %>" title="Hapus Judul">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                </button>
+              </div>
+            </div>
+          <% }); %>
+        </div>
+      <% } %>
+    </div>
+  </div>
+<% } else { %>
+  <!-- 3-Column Grid for Playlist Judul Groups (Screenshot 1) -->
+  <% if (playlists.length === 0) { %>
+    <div class="asset-empty-dashed-box" style="flex-direction:column; gap:0.5rem; padding: 4.5rem 1.5rem; text-align:center;">
+      <div style="font-size: 1.05rem; font-weight: 600; color: #ffffff;">
+        Belum ada grup playlist judul.
+      </div>
+      <div style="font-size: 0.88rem; color: #94a3b8;">
+        Buat grup baru untuk mengelola judul, deskripsi, dan tag video.
+      </div>
+    </div>
+  <% } else { %>
+    <div id="asset-grid-view" class="title-playlist-grid">
+      <% playlists.forEach(function(p) { %>
+        <div class="title-playlist-card" data-title="<%= (p.name || '').toLowerCase() %>">
+          <a href="/playlists?type=title&group_id=<%= p.id %>" class="title-card-main-link" title="Buka Detail Grup Judul">
+            <div class="title-card-icon-box">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+                <line x1="16" y1="13" x2="8" y2="13"/>
+                <line x1="16" y1="17" x2="8" y2="17"/>
+              </svg>
+            </div>
+            <div class="title-card-info">
+              <h3 class="title-card-name" title="<%= p.name %>"><%= p.name %></h3>
+              <div class="title-card-badges">
+                <span class="title-badge-count"><%= p.title_count || 0 %> Judul</span>
+                <% if (p.is_used) { %>
+                  <span class="title-badge-status">DIGUNAKAN</span>
+                <% } %>
+              </div>
+            </div>
+          </a>
+
+          <!-- Hover Action Buttons (Pencil & Trash, Exact StreamHib Match) -->
+          <div class="title-card-hover-actions">
+            <button type="button" class="title-hover-btn btn-edit-title-group" data-id="<%= p.id %>" data-name="<%= p.name %>" title="Edit Nama Grup">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+              </svg>
+            </button>
+            <button type="button" class="title-hover-btn danger btn-delete-title-group <%= p.is_used ? 'is-disabled-used' : '' %>" data-id="<%= p.id %>" data-name="<%= p.name %>" data-used="<%= p.is_used ? '1' : '0' %>" title="<%= p.is_used ? 'Playlist sedang digunakan dalam menu Live (tidak dapat dihapus)' : 'Hapus Grup' %>">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="3 6 5 6 21 6"/>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      <% }); %>
+    </div>
+  <% } %>
+<% } %>
+

@@ -27,3 +27,6 @@ docker-compose.override.yml
 
 # GitLab CI (repo utama di GitHub, GitLab CI tidak dipakai)
 .gitlab-ci.yml
+
+# Local AI agent skills/plugins (contains nested git repos)
+.agents/

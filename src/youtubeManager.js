@@ -1,20 +1,8 @@
 // YouTube account manager — OAuth2 flow + token storage.
-//
-// Phase 1 scope:
-//   - OAuth2 authorization URL generation
-//   - Token exchange (auth code → access/refresh token)
-//   - Token storage in SQLite (single-account model for now)
-//   - Token refresh (auto when expired)
-//   - Channel info fetch (so we can show "connected as <Channel Name>")
-//   - Disconnect (revoke token + clear DB)
-//
-// Phase 2 (later) will add upload functionality.
 const { google } = require('googleapis');
 const { db } = require('./db');
 
-// OAuth2 scopes — minimum needed for upload.
-// `youtube.upload`  → upload videos (private/unlisted/public)
-// `youtube.readonly` → read channel info (so we can show "connected as <name>")
+// OAuth2 scopes — minimum needed for upload & live streaming.
 const SCOPES = [
   'https://www.googleapis.com/auth/youtube.upload',
   'https://www.googleapis.com/auth/youtube.readonly',
@@ -22,10 +10,6 @@ const SCOPES = [
 
 /**
  * Build OAuth2 client from env credentials.
- * Required env vars:
- *   YOUTUBE_CLIENT_ID
- *   YOUTUBE_CLIENT_SECRET
- *   YOUTUBE_REDIRECT_URI  — must match exactly what's set in Google Cloud Console
  */
 function buildOAuthClient() {
   const clientId = process.env.YOUTUBE_CLIENT_ID;
@@ -44,7 +28,7 @@ function buildOAuthClient() {
 }
 
 /**
- * Check if OAuth credentials are configured (for UI guard).
+ * Check if OAuth credentials are configured.
  */
 function isConfigured() {
   return !!(
@@ -55,9 +39,7 @@ function isConfigured() {
 }
 
 /**
- * Generate the authorization URL for the user to visit.
- * `prompt=consent` ensures we always get a refresh_token (Google only sends
- * it on first consent unless we force re-consent).
+ * Generate authorization URL for user to visit.
  */
 function getAuthUrl() {
   const oauth2 = buildOAuthClient();
@@ -70,57 +52,118 @@ function getAuthUrl() {
 }
 
 /**
- * Exchange an authorization code (from OAuth callback) for tokens, fetch
- * channel info, and persist to DB.
+ * Exchange authorization code for tokens, fetch channel info, and persist to DB.
  */
 async function exchangeCodeAndStore(code) {
   const oauth2 = buildOAuthClient();
   const { tokens } = await oauth2.getToken(code);
   oauth2.setCredentials(tokens);
 
-  // Fetch channel info so we can label the account.
-  const youtube = google.youtube({ version: 'v3', auth: oauth2 });
-  const channelResp = await youtube.channels.list({
-    part: ['id', 'snippet'],
-    mine: true,
-  });
+  let channelId = null;
+  let channelTitle = null;
+  let thumbnailUrl = null;
+  let subscriberCount = 0;
+  let videoCount = 0;
+  let viewCount = 0;
+  let customUrl = null;
 
-  const channel = channelResp.data.items && channelResp.data.items[0];
-  const channelId = channel ? channel.id : null;
-  const channelTitle = channel && channel.snippet ? channel.snippet.title : null;
+  try {
+    const youtube = google.youtube({ version: 'v3', auth: oauth2 });
+    const channelResp = await youtube.channels.list({
+      part: ['id', 'snippet', 'statistics'],
+      mine: true,
+    });
 
-  // Persist. We treat it as single-account: clear any existing row first.
-  db.prepare('DELETE FROM youtube_accounts').run();
-  db.prepare(`INSERT INTO youtube_accounts
-    (channel_id, channel_title, access_token, refresh_token, token_type, scope, expiry_date)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
-    channelId,
-    channelTitle,
-    tokens.access_token || null,
-    tokens.refresh_token || null,
-    tokens.token_type || 'Bearer',
-    Array.isArray(tokens.scope) ? tokens.scope.join(' ') : (tokens.scope || SCOPES.join(' ')),
-    tokens.expiry_date || null,
-  );
+    const channel = channelResp.data.items && channelResp.data.items[0];
+    if (channel) {
+      channelId = channel.id;
+      if (channel.snippet) {
+        channelTitle = channel.snippet.title;
+        customUrl = channel.snippet.customUrl || null;
+        if (channel.snippet.thumbnails) {
+          thumbnailUrl = channel.snippet.thumbnails.medium
+            ? channel.snippet.thumbnails.medium.url
+            : (channel.snippet.thumbnails.default ? channel.snippet.thumbnails.default.url : null);
+        }
+      }
+      if (channel.statistics) {
+        subscriberCount = Number(channel.statistics.subscriberCount || 0);
+        videoCount = Number(channel.statistics.videoCount || 0);
+        viewCount = Number(channel.statistics.viewCount || 0);
+      }
+    }
+  } catch (err) {
+    console.error('Error fetching YouTube channel details:', err.message);
+  }
+
+  const existing = channelId ? db.prepare('SELECT id FROM youtube_accounts WHERE channel_id=?').get(channelId) : null;
+  if (existing) {
+    db.prepare(`UPDATE youtube_accounts SET
+      channel_title=?, access_token=?, refresh_token=COALESCE(?, refresh_token),
+      token_type=?, scope=?, expiry_date=?, thumbnail_url=?, subscriber_count=?,
+      video_count=?, view_count=?, custom_url=?, updated_at=CURRENT_TIMESTAMP
+      WHERE id=?`).run(
+      channelTitle,
+      tokens.access_token || null,
+      tokens.refresh_token || null,
+      tokens.token_type || 'Bearer',
+      Array.isArray(tokens.scope) ? tokens.scope.join(' ') : (tokens.scope || SCOPES.join(' ')),
+      tokens.expiry_date || null,
+      thumbnailUrl,
+      subscriberCount,
+      videoCount,
+      viewCount,
+      customUrl,
+      existing.id
+    );
+  } else {
+    db.prepare(`INSERT INTO youtube_accounts
+      (channel_id, channel_title, access_token, refresh_token, token_type, scope, expiry_date, thumbnail_url, subscriber_count, video_count, view_count, custom_url)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      channelId,
+      channelTitle,
+      tokens.access_token || null,
+      tokens.refresh_token || null,
+      tokens.token_type || 'Bearer',
+      Array.isArray(tokens.scope) ? tokens.scope.join(' ') : (tokens.scope || SCOPES.join(' ')),
+      tokens.expiry_date || null,
+      thumbnailUrl,
+      subscriberCount,
+      videoCount,
+      viewCount,
+      customUrl
+    );
+  }
 
   return { channelId, channelTitle };
 }
 
 /**
- * Get the currently-connected account row from DB, or null.
+ * Get all connected accounts.
  */
-function getAccount() {
+function getAccounts() {
+  try {
+    return db.prepare('SELECT * FROM youtube_accounts ORDER BY id DESC').all();
+  } catch (e) {
+    return [];
+  }
+}
+
+/**
+ * Get account by id, or latest.
+ */
+function getAccount(id) {
+  if (id) {
+    return db.prepare('SELECT * FROM youtube_accounts WHERE id=?').get(id) || null;
+  }
   return db.prepare('SELECT * FROM youtube_accounts ORDER BY id DESC LIMIT 1').get() || null;
 }
 
 /**
- * Build an authenticated OAuth2 client from the stored credentials.
- * Returns null if no account connected. Auto-refreshes access_token
- * via googleapis (the library handles refresh transparently when
- * a refresh_token is present and expiry_date has passed).
+ * Build authenticated client.
  */
-function getAuthedClient() {
-  const acc = getAccount();
+function getAuthedClient(id) {
+  const acc = getAccount(id);
   if (!acc || !acc.refresh_token) return null;
 
   const oauth2 = buildOAuthClient();
@@ -132,22 +175,20 @@ function getAuthedClient() {
     expiry_date: acc.expiry_date,
   });
 
-  // Persist refreshed tokens back to DB whenever the library refreshes them.
   oauth2.on('tokens', (newTokens) => {
     try {
-      const stmt = db.prepare(`UPDATE youtube_accounts SET
+      db.prepare(`UPDATE youtube_accounts SET
         access_token = COALESCE(?, access_token),
         refresh_token = COALESCE(?, refresh_token),
         expiry_date = COALESCE(?, expiry_date),
         scope = COALESCE(?, scope),
         updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?`);
-      stmt.run(
+        WHERE id = ?`).run(
         newTokens.access_token || null,
         newTokens.refresh_token || null,
         newTokens.expiry_date || null,
         Array.isArray(newTokens.scope) ? newTokens.scope.join(' ') : (newTokens.scope || null),
-        acc.id,
+        acc.id
       );
     } catch (_) { /* non-critical */ }
   });
@@ -156,27 +197,27 @@ function getAuthedClient() {
 }
 
 /**
- * Quick connection status check — useful for UI badges.
+ * Quick status check.
  */
 function getStatus() {
-  const acc = getAccount();
-  if (!acc) return { connected: false, configured: isConfigured() };
+  const accounts = getAccounts();
+  const acc = accounts[0] || null;
+  if (!acc) return { connected: false, configured: isConfigured(), accounts: [] };
   return {
     connected: true,
     configured: true,
     channelId: acc.channel_id,
     channelTitle: acc.channel_title,
     connectedAt: acc.created_at,
+    accounts,
   };
 }
 
 /**
- * Disconnect: revoke the refresh_token at Google and clear DB.
- * If revocation fails (network / already revoked), still clear local DB
- * so user can re-connect.
+ * Disconnect an account (or all).
  */
-async function disconnect() {
-  const acc = getAccount();
+async function disconnect(id) {
+  const acc = getAccount(id);
   if (!acc) return { ok: true, alreadyDisconnected: true };
 
   let revokeError = null;
@@ -186,24 +227,26 @@ async function disconnect() {
       oauth2.setCredentials({ refresh_token: acc.refresh_token });
       await oauth2.revokeToken(acc.refresh_token);
     } catch (e) {
-      // Token may already be invalid — that's fine, we still want to clear DB.
       revokeError = e.message;
     }
   }
 
-  db.prepare('DELETE FROM youtube_accounts').run();
+  if (id) {
+    db.prepare('DELETE FROM youtube_accounts WHERE id=?').run(id);
+  } else {
+    db.prepare('DELETE FROM youtube_accounts').run();
+  }
   return { ok: true, revokeError };
 }
 
-function reconcileOnBoot() {
-  // Nothing to reconcile yet. Phase 2 will reset stale upload jobs here.
-}
+function reconcileOnBoot() {}
 
 module.exports = {
   SCOPES,
   isConfigured,
   getAuthUrl,
   exchangeCodeAndStore,
+  getAccounts,
   getAccount,
   getAuthedClient,
   getStatus,

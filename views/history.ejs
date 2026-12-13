@@ -4,6 +4,25 @@
   pageTitle: 'Stream History',
   pageSubtitle: 'Riwayat semua sesi streaming yang sudah selesai.',
 }) %>
+
+<div class="live-page-header">
+  <div class="live-title-row">
+    <span class="live-title-icon">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="11" r="7"/>
+        <circle cx="12" cy="11" r="2.2" fill="#ef4444"/>
+        <path d="M12 18v3"/>
+      </svg>
+    </span>
+    <h1 class="live-title">Live</h1>
+  </div>
+  <nav class="live-tabs">
+    <a href="/streams" class="live-tab">Sesi Aktif</a>
+    <a href="/schedules" class="live-tab">Terjadwal</a>
+    <a href="/history" class="live-tab active">Riwayat</a>
+  </nav>
+</div>
+
 <%- include('partials/flash', { error: error, notice: notice }) %>
 
 <% if (history.length === 0) { %>

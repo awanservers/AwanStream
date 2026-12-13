@@ -1,0 +1,109 @@
+<% if (playlists.length === 0) { %>
+
+  <!-- Empty State Box Persis Screenshot StreamHib -->
+  <div class="asset-empty-dashed-box" style="flex-direction:column; gap:0.45rem; padding: 4.5rem 1.5rem; text-align:center;">
+    <div style="font-size: 1.05rem; font-weight: 600; color: #ffffff;">
+      Belum ada <%= currentLabel %>.
+    </div>
+    <div style="font-size: 0.88rem; color: #94a3b8;">
+      <%= _type === 'muxing' ? 'Buat playlist baru untuk menggabungkan video loop dan audio sequence.' : 'Buat playlist baru untuk mengatur koleksi videomu.' %>
+    </div>
+  </div>
+<% } else { %>
+  <!-- Muxing Card Grid View (Exact StreamHib Match) -->
+  <div id="asset-grid-view" class="streamhib-muxing-grid">
+    <% playlists.forEach(function(p) { 
+         var dStr = p.created_at;
+         var formattedDate = '';
+         if (dStr) {
+           var d = new Date(dStr);
+           var months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+           var day = d.getDate();
+           var month = months[d.getMonth()] || '';
+           var year = d.getFullYear();
+           var hh = String(d.getHours()).padStart(2, '0');
+           var mm = String(d.getMinutes()).padStart(2, '0');
+           formattedDate = day + ' ' + month + ' ' + year + ', ' + hh + '.' + mm;
+         }
+    %>
+      <div class="streamhib-muxing-card" data-title="<%= (p.name || '').toLowerCase() %>">
+        <!-- Top row: Pink Music Icon + Date Badge -->
+        <div class="muxing-card-top">
+          <div class="muxing-card-icon" title="Playlist Muxing">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ec4899" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"/>
+              <circle cx="6" cy="18" r="3"/>
+              <circle cx="18" cy="16" r="3"/>
+            </svg>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <% if (p.is_used) { %>
+              <span class="title-badge-status">DIGUNAKAN</span>
+            <% } %>
+            <span class="muxing-date-badge"><%= formattedDate %></span>
+          </div>
+        </div>
+
+        <!-- Title & Subtitle -->
+        <h3 class="muxing-card-title" title="<%= p.name %>"><%= p.name %></h3>
+        <div class="muxing-card-sub">Muxing: Video Loop + Audio Sequence</div>
+
+        <!-- Stat Box 1: VIDEO LOOP -->
+        <div class="muxing-stat-box">
+          <div class="muxing-stat-label video-label">VIDEO LOOP</div>
+          <div class="muxing-stat-value"><%= p.video_count || p.item_count || 0 %> File</div>
+        </div>
+
+        <!-- Stat Box 2: AUDIO TRACK -->
+        <div class="muxing-stat-box">
+          <div class="muxing-stat-label audio-label">AUDIO TRACK</div>
+          <div class="muxing-stat-value"><%= p.audio_count || 0 %> File</div>
+        </div>
+
+        <!-- Card Footer Actions: Edit & Hapus -->
+        <div class="muxing-card-actions">
+          <button type="button" class="muxing-action-btn muxing-edit-btn" data-edit-muxing="<%= p.id %>">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+            <span>Edit</span>
+          </button>
+          <button type="button" class="muxing-action-btn muxing-delete-btn sh-playlist-delete-btn <%= p.is_used ? 'is-disabled-used' : '' %>" data-playlist-id="<%= p.id %>" data-playlist-name="<%= p.name %>" data-used="<%= p.is_used ? '1' : '0' %>" title="<%= p.is_used ? 'Playlist sedang digunakan dalam menu Live (tidak dapat dihapus)' : 'Hapus' %>">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            <span>Hapus</span>
+          </button>
+        </div>
+      </div>
+    <% }); %>
+  </div>
+
+  <!-- Table List View -->
+  <div id="asset-list-view" class="videos-table-wrap" style="display: none; margin-top: 1rem;">
+    <table class="videos-table">
+      <thead>
+        <tr>
+          <th>Nama Playlist</th>
+          <th>Tipe</th>
+          <th>Video Loop</th>
+          <th>Audio Track</th>
+          <th>Tanggal Dibuat</th>
+          <th style="text-align: right;">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% playlists.forEach(function(p) { %>
+          <tr data-title="<%= (p.name || '').toLowerCase() %>">
+            <td><strong><%= p.name %></strong><% if (p.is_used) { %><span class="title-badge-status" style="margin-left:6px;">DIGUNAKAN</span><% } %></td>
+            <td><span class="badge" style="background:#ec4899; color:#fff;">Muxing</span></td>
+            <td><%= p.video_count || p.item_count || 0 %> File</td>
+            <td><%= p.audio_count || 0 %> File</td>
+            <td><%= p.created_at || '-' %></td>
+            <td style="text-align: right;">
+              <button type="button" class="btn btn-sm btn-edit-muxing" data-edit-muxing="<%= p.id %>">Edit</button>
+              <button type="button" class="btn btn-sm btn-danger sh-playlist-delete-btn <%= p.is_used ? 'is-disabled-used' : '' %>" data-playlist-id="<%= p.id %>" data-playlist-name="<%= p.name %>" data-used="<%= p.is_used ? '1' : '0' %>" title="<%= p.is_used ? 'Playlist sedang digunakan dalam menu Live (tidak dapat dihapus)' : 'Hapus' %>">Hapus</button>
+            </td>
+          </tr>
+        <% }); %>
+      </tbody>
+    </table>
+  </div>
+<% } %>
+

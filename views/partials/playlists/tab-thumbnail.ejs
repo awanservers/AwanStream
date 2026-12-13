@@ -1,0 +1,141 @@
+<% if (typeof selectedGroup !== 'undefined' && selectedGroup) { %>
+  <!-- Detail View Unified Card Container (Thumbnail Group - Exact StreamHib Match) -->
+  <div class="title-detail-card-container thumbnail-detail-card-container">
+    <div class="title-detail-header-row">
+      <div class="title-detail-header-left">
+        <a href="/playlists?type=thumbnail" class="title-back-btn" title="Kembali ke Daftar Grup Thumbnail">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+        </a>
+        <h2 class="title-detail-name"><%= selectedGroup.name %></h2>
+        <span class="thumbnail-badge-group">GRUP THUMBNAIL</span>
+      </div>
+
+      <div class="title-detail-header-actions">
+        <!-- Dropdown 1: + Tarik dari Folder -->
+        <form method="POST" action="/playlists/<%= selectedGroup.id %>/thumbnails/pull-folder" class="sh-dropdown-form">
+          <div class="sh-dropdown-wrap">
+            <select name="folder_id" class="sh-dropdown-select" onchange="if(this.value) this.form.submit()">
+              <option value="" disabled selected>+ Tarik dari Folder</option>
+              <% if (typeof imageFolders !== 'undefined' && imageFolders.length > 0) { %>
+                <% imageFolders.forEach(function(f) { %>
+                  <option value="<%= f.id %>"><%= f.name %></option>
+                <% }); %>
+              <% } else { %>
+                <option value="" disabled>(Tidak ada folder)</option>
+              <% } %>
+            </select>
+            <svg class="sh-dropdown-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+        </form>
+
+        <!-- Dropdown 2: + Tarik dari File -->
+        <form method="POST" action="/playlists/<%= selectedGroup.id %>/thumbnails/pull-file" class="sh-dropdown-form">
+          <div class="sh-dropdown-wrap">
+            <select name="image_id" class="sh-dropdown-select" onchange="if(this.value) this.form.submit()">
+              <option value="" disabled selected>+ Tarik dari File</option>
+              <% if (typeof allImages !== 'undefined' && allImages.length > 0) { %>
+                <% allImages.forEach(function(img) { %>
+                  <option value="<%= img.id %>"><%= img.title || img.filename %></option>
+                <% }); %>
+              <% } else { %>
+                <option value="" disabled>(Tidak ada file)</option>
+              <% } %>
+            </select>
+            <svg class="sh-dropdown-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+        </form>
+
+        <!-- Button 3: Upload Baru -->
+        <button type="button" class="btn-upload-thumbnail-cyan" data-open-modal="upload-thumbnail-modal" title="Upload Gambar Baru">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <span>Upload Baru</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="title-detail-body">
+      <% if (!thumbnailItems || thumbnailItems.length === 0) { %>
+        <div class="asset-empty-dashed-box" style="flex-direction:column; gap:0.5rem; padding: 3.5rem 1.5rem; text-align:center;">
+          <div style="font-size: 1.05rem; font-weight: 600; color: #ffffff;">
+            Grup ini belum memiliki gambar thumbnail.
+          </div>
+          <div style="font-size: 0.88rem; color: #94a3b8;">
+            Pilih <strong>+ Tarik dari Folder</strong>, <strong>+ Tarik dari File</strong>, atau klik <strong>Upload Baru</strong> untuk menambahkan gambar.
+          </div>
+        </div>
+      <% } else { %>
+        <div class="sh-thumbnail-grid">
+          <% thumbnailItems.forEach(function(it, idx) { %>
+            <div class="sh-thumbnail-item-card" data-title="<%= (it.custom_title || it.image_title || '').toLowerCase() %>">
+              <div class="sh-thumbnail-img-box" title="<%= it.custom_title || it.image_title || 'Thumbnail' %>">
+                <img src="/playlists/thumbnail-item/<%= it.id %>/file" alt="<%= it.custom_title || it.image_title %>" class="sh-thumbnail-img" onerror="this.onerror=null;this.src='/img/placeholder-image.png'" />
+                
+                <div class="sh-thumbnail-pos-badge"><%= idx + 1 %></div>
+
+                <div class="sh-thumbnail-top-right">
+                  <button type="button" class="sh-thumbnail-delete-btn btn-delete-thumb-item" data-group-id="<%= selectedGroup.id %>" data-item-id="<%= it.id %>" data-title="<%= it.custom_title || it.image_title || 'Thumbnail' %>" title="Hapus Gambar dari Grup">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          <% }); %>
+        </div>
+      <% } %>
+    </div>
+  </div>
+<% } else { %>
+  <!-- 3-Column Grid for Playlist Thumbnail Groups (Screenshot 1) -->
+  <% if (playlists.length === 0) { %>
+    <div class="asset-empty-dashed-box" style="flex-direction:column; gap:0.5rem; padding: 4.5rem 1.5rem; text-align:center;">
+      <div style="font-size: 1.05rem; font-weight: 600; color: #ffffff;">
+        Belum ada grup playlist thumbnail.
+      </div>
+      <div style="font-size: 0.88rem; color: #94a3b8;">
+        Buat grup baru untuk mengelola gambar thumbnail live stream.
+      </div>
+    </div>
+  <% } else { %>
+    <div id="asset-grid-view" class="title-playlist-grid">
+      <% playlists.forEach(function(p) { %>
+        <div class="title-playlist-card thumbnail-playlist-card" data-title="<%= (p.name || '').toLowerCase() %>">
+          <a href="/playlists?type=thumbnail&group_id=<%= p.id %>" class="title-card-main-link" title="Buka Detail Grup Thumbnail">
+            <div class="title-card-icon-box thumbnail-icon-box">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                <circle cx="8.5" cy="8.5" r="1.5"/>
+                <polyline points="21 15 16 10 5 21"/>
+              </svg>
+            </div>
+            <div class="title-card-info">
+              <h3 class="title-card-name" title="<%= p.name %>"><%= p.name %></h3>
+              <div class="title-card-badges">
+                <span class="title-badge-count"><%= p.image_count || 0 %> Gambar</span>
+                <% if (p.is_used) { %>
+                  <span class="title-badge-status">DIGUNAKAN</span>
+                <% } %>
+              </div>
+            </div>
+          </a>
+
+          <!-- Hover Action Buttons (Pencil & Trash, Exact StreamHib Match) -->
+          <div class="title-card-hover-actions">
+            <button type="button" class="title-hover-btn btn-edit-thumbnail-group" data-id="<%= p.id %>" data-name="<%= p.name %>" title="Edit Nama Grup">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+              </svg>
+            </button>
+            <button type="button" class="title-hover-btn danger btn-delete-thumbnail-group <%= p.is_used ? 'is-disabled-used' : '' %>" data-id="<%= p.id %>" data-name="<%= p.name %>" data-used="<%= p.is_used ? '1' : '0' %>" title="<%= p.is_used ? 'Playlist sedang digunakan dalam menu Live (tidak dapat dihapus)' : 'Hapus Grup' %>">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="3 6 5 6 21 6"/>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      <% }); %>
+    </div>
+  <% } %>
+<% } %>
+

@@ -1,0 +1,225 @@
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: Buat / Edit Playlist Muxing (Modern System Theme)
+     ══════════════════════════════════════════════════════════ -->
+<dialog id="new-playlist-muxing" class="modal modal-playlist-dialog">
+  <div class="modal-card">
+    <!-- Header -->
+    <header class="bp-modal-header">
+      <div class="bp-modal-title-wrap">
+        <div class="bpm-header-icon-box">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#ec4899" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18V5l12-2v13"/>
+            <circle cx="6" cy="18" r="3"/>
+            <circle cx="18" cy="16" r="3"/>
+          </svg>
+        </div>
+        <div class="bpm-header-titles">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <h2 class="bp-modal-title" id="bpm-modal-title">Buat Playlist Muxing</h2>
+            <span class="bpm-header-pill">MUXING STUDIO</span>
+          </div>
+          <p class="bpm-header-sub">Gabungkan visual video loop dengan urutan track audio secara berkesinambungan</p>
+        </div>
+      </div>
+      <button type="button" class="bp-close-btn" data-close-modal aria-label="Close" title="Tutup">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </header>
+
+    <form method="POST" action="/playlists" id="bpm-playlist-form">
+      <input type="hidden" name="type" value="muxing" />
+      <input type="hidden" name="loop_playlist" id="bpm-loop-input" value="1" />
+      <input type="hidden" name="shuffle" id="bpm-shuffle-input" value="0" />
+
+      <div class="bp-modal-body">
+        <!-- Top Row: Nama Playlist + Mode Pemutaran Audio -->
+        <div class="bpm-top-meta-grid">
+          <div class="bp-form-group" style="margin-bottom:0;">
+            <label class="bp-label" for="bpm-playlist-name">NAMA PLAYLIST MUXING</label>
+            <input type="text" id="bpm-playlist-name" name="name" class="bp-input-text" placeholder="Contoh: Radio Jazz 24/7 + Visual Fireplace" required autocomplete="off" />
+          </div>
+
+          <div class="bp-form-group" style="margin-bottom:0;">
+            <label class="bp-label">MODE URUTAN AUDIO</label>
+            <div class="bpm-mode-segmented" id="bpm-mode-segmented">
+              <button type="button" class="bpm-mode-btn active" data-mux-mode="loop">Loop Urut</button>
+              <button type="button" class="bpm-mode-btn" data-mux-mode="shuffle">Loop Acak</button>
+              <button type="button" class="bpm-mode-btn" data-mux-mode="once">Sekali Putar</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Two Columns Grid -->
+        <div class="bp-columns-grid">
+          <!-- Column 1: 1. Pilih Video (Loop Visual) -->
+          <div class="bp-col-left bpm-column-card bpm-card-video">
+            <div class="bpm-col-header">
+              <div class="bpm-col-title-group">
+                <span class="bpm-step-badge video">STEP 1</span>
+                <label class="bpm-label-video">Pilih Video (Visual Loop)</label>
+              </div>
+              <span class="bpm-selected-count video" id="bpm-video-count">0 dipilih</span>
+            </div>
+
+            <!-- Controls Row: Search, Status, Folder, Select All -->
+            <div class="bpm-controls-row">
+              <div class="bpm-search-wrap">
+                <svg class="bpm-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="text" id="bpm-video-search" class="bpm-input-search" placeholder="Cari video..." autocomplete="off" />
+              </div>
+              <select id="bpm-video-status" class="bpm-select-sm" title="Filter Status Video">
+                <option value="all">Semua</option>
+                <option value="ready">Ready</option>
+                <option value="uploaded">Uploaded</option>
+              </select>
+              <select id="bpm-video-folder" class="bpm-select-sm bpm-select-folder-w" title="Filter Folder Video">
+                <option value="all">Semua Folder</option>
+                <option value="unfiled">Tanpa Folder</option>
+                <% if (typeof folders !== 'undefined' && folders) { %>
+                  <% folders.forEach(function(f) { %>
+                    <option value="<%= f.id %>"><%= f.name %></option>
+                  <% }); %>
+                <% } %>
+              </select>
+              <button type="button" id="bpm-btn-select-all-video" class="bpm-btn-icon" title="Pilih / Batal Pilih Semua Video">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+              </button>
+            </div>
+
+            <!-- Scrollable Video List -->
+            <div class="bpm-list-box" id="bpm-video-list">
+              <% if (typeof videos !== 'undefined' && videos && videos.length > 0) { %>
+                <% videos.forEach(function(v) { 
+                     var dispName = v.title || v.filename;
+                     var vDur = Number(v.duration_seconds) || 0;
+                     var vMin = Math.floor(vDur / 60);
+                     var vSec = Math.round(vDur % 60);
+                     var vDurStr = vDur > 0 ? (vMin + ':' + String(vSec).padStart(2, '0')) : '';
+                %>
+                  <label class="bpm-item bpm-video-item" data-id="<%= v.id %>" data-title="<%= dispName.toLowerCase() %>" data-folder="<%= v.folder_id ? v.folder_id : 'unfiled' %>" data-status="<%= v.status || 'ready' %>">
+                    <input type="checkbox" class="bpm-checkbox bpm-video-cb" value="<%= v.id %>" data-title="<%= dispName %>" />
+                    <span class="bpm-item-icon video">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="M22 7l-6 5 6 5V7z"/></svg>
+                    </span>
+                    <span class="bpm-item-name" title="<%= dispName %>"><%= dispName %></span>
+                    <% if (vDurStr) { %>
+                      <span class="bpm-item-meta"><%= vDurStr %></span>
+                    <% } %>
+                    <span class="bpm-item-order-pill video" data-order-pill style="display:none;"></span>
+                  </label>
+                <% }); %>
+              <% } else { %>
+                <div class="bp-video-list-empty">Tidak ada video tersedia di library</div>
+              <% } %>
+            </div>
+
+            <!-- Urutan Video Terpilih -->
+            <div class="bpm-selected-header">
+              <label class="bpm-sublabel">URUTAN VIDEO TERPILIH</label>
+              <span class="bpm-selected-subcount" id="bpm-selected-video-count">0 video</span>
+            </div>
+            <div class="bpm-video-selected-box" id="bpm-video-selected-box">
+              <div class="bpm-selected-empty" id="bpm-video-empty">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="6" width="20" height="12" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg>
+                <span>Belum ada video dipilih — centang video di atas</span>
+              </div>
+              <div id="bpm-video-selected-list" style="display: none; flex-direction: column; gap: 0.35rem;"></div>
+            </div>
+          </div>
+
+          <!-- Column 2: 2. Pilih Audio (MP3/WAV) -->
+          <div class="bp-col-right bpm-column-card bpm-card-audio">
+            <div class="bpm-col-header">
+              <div class="bpm-col-title-group">
+                <span class="bpm-step-badge audio">STEP 2</span>
+                <label class="bpm-label-audio">Pilih Audio (Track Sequence)</label>
+              </div>
+              <span class="bpm-selected-count audio" id="bpm-audio-count">0 dipilih</span>
+            </div>
+
+            <!-- Controls Row: Search, Status, Folder, Select All -->
+            <div class="bpm-controls-row">
+              <div class="bpm-search-wrap">
+                <svg class="bpm-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="text" id="bpm-audio-search" class="bpm-input-search" placeholder="Cari audio..." autocomplete="off" />
+              </div>
+              <select id="bpm-audio-status" class="bpm-select-sm" title="Filter Status Audio">
+                <option value="all">Semua</option>
+                <option value="ready">Ready</option>
+                <option value="uploaded">Uploaded</option>
+              </select>
+              <select id="bpm-audio-folder" class="bpm-select-sm bpm-select-folder-w" title="Filter Folder Audio">
+                <option value="all">Semua Folder</option>
+                <option value="unfiled">Tanpa Folder</option>
+                <% if (typeof audioFolders !== 'undefined' && audioFolders) { %>
+                  <% audioFolders.forEach(function(f) { %>
+                    <option value="<%= f.id %>"><%= f.name %></option>
+                  <% }); %>
+                <% } %>
+              </select>
+              <button type="button" id="bpm-btn-select-all-audio" class="bpm-btn-icon" title="Pilih / Batal Pilih Semua Audio">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+              </button>
+            </div>
+
+            <!-- Scrollable Audio List -->
+            <div class="bpm-list-box" id="bpm-audio-list">
+              <% if (typeof audioTracks !== 'undefined' && audioTracks && audioTracks.length > 0) { %>
+                <% audioTracks.forEach(function(a) { 
+                     var dispName = a.title || a.filename;
+                     var aDur = Number(a.duration_seconds) || 0;
+                     var aMin = Math.floor(aDur / 60);
+                     var aSec = Math.round(aDur % 60);
+                     var aDurStr = aDur > 0 ? (aMin + ':' + String(aSec).padStart(2, '0')) : '';
+                %>
+                  <label class="bpm-item bpm-audio-item" data-id="<%= a.id %>" data-title="<%= dispName.toLowerCase() %>" data-folder="<%= a.folder_id ? a.folder_id : 'unfiled' %>" data-status="<%= a.status || 'uploaded' %>">
+                    <input type="checkbox" class="bpm-checkbox bpm-audio-cb" value="<%= a.id %>" data-title="<%= dispName %>" />
+                    <span class="bpm-item-icon audio">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                    </span>
+                    <span class="bpm-item-name" title="<%= dispName %>"><%= dispName %></span>
+                    <% if (aDurStr) { %>
+                      <span class="bpm-item-meta"><%= aDurStr %></span>
+                    <% } %>
+                    <span class="bpm-item-order-pill audio" data-order-pill style="display:none;"></span>
+                  </label>
+                <% }); %>
+              <% } else { %>
+                <div class="bp-video-list-empty">Tidak ada audio tersedia di library</div>
+              <% } %>
+            </div>
+
+            <!-- Urutan Audio Terpilih -->
+            <div class="bpm-selected-header">
+              <label class="bpm-sublabel">URUTAN AUDIO TERPILIH</label>
+              <span class="bpm-selected-subcount" id="bpm-selected-audio-count">0 audio</span>
+            </div>
+            <div class="bpm-audio-selected-box" id="bpm-audio-selected-box">
+              <div class="bpm-selected-empty" id="bpm-audio-empty">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                <span>Belum ada audio dipilih — centang audio di atas</span>
+              </div>
+              <div id="bpm-audio-selected-list" style="display: none; flex-direction: column; gap: 0.35rem;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Callout Info under columns -->
+        <div class="bpm-footnote">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ec4899" stroke-width="2" style="flex-shrink:0;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <span>Visual video akan diputar berulang (<strong>Seamless Loop</strong>) tanpa terputus saat track audio berganti sesuai urutan di atas.</span>
+        </div>
+
+        <!-- Hidden inputs container for form submission -->
+        <div id="bpm-hidden-inputs"></div>
+      </div>
+
+      <!-- Footer -->
+      <footer class="bp-modal-footer">
+        <button type="button" class="bp-btn-cancel" data-close-modal>BATAL</button>
+        <button type="submit" class="bpm-btn-submit" id="bpm-submit-btn">BUAT PLAYLIST</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+

@@ -6,7 +6,10 @@ const streamManager = require('../streamManager');
 const transcoder = require('../transcoder');
 const audioManager = require('../audioManager');
 const { parseLocalToUTC } = require('../timezone');
+const { scalar, toIntOrNull } = require('../inputUtils');
+const { toClientStream } = require('../streamKeyMask');
 
+const youtubeManager = require('../youtubeManager');
 const router = express.Router();
 const uploadDir = path.join(__dirname, '..', '..', 'public', 'uploads');
 
@@ -43,13 +46,81 @@ function parseScheduleInput(body) {
 
 function insertSchedule(streamId, schedule) {
   if (!schedule || !schedule.enabled) return false;
-  db.prepare(`INSERT INTO schedules (stream_id, start_at, stop_at, status)
-    VALUES (?, ?, ?, 'pending')`).run(streamId, schedule.startIso, schedule.stopIso);
+  db.prepare(`INSERT INTO schedules (stream_id, start_at, stop_at, status, schedule_type)
+    VALUES (?, ?, ?, 'pending', 'once')`).run(streamId, schedule.startIso, schedule.stopIso);
   return true;
 }
 
 router.get('/', (req, res) => {
-  res.redirect('/streams/single');
+  const activeStreams = db.prepare(`
+    SELECT s.*, 
+           v.title AS video_title, 
+           v.thumbnail AS video_thumbnail,
+           p.name AS playlist_name, 
+           at.title AS audio_title,
+           tp.name AS title_playlist_name,
+           thp.name AS thumbnail_playlist_name,
+           (SELECT sc.start_at FROM schedules sc
+            WHERE sc.stream_id=s.id AND sc.status IN ('pending', 'started')
+            ORDER BY sc.start_at ASC LIMIT 1) AS next_start_at,
+           (SELECT sc.stop_at FROM schedules sc
+            WHERE sc.stream_id=s.id AND sc.status IN ('pending', 'started')
+            ORDER BY sc.start_at ASC LIMIT 1) AS next_stop_at
+    FROM streams s
+    LEFT JOIN videos v ON v.id = s.video_id
+    LEFT JOIN playlists p ON p.id = s.playlist_id
+    LEFT JOIN playlists tp ON tp.id = s.title_playlist_id
+    LEFT JOIN playlists thp ON thp.id = s.thumbnail_playlist_id
+    LEFT JOIN audio_tracks at ON at.id = s.audio_id
+    WHERE s.status = 'running'
+    ORDER BY s.started_at DESC, s.created_at DESC
+  `).all().map(toClientStream);
+
+  const allStreams = db.prepare(`
+    SELECT s.id, s.name, s.status, s.platform, s.stream_key, s.rtmp_url,
+           v.title AS video_title, p.name AS playlist_name
+    FROM streams s
+    LEFT JOIN videos v ON v.id = s.video_id
+    LEFT JOIN playlists p ON p.id = s.playlist_id
+    ORDER BY s.name ASC
+  `).all().map(toClientStream);
+
+  const userId = req.session && req.session.userId ? Number(req.session.userId) : null;
+  const userClause = userId !== null ? 'AND (p.user_id IS NULL OR p.user_id = ?)' : '';
+  const userParams = userId !== null ? [userId] : [];
+
+  const videos = db.prepare("SELECT id, title, thumbnail, status FROM videos WHERE status='ready' ORDER BY title").all();
+  const playlists = db.prepare(`
+    SELECT p.*,
+      (SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id=p.id) AS item_count,
+      (SELECT COUNT(*) FROM playlist_audio_items pai WHERE pai.playlist_id=p.id) AS audio_count
+    FROM playlists p 
+    WHERE p.type IN ('video', 'muxing') ${userClause}
+    ORDER BY p.name
+  `).all(...userParams);
+  const audioFiles = audioManager.listReady();
+  const titlePlaylists = db.prepare(`SELECT id, name FROM playlists p WHERE p.type = 'title' ${userClause} ORDER BY p.name ASC`).all(...userParams);
+  const thumbnailPlaylists = db.prepare(`SELECT id, name FROM playlists p WHERE p.type = 'thumbnail' ${userClause} ORDER BY p.name ASC`).all(...userParams);
+
+  const youtubeAccount = youtubeManager.getAccount();
+  const youtubeConnected = !!youtubeAccount;
+
+  res.render('streams', {
+    activeStreams,
+    allStreams,
+    videos,
+    playlists,
+    audioFiles,
+    presets: PRESETS,
+    titlePlaylists,
+    thumbnailPlaylists,
+    youtubeAccount,
+    youtubeConnected,
+    activeTab: 'active',
+    tzLabel: process.env.TZ_LABEL || 'WIB',
+    error: req.query.error || null,
+    notice: req.query.notice || null,
+  });
 });
 
 router.get('/single', (req, res) => {
@@ -66,11 +137,14 @@ router.get('/single', (req, res) => {
     LEFT JOIN audio_tracks at ON at.id = s.audio_id
     WHERE s.playlist_id IS NULL
     ORDER BY s.created_at DESC
-  `).all();
+  `).all().map(toClientStream);
   const videos = db.prepare("SELECT id, title, thumbnail FROM videos WHERE status='ready' ORDER BY title").all();
   const audioFiles = audioManager.listReady();
+  const titlePlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'title' ORDER BY name ASC").all();
+  const thumbnailPlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'thumbnail' ORDER BY name ASC").all();
   res.render('streams-single', {
     streams, videos, audioFiles, presets: PRESETS,
+    titlePlaylists, thumbnailPlaylists,
     tzLabel: process.env.TZ_LABEL || 'WIB',
     error: req.query.error || null,
     notice: req.query.notice || null,
@@ -92,14 +166,19 @@ router.get('/playlist', (req, res) => {
     LEFT JOIN audio_tracks at ON at.id = s.audio_id
     WHERE s.playlist_id IS NOT NULL
     ORDER BY s.created_at DESC
-  `).all();
+  `).all().map(toClientStream);
   const playlists = db.prepare(`
     SELECT p.*, (SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id=p.id) AS item_count
-    FROM playlists p ORDER BY p.name
+    FROM playlists p 
+    WHERE p.type IN ('video', 'muxing')
+    ORDER BY p.name
   `).all();
   const audioFiles = audioManager.listReady();
+  const titlePlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'title' ORDER BY name ASC").all();
+  const thumbnailPlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'thumbnail' ORDER BY name ASC").all();
   res.render('streams-playlist', {
     streams, playlists, audioFiles, presets: PRESETS,
+    titlePlaylists, thumbnailPlaylists,
     tzLabel: process.env.TZ_LABEL || 'WIB',
     error: req.query.error || null,
     notice: req.query.notice || null,
@@ -107,44 +186,92 @@ router.get('/playlist', (req, res) => {
 });
 
 router.post('/', (req, res) => {
-  const { name, video_id, playlist_id, platform, rtmp_url, stream_key, loop_video,
-          re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode } = req.body;
-  if (!name || !rtmp_url || !stream_key) {
-    const back = playlist_id ? '/streams/playlist' : '/streams/single';
+  const { name, video_id, playlist_id, playlist_mode, title_playlist_id, thumbnail_playlist_id, channel_name, category,
+          platform, rtmp_url, stream_key, loop_video,
+          re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode, start_now } = req.body;
+  const startNow = start_now === '1';
+  const back = startNow ? '/streams' : (playlist_id ? '/streams/playlist' : '/streams/single');
+
+  const safePlatform = (platform || 'youtube').trim();
+  const effectiveRtmpUrl = (rtmp_url || (PRESETS[safePlatform] && PRESETS[safePlatform].url) || '').trim();
+
+  // Stream key: use the submitted value; if empty, optionally reuse the key of a
+  // saved stream (reuse_stream_id) so the raw key never has to be sent to the
+  // browser by the "Muat Dari Stream Tersimpan" loader.
+  let effectiveStreamKey = scalar(stream_key);
+  if (!effectiveStreamKey) {
+    const reuseId = toIntOrNull(req.body.reuse_stream_id);
+    if (reuseId) {
+      const saved = db.prepare('SELECT stream_key FROM streams WHERE id=?').get(reuseId);
+      if (saved && saved.stream_key) effectiveStreamKey = saved.stream_key;
+    }
+  }
+
+  if (!name || !effectiveRtmpUrl || !effectiveStreamKey) {
     return res.redirect(back + '?error=All+fields+are+required');
   }
   const vid = Number(video_id) || null;
   const plid = Number(playlist_id) || null;
   if (!vid && !plid) {
-    return res.redirect('/streams/single?error=Select+a+video+or+playlist');
+    return res.redirect(back + '?error=Select+a+video+or+playlist');
   }
   let effectiveVideoId = vid;
-  if (plid && !vid) {
+  if (plid) {
+    const plRow = db.prepare('SELECT * FROM playlists WHERE id=?').get(plid);
+    const uid = req.session && req.session.userId ? Number(req.session.userId) : null;
+    if (!plRow || (plRow.user_id !== null && plRow.user_id !== undefined && uid !== null && Number(plRow.user_id) !== uid)) {
+      return res.redirect(back + '?error=Playlist+not+found');
+    }
     const first = db.prepare(`SELECT video_id FROM playlist_items
-      WHERE playlist_id=? ORDER BY position ASC LIMIT 1`).get(plid);
-    if (!first) return res.redirect('/streams/playlist?error=Playlist+is+empty');
-    effectiveVideoId = first.video_id;
+      WHERE playlist_id=? ORDER BY position ASC, id ASC LIMIT 1`).get(plid);
+    if (!first) return res.redirect(back + '?error=Playlist+is+empty');
+    if (!vid) effectiveVideoId = first.video_id;
+    if (plRow.type === 'muxing') {
+      const firstAudio = db.prepare(`SELECT audio_id FROM playlist_audio_items
+        WHERE playlist_id=? ORDER BY position ASC, id ASC LIMIT 1`).get(plid);
+      if (!firstAudio) {
+        return res.redirect(back + '?error=' + encodeURIComponent('Playlist muxing tidak memiliki track audio'));
+      }
+    }
+  }
+
+  if (plid && playlist_mode) {
+    if (playlist_mode === 'acak') {
+      db.prepare('UPDATE playlists SET shuffle=1, loop_playlist=1 WHERE id=?').run(plid);
+    } else if (playlist_mode === 'tanpa_loop') {
+      db.prepare('UPDATE playlists SET shuffle=0, loop_playlist=0 WHERE id=?').run(plid);
+    } else {
+      db.prepare('UPDATE playlists SET shuffle=0, loop_playlist=1 WHERE id=?').run(plid);
+    }
   }
   const audioId = Number(audio_id) || null;
   const vol = parseFloat(audio_volume);
   const safeVol = (Number.isFinite(vol) && vol >= 0 && vol <= 10) ? String(vol) : '0.3';
   const safeMode = (audio_mode === 'replace') ? 'replace' : 'mix';
   const schedule = parseScheduleInput(req.body);
-  const back = plid ? '/streams/playlist' : '/streams/single';
   if (schedule.error) {
     return res.redirect(back + '?error=' + schedule.error);
   }
+  const titlePlid = Number(title_playlist_id) || null;
+  const thumbPlid = Number(thumbnail_playlist_id) || null;
+  const channelName = (channel_name || '').trim() || null;
+  const streamCategory = (category || 'Music').trim() || 'Music';
+
   const insert = db.prepare(`INSERT INTO streams
-    (name, video_id, playlist_id, platform, rtmp_url, stream_key, loop_video,
+    (name, video_id, playlist_id, title_playlist_id, thumbnail_playlist_id, channel_name, category, platform, rtmp_url, stream_key, loop_video,
      re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     name.trim(),
     effectiveVideoId,
     plid,
-    (platform || 'custom').trim(),
-    rtmp_url.trim(),
-    stream_key.trim(),
-    loop_video ? 1 : 0,
+    titlePlid,
+    thumbPlid,
+    channelName,
+    streamCategory,
+    safePlatform,
+    effectiveRtmpUrl,
+    effectiveStreamKey,
+    plid ? 0 : (loop_video ? 1 : 0),
     re_encode === '1' ? 1 : 0,
     (video_bitrate || '4500k').trim(),
     Math.max(1, Math.min(10, Number(keyframe_interval) || 2)),
@@ -153,20 +280,46 @@ router.post('/', (req, res) => {
     safeVol,
     safeMode,
   );
-  const scheduleCreated = insertSchedule(Number(insert.lastInsertRowid), schedule);
+  const newStreamId = Number(insert.lastInsertRowid);
+  const scheduleCreated = insertSchedule(newStreamId, schedule);
+
+  if (startNow) {
+    const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(newStreamId);
+    const video = db.prepare('SELECT * FROM videos WHERE id=?').get(stream.video_id);
+    if (!video) {
+      return res.redirect('/streams?error=' + encodeURIComponent('Video tidak ditemukan'));
+    }
+    if (!stream.re_encode) {
+      const videoPath = path.join(uploadDir, video.filename);
+      const check = transcoder.validateCodec(videoPath);
+      if (!check.ok) {
+        const msg = check.issues.join(' ');
+        return res.redirect('/streams?error=' + encodeURIComponent(msg));
+      }
+    }
+    try {
+      let audioPath = null;
+      if (stream.audio_id) {
+        audioPath = audioManager.getFilePath(stream.audio_id);
+      }
+      streamManager.startStream(stream, path.join(uploadDir, video.filename), audioPath);
+      return res.redirect('/streams?notice=' + encodeURIComponent(`Sesi live "${stream.name}" berhasil dimulai`));
+    } catch (e) {
+      return res.redirect('/streams?error=' + encodeURIComponent(e.message));
+    }
+  }
+
   const notice = scheduleCreated ? 'Stream+created+and+scheduled' : 'Stream+created';
   res.redirect(back + '?notice=' + notice);
 });
 
 router.post('/:id/start', (req, res) => {
   const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(req.params.id);
-  const back = stream && stream.playlist_id ? '/streams/playlist' : '/streams/single';
+  const back = req.headers.referer || (stream && stream.playlist_id ? '/streams/playlist' : '/streams');
   if (!stream) return res.redirect(back + '?error=Stream+not+found');
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(stream.video_id);
   if (!video) return res.redirect(back + '?error=Video+missing');
 
-  // Codec validation — only for Copy mode (re_encode=0). Re-encode mode will
-  // transcode anyway so codec doesn't matter.
   if (!stream.re_encode) {
     const videoPath = path.join(uploadDir, video.filename);
     const check = transcoder.validateCodec(videoPath);
@@ -177,23 +330,25 @@ router.post('/:id/start', (req, res) => {
   }
 
   try {
-    // Resolve audio overlay path if configured.
     let audioPath = null;
     if (stream.audio_id) {
       audioPath = audioManager.getFilePath(stream.audio_id);
     }
     streamManager.startStream(stream, path.join(uploadDir, video.filename), audioPath);
-    res.redirect(back + '?notice=Stream+started');
+    res.redirect(back + '?notice=' + encodeURIComponent(`Sesi live "${stream.name}" berhasil dimulai`));
   } catch (e) {
     res.redirect(back + '?error=' + encodeURIComponent(e.message));
   }
 });
 
 router.post('/:id/stop', (req, res) => {
-  const stream = db.prepare('SELECT playlist_id FROM streams WHERE id=?').get(req.params.id);
-  const back = stream && stream.playlist_id ? '/streams/playlist' : '/streams/single';
+  const stream = db.prepare('SELECT name, playlist_id FROM streams WHERE id=?').get(req.params.id);
+  const back = req.headers.referer || (stream && stream.playlist_id ? '/streams/playlist' : '/streams');
   streamManager.stopStream(Number(req.params.id));
-  res.redirect(back + '?notice=Stream+stopped');
+  if (req.xhr || (req.headers.accept && req.headers.accept.includes('application/json'))) {
+    return res.json({ ok: true });
+  }
+  res.redirect(back + '?notice=' + encodeURIComponent(`Sesi live "${stream ? stream.name : ''}" telah dihentikan`));
 });
 
 router.post('/:id/schedule', (req, res) => {
@@ -217,8 +372,8 @@ router.post('/:id/schedule', (req, res) => {
     return res.redirect(back + '?error=Stop+time+must+be+after+start+time');
   }
 
-  db.prepare(`INSERT INTO schedules (stream_id, start_at, stop_at, status)
-    VALUES (?, ?, ?, 'pending')`).run(stream.id, startIso, stopIso);
+  db.prepare(`INSERT INTO schedules (stream_id, start_at, stop_at, status, schedule_type)
+    VALUES (?, ?, ?, 'pending', 'once')`).run(stream.id, startIso, stopIso);
 
   res.redirect(back + '?notice=' + encodeURIComponent('Schedule created for ' + stream.name));
 });
@@ -244,7 +399,7 @@ router.post('/:id/edit', (req, res) => {
   if (streamManager.isRunning(id)) {
     return res.redirect(back + '?error=Stop+stream+first+before+editing');
   }
-  const { name, video_id, playlist_id, platform, rtmp_url, stream_key, loop_video,
+  const { name, video_id, playlist_id, title_playlist_id, thumbnail_playlist_id, platform, rtmp_url, stream_key, loop_video,
           re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode } = req.body;
   if (!name || !rtmp_url) {
     return res.redirect(back + '?error=All+fields+are+required');
@@ -262,14 +417,18 @@ router.post('/:id/edit', (req, res) => {
   const vol = parseFloat(audio_volume);
   const safeVol = (Number.isFinite(vol) && vol >= 0 && vol <= 10) ? String(vol) : '0.3';
   const safeMode = (audio_mode === 'replace') ? 'replace' : 'mix';
+  const titlePlid = Number(title_playlist_id) || null;
+  const thumbPlid = Number(thumbnail_playlist_id) || null;
   db.prepare(`UPDATE streams SET
-    name=?, video_id=?, playlist_id=?, platform=?, rtmp_url=?, stream_key=?,
+    name=?, video_id=?, playlist_id=?, title_playlist_id=?, thumbnail_playlist_id=?, platform=?, rtmp_url=?, stream_key=?,
     loop_video=?, re_encode=?, video_bitrate=?, keyframe_interval=?, preset=?,
     audio_id=?, audio_volume=?, audio_mode=?
     WHERE id=?`).run(
     name.trim(),
     effectiveVideoId,
     plid,
+    titlePlid,
+    thumbPlid,
     (platform || 'custom').trim(),
     rtmp_url.trim(),
     nextStreamKey,
@@ -291,10 +450,10 @@ router.post('/:id/edit', (req, res) => {
   const pending = db.prepare("SELECT id FROM schedules WHERE stream_id=? AND status='pending'").get(id);
   if (schedule.enabled) {
     if (pending) {
-      db.prepare("UPDATE schedules SET start_at=?, stop_at=? WHERE id=?")
+      db.prepare("UPDATE schedules SET start_at=?, stop_at=?, schedule_type='once' WHERE id=?")
         .run(schedule.startIso, schedule.stopIso, pending.id);
     } else {
-      db.prepare("INSERT INTO schedules (stream_id, start_at, stop_at, status) VALUES (?, ?, ?, 'pending')")
+      db.prepare("INSERT INTO schedules (stream_id, start_at, stop_at, status, schedule_type) VALUES (?, ?, ?, 'pending', 'once')")
         .run(id, schedule.startIso, schedule.stopIso);
     }
   } else {

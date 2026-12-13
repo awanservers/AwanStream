@@ -1,13 +1,36 @@
 <%- include('partials/header', {
-  title: 'Loop',
+  title: 'Loop Video',
   activeNav: 'looper',
   pageTitle: 'Loop Video',
   pageSubtitle: 'Perpanjang clip pendek jadi video panjang untuk 24/7 livestream.',
-  topbarActions: `
-    <button type="button" class="btn btn-primary" data-open-modal="create-loop">+ Create new loop</button>
-  `,
 }) %>
 <%- include('partials/flash', { error, notice }) %>
+
+<div class="asset-header">
+  <div class="asset-title-group">
+    <div class="asset-title-icon" style="background: rgba(56, 189, 248, 0.14); color: #38bdf8;">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+        <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+      </svg>
+    </div>
+    <div>
+      <h1 class="asset-page-title">Loop Video</h1>
+      <p class="muted small" style="margin: 0.2rem 0 0 0;">Perpanjang clip pendek jadi video panjang untuk 24/7 livestream.</p>
+    </div>
+  </div>
+  <div class="asset-toolbar-right">
+    <a href="/videos/clipper" class="btn-asset-action" style="text-decoration: none;" title="Video Clipper Studio">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a855f7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+      <span>Video Clipper</span>
+    </a>
+    <a href="/videos" class="btn-asset-action" style="text-decoration: none;" title="Kembali ke Manajer Aset Video">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+      <span>Kembali ke Video</span>
+    </a>
+    <button type="button" class="btn btn-primary" data-open-modal="create-loop" style="height: 40px;">+ Create new loop</button>
+  </div>
+</div>
 
 <style>
 /* Custom Looper styles */

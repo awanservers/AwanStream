@@ -1,0 +1,463 @@
+/* ----- Modal (<dialog> native) ----- */
+
+dialog.modal {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  width: min(640px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 80px);
+  max-height: calc(100dvh - 80px);
+  border-radius: var(--radius-lg);
+  overflow: visible;
+  /* Animation states managed via [open] selector + JS .closing flag for
+     graceful exit. */
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.96);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+dialog.modal[open] {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  margin: 0;
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+/* Closing state — JS sets .closing then waits for transition before .close() */
+dialog.modal.closing {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.96);
+}
+dialog.modal::backdrop {
+  background: rgba(0, 0, 0, 0);
+  backdrop-filter: blur(0px);
+  transition: background 0.18s ease, backdrop-filter 0.18s ease;
+}
+dialog.modal[open]::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(4px);
+}
+dialog.modal.closing::backdrop {
+  background: rgba(0, 0, 0, 0);
+  backdrop-filter: blur(0px);
+}
+.modal-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255,255,255,0.03);
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-height: calc(100vh - 80px);
+  max-height: calc(100dvh - 80px);
+  overflow: hidden;
+}
+.modal-card > form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.modal-header {
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 1rem;
+}
+.modal-header h2 { margin: 0; font-size: 1.1rem; }
+.modal-close {
+  background: transparent; border: none; color: var(--muted);
+  font-size: 1.5rem; line-height: 1; cursor: pointer;
+  padding: 0.2rem 0.6rem; border-radius: 6px;
+}
+.modal-close:hover { background: var(--panel-2); color: var(--text); }
+.modal-body {
+  padding: 1.1rem 1.25rem;
+  overflow-y: auto;
+  overflow-x: hidden;
+  flex: 1;
+  min-height: 0;
+}
+.modal-body form label:last-of-type { margin-bottom: 0; }
+.modal-footer {
+  padding: 0.85rem 1.25rem;
+  border-top: 1px solid var(--border);
+  display: flex; justify-content: flex-end; align-items: center; gap: 0.5rem;
+  flex-shrink: 0;
+  min-height: 68px;
+  background: var(--panel-2);
+}
+.modal-footer .btn {
+  margin-right: 0;
+  min-height: 40px;
+  line-height: 1.2;
+}
+
+/* Empty state centered */
+.card.empty {
+  padding: 2rem 1.5rem;
+  text-align: center;
+  border-style: dashed;
+  display: flex; flex-direction: column; align-items: center; gap: 0.75rem;
+}
+
+@media (max-width: 640px) {
+  dialog.modal { width: 100vw; max-width: 100vw; max-height: 100vh; border-radius: 0; }
+  .modal-card { max-height: 100vh; max-height: 100dvh; border-radius: 0; border: none; }
+}
+
+
+/* ----- Toast / alert notifications ----- */
+
+.toast-root {
+  position: fixed;
+  top: 80px;
+  right: 24px;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: 420px;
+  pointer-events: none;
+}
+.toast-root .alert {
+  pointer-events: auto;
+  animation: toast-in 0.25s ease-out;
+  margin: 0;
+}
+
+.alert {
+  padding: 0.75rem 0.9rem;
+  border-radius: 8px;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(8px);
+}
+.alert-icon { flex-shrink: 0; font-size: 1rem; line-height: 1.5; }
+.alert-msg { flex: 1; }
+.alert-close {
+  background: transparent; border: none; color: inherit; cursor: pointer;
+  font-size: 1.1rem; line-height: 1; opacity: 0.6; padding: 0 0.3rem;
+}
+.alert-close:hover { opacity: 1; }
+
+.alert-error {
+  background: rgba(229, 72, 77, 0.15);
+  border: 1px solid rgba(229, 72, 77, 0.4);
+  color: #ffc9cb;
+}
+.alert-ok {
+  background: rgba(48, 164, 108, 0.15);
+  border: 1px solid rgba(48, 164, 108, 0.4);
+  color: #b6ebcd;
+}
+.toast-fade { animation: toast-out 0.3s ease-in forwards; }
+
+@keyframes toast-in {
+  from { transform: translateX(30px); opacity: 0; }
+  to   { transform: translateX(0); opacity: 1; }
+}
+@keyframes toast-out {
+  to { transform: translateX(30px); opacity: 0; }
+}
+
+/* Smaller modal variant (for confirm dialogs) */
+dialog.modal.modal-sm {
+  width: min(440px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+}
+
+@media (max-width: 640px) {
+  .toast-root { top: auto; bottom: 16px; right: 16px; left: 16px; max-width: none; }
+}
+
+
+/* ----- Job detail modal extras ----- */
+
+/* Larger modal for detail views with logs */
+dialog.modal.modal-lg {
+  width: min(820px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+}
+dialog.modal.modal-xl {
+  width: min(960px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+}
+
+/* Badge that acts as a button (clickable) — neutral override for button styles */
+.badge-btn {
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+  letter-spacing: 0.04em;
+}
+.badge-btn:hover { filter: brightness(1.15); }
+
+/* Chunkier progress bar for detail view */
+.progress.progress-lg {
+  height: 28px;
+  border-radius: 8px;
+  margin: 0.75rem 0 0.5rem;
+}
+.progress.progress-lg .progress-label { font-size: 0.85rem; font-weight: 500; }
+
+.job-status {
+  display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;
+  margin-bottom: 0.25rem;
+}
+.job-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.5rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 0.75rem;
+  font-size: 0.9rem;
+}
+.job-stats > span { display: flex; flex-direction: column; gap: 0.15rem; }
+.job-stats .muted { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; }
+
+.log-heading {
+  font-size: 0.85rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 0.5rem 0 0.35rem;
+  font-weight: 600;
+}
+.log-box {
+  background: #05060a;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.7rem 0.85rem;
+  margin: 0;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  color: #c8cfd9;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+@media (max-width: 640px) {
+  .job-stats { grid-template-columns: repeat(2, 1fr); }
+}
+
+
+/* Never auto-focus a status badge button on reload */
+.badge-btn:focus { outline: none; }
+
+
+/* Source info row in Prepare modal */
+.src-info {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-bottom: 0.75rem;
+}
+
+
+/* ----- Dashboard stat cards ----- */
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.stat-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 1.1rem 1.25rem;
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  text-decoration: none;
+  color: var(--text);
+  position: relative;
+  transition: border-color var(--transition), background var(--transition), box-shadow var(--transition);
+}
+.stat-card:hover { border-color: var(--primary); background: var(--panel-2); text-decoration: none; box-shadow: 0 4px 16px rgba(79, 140, 255, 0.08); }
+.stat-card-plain { cursor: default; }
+.stat-card-plain:hover { border-color: var(--border); background: var(--panel); box-shadow: none; }
+
+.stat-icon {
+  width: 44px; height: 44px; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.stat-icon-blue   { background: rgba(79, 140, 255, 0.15); color: var(--primary); }
+.stat-icon-purple { background: rgba(123, 92, 255, 0.15); color: #a78bfa; }
+.stat-icon-green  { background: rgba(48, 164, 108, 0.15); color: var(--ok); }
+.stat-icon-orange { background: rgba(245, 165, 36, 0.15); color: var(--warn); }
+.stat-icon-teal   { background: rgba(56, 189, 248, 0.15); color: #38bdf8; }
+
+.stat-body { flex: 1; min-width: 0; }
+.stat-num  { font-size: 1.75rem; font-weight: 700; line-height: 1.1; transition: opacity 0.3s ease; }
+.stat-num-memory { font-size: 1.45rem; white-space: nowrap; }
+.stat-label { font-size: 0.82rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-top: 0.15rem; }
+.stat-sub  { font-size: 0.8rem; color: var(--muted); margin-top: 0.2rem; transition: opacity 0.3s ease; }
+
+.stat-live {
+  position: absolute; top: 0.75rem; right: 0.85rem;
+  background: var(--danger);
+  color: #fff;
+  font-size: 0.65rem; font-weight: 700; letter-spacing: 0.08em;
+  padding: 0.15rem 0.45rem; border-radius: 999px;
+  animation: pulse-live 2s ease-in-out infinite;
+}
+@keyframes pulse-live {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (max-width: 960px) {
+  .stat-grid { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 480px) {
+  .stat-grid { grid-template-columns: 1fr; }
+}
+
+/* Dashboard grid variants */
+.stat-grid-4 { grid-template-columns: repeat(4, 1fr); }
+.stat-grid-5 { grid-template-columns: repeat(5, 1fr); }
+
+/* Compact secondary cards */
+.stat-card-sm {
+  padding: 0.75rem 1rem;
+  border-radius: 10px;
+}
+.stat-card-sm .stat-body { gap: 0; }
+.stat-num-sm { font-size: 1.25rem; font-weight: 700; line-height: 1.2; transition: opacity 0.3s ease; }
+.stat-num-sub { font-size: 1rem; font-weight: 400; color: var(--muted); }
+
+/* Progress bar inside stat card */
+.stat-bar {
+  height: 4px;
+  background: var(--border);
+  border-radius: 2px;
+  margin-top: 0.5rem;
+  overflow: hidden;
+}
+.stat-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.5s ease;
+}
+.stat-bar-blue  { background: var(--primary); }
+.stat-bar-green { background: var(--ok); }
+
+/* Network speed rows */
+.stat-net-row {
+  font-size: 0.85rem;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.3rem;
+}
+.stat-net-val {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--ok);
+  transition: opacity 0.3s ease;
+}
+.net-arrow { color: var(--muted); font-weight: 700; }
+
+@media (max-width: 960px) {
+  .stat-grid-4 { grid-template-columns: repeat(2, 1fr); }
+  .stat-grid-5 { grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 480px) {
+  .stat-grid-4 { grid-template-columns: 1fr 1fr; }
+  .stat-grid-5 { grid-template-columns: 1fr 1fr; }
+  .stat-num-memory { font-size: 1rem; white-space: normal; line-height: 1.2; }
+}
+
+
+/* ----- Modal tabs ----- */
+
+.modal-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  padding: 0 1.25rem;
+  gap: 0;
+}
+.modal-tabs .tab {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  padding: 0.7rem 1rem;
+  font-size: 0.9rem;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  transition: color 0.15s, border-color 0.15s;
+}
+.modal-tabs .tab:hover { color: var(--text); }
+.modal-tabs .tab.active {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+  font-weight: 500;
+}
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+
+.stream-create-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 0.92fr);
+  gap: 0.7rem 0.85rem;
+  align-items: start;
+}
+.stream-create-fields {
+  display: grid;
+  gap: 0.55rem;
+  min-width: 0;
+}
+.stream-create-layout label,
+.stream-create-fields label {
+  margin-bottom: 0;
+}
+.stream-create-layout > .full { grid-column: 1 / -1; }
+.stream-video-preview {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.stream-video-preview img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  display: block;
+  background: var(--panel-2);
+}
+.stream-video-preview-empty {
+  aspect-ratio: 16 / 9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  background: var(--panel-2);
+}
+@media (max-width: 720px) {
+  .stream-create-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+

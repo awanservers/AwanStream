@@ -1,0 +1,120 @@
+<!-- ── Modal Buat Grup Thumbnail Baru ── -->
+<dialog id="new-playlist-thumbnail" class="modal modal-title-dialog">
+  <div class="modal-card title-modal-card">
+    <header class="modal-header title-modal-header">
+      <div class="title-modal-header-left">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0891b2" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="title-modal-icon">
+          <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+          <circle cx="8.5" cy="8.5" r="1.5"/>
+          <polyline points="21 15 16 10 5 21"/>
+        </svg>
+        <h2 class="title-modal-title">Buat Grup Thumbnail</h2>
+      </div>
+      <button type="button" class="modal-close title-modal-close" data-close-modal aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </header>
+    <form method="POST" action="/playlists">
+      <input type="hidden" name="type" value="thumbnail" />
+      <div class="modal-body title-modal-body">
+        <div class="title-form-field">
+          <div class="title-field-header">
+            <label for="input-playlist-thumbnail-name" class="title-field-label">NAMA PLAYLIST</label>
+          </div>
+          <input type="text" id="input-playlist-thumbnail-name" name="name" required placeholder="Contoh: Velsa 06" class="title-modal-input title-input-text" />
+        </div>
+        <div class="title-callout-info">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="title-callout-icon"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <div class="title-callout-text">
+            Setelah grup dibuat, Anda dapat menambahkan thumbnail dari folder media, memilih file, atau upload gambar baru.
+          </div>
+        </div>
+      </div>
+      <footer class="modal-footer title-modal-footer">
+        <button type="button" class="title-btn-cancel" data-close-modal>BATAL</button>
+        <button type="submit" class="title-btn-submit" style="background: #0891b2 !important;">BUAT</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+
+<!-- ── Modal Edit Nama Grup Thumbnail ── -->
+<dialog id="edit-thumbnail-group-dialog" class="modal modal-title-dialog">
+  <div class="modal-card title-modal-card">
+    <header class="modal-header title-modal-header">
+      <div class="title-modal-header-left">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0891b2" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="title-modal-icon">
+          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+        </svg>
+        <h2 class="title-modal-title">Edit Nama Grup Thumbnail</h2>
+      </div>
+      <button type="button" class="modal-close title-modal-close" data-close-modal aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </header>
+    <form method="POST" action="" id="form-edit-thumbnail-group">
+      <div class="modal-body title-modal-body">
+        <div class="title-form-field">
+          <div class="title-field-header">
+            <label for="edit-thumbnail-group-name" class="title-field-label">NAMA GRUP THUMBNAIL</label>
+          </div>
+          <input type="text" id="edit-thumbnail-group-name" name="name" required class="title-modal-input title-input-text" />
+        </div>
+      </div>
+      <footer class="modal-footer title-modal-footer">
+        <button type="button" class="title-btn-cancel" data-close-modal>BATAL</button>
+        <button type="submit" class="title-btn-submit" style="background: #0891b2 !important;">SIMPAN</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+
+<!-- ── Modal Upload Gambar Baru ke Grup Thumbnail ── -->
+<dialog id="upload-thumbnail-modal" class="modal modal-title-dialog">
+  <div class="modal-card title-modal-card">
+    <header class="modal-header title-modal-header">
+      <div class="title-modal-header-left">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0891b2" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="title-modal-icon">
+          <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+          <circle cx="8.5" cy="8.5" r="1.5"/>
+          <polyline points="21 15 16 10 5 21"/>
+        </svg>
+        <h2 class="title-modal-title">Upload Gambar Thumbnail</h2>
+      </div>
+      <button type="button" class="modal-close title-modal-close" data-close-modal aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </header>
+    <form method="POST" action="<%= typeof selectedGroup !== 'undefined' && selectedGroup ? '/playlists/' + selectedGroup.id + '/thumbnails/upload' : '' %>" enctype="multipart/form-data">
+      <div class="modal-body title-modal-body">
+        <div class="title-form-field">
+          <div class="title-field-header">
+            <label class="title-field-label">PILIH FILE GAMBAR (JPG, PNG, WEBP)</label>
+          </div>
+          <input type="file" name="file" accept="image/*" required class="title-input-file" />
+        </div>
+        <div class="title-form-field">
+          <div class="title-field-header">
+            <label class="title-field-label">JUDUL GAMBAR (OPSIONAL)</label>
+          </div>
+          <input type="text" name="title" placeholder="Nama gambar (kosongkan untuk pakai nama file)" class="title-modal-input title-input-text" />
+        </div>
+      </div>
+      <footer class="modal-footer title-modal-footer">
+        <button type="button" class="title-btn-cancel" data-close-modal>BATAL</button>
+        <button type="submit" class="title-btn-submit" style="background: #0891b2 !important;">UPLOAD GAMBAR</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+

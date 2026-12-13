@@ -1,0 +1,697 @@
+<%- include('partials/header', {
+  title: 'Video Clipper Studio',
+  activeNav: 'video-clipper',
+  pageTitle: 'Video Clipper Studio',
+  pageSubtitle: 'Potong dan ubah video widescreen (16:9) menjadi format vertikal (9:16) untuk TikTok & Shorts.',
+}) %>
+<%- include('partials/flash', { error, notice }) %>
+
+<style>
+  :root {
+    --neon-purple: 0 0 10px rgba(168, 85, 247, 0.4), 0 0 20px rgba(168, 85, 247, 0.2);
+    --neon-blue: 0 0 10px rgba(59, 130, 246, 0.4), 0 0 20px rgba(59, 130, 246, 0.2);
+    --neon-green: 0 0 10px rgba(34, 197, 94, 0.4), 0 0 20px rgba(34, 197, 94, 0.2);
+  }
+
+  .clipper-container {
+    display: grid;
+    grid-template-columns: 360px 1fr;
+    gap: 1.5rem;
+    align-items: start;
+    margin-bottom: 2rem;
+  }
+
+  @media (max-width: 1200px) {
+    .clipper-container {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  /* Cards styling */
+  .studio-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.5rem;
+    backdrop-filter: blur(8px);
+  }
+
+  .source-tabs {
+    display: flex;
+    gap: 0.5rem;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 0.75rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .source-tab {
+    flex: 1;
+    padding: 0.5rem;
+    border-radius: 6px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-align: center;
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    transition: all 0.2s;
+  }
+
+  .source-tab.active {
+    background: rgba(168, 85, 247, 0.1);
+    border-color: rgba(168, 85, 247, 0.3);
+    color: #c084fc;
+    box-shadow: var(--neon-purple);
+  }
+
+  /* Form groups */
+  .control-group {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+  }
+
+  .input-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin-bottom: 0.35rem;
+    display: block;
+  }
+
+  /* Vertical Phone Mockup Previewer */
+  .preview-wrapper {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.2);
+    border: 1px dashed var(--border);
+    border-radius: 12px;
+    padding: 2rem;
+    min-height: 400px;
+  }
+
+  .phone-mockup {
+    width: 280px;
+    height: 500px;
+    background: #000;
+    border: 12px solid #1e1e2e;
+    border-radius: 36px;
+    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5), var(--neon-blue);
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .phone-notch {
+    width: 120px;
+    height: 18px;
+    background: #1e1e2e;
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    border-bottom-left-radius: 12px;
+    border-bottom-right-radius: 12px;
+    z-index: 10;
+  }
+
+  .phone-video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover; /* Crop automatically in mockup view */
+  }
+
+  /* List of generated clips */
+  .clips-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 1rem;
+    margin-top: 1.5rem;
+  }
+
+  .clip-card {
+    background: rgba(255, 255, 255, 0.02);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    transition: all 0.2s;
+  }
+
+  .clip-card:hover {
+    border-color: var(--primary);
+    background: rgba(59, 130, 246, 0.05);
+  }
+
+  .clip-meta {
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+
+  .clip-title {
+    font-weight: 600;
+    font-size: 0.9rem;
+    color: var(--text);
+  }
+
+  .clip-badge {
+    background: rgba(168, 85, 247, 0.15);
+    color: #c084fc;
+    font-size: 0.65rem;
+    font-weight: 600;
+    padding: 0.15rem 0.4rem;
+    border-radius: 4px;
+    align-self: flex-start;
+  }
+
+  /* Dropzone */
+  .dropzone {
+    border: 2px dashed var(--border);
+    border-radius: 10px;
+    padding: 2.5rem 1.5rem;
+    text-align: center;
+    cursor: pointer;
+    transition: all 0.2s;
+    background: rgba(255, 255, 255, 0.01);
+  }
+
+  .dropzone:hover {
+    border-color: var(--primary);
+    background: rgba(59, 130, 246, 0.02);
+  }
+
+  .dropzone-icon {
+    width: 40px;
+    height: 40px;
+    color: var(--muted);
+    margin-bottom: 0.5rem;
+  }
+</style>
+
+<div class="asset-header">
+  <div class="asset-title-group">
+    <div class="asset-title-icon" style="background: rgba(168, 85, 247, 0.14); color: #a855f7;">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>
+        <line x1="20" y1="4" x2="8.12" y2="15.88"/>
+        <line x1="14.47" y1="14.48" x2="20" y2="20"/>
+        <line x1="8.12" y1="8.12" x2="12" y2="12"/>
+      </svg>
+    </div>
+    <div>
+      <h1 class="asset-page-title">Video Clipper Studio</h1>
+      <p class="muted small" style="margin: 0.2rem 0 0 0;">Potong dan ubah video widescreen (16:9) menjadi format vertikal (9:16) untuk TikTok & Shorts.</p>
+    </div>
+  </div>
+  <div class="asset-toolbar-right">
+    <a href="/looper" class="btn-asset-action" style="text-decoration: none;" title="Loop Video">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+      <span>Loop Video</span>
+    </a>
+    <a href="/videos" class="btn-asset-action" style="text-decoration: none;" title="Kembali ke Manajer Aset Video">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+      <span>Kembali ke Video</span>
+    </a>
+  </div>
+</div>
+
+<div class="clipper-container">
+  <!-- Left Side: Source & Configurations -->
+  <div class="studio-card">
+    <h3 style="font-size: 1.05rem; font-weight: 600; margin: 0 0 1rem 0;">Pilih Sumber Video</h3>
+    
+    <div class="source-tabs">
+      <button type="button" class="source-tab active" id="tab-library" onclick="switchSourceTab('library')">Library</button>
+      <button type="button" class="source-tab" id="tab-upload" onclick="switchSourceTab('upload')">Unggah Baru</button>
+    </div>
+
+    <!-- Library Video Selector -->
+    <div id="source-library-panel">
+      <div class="control-group">
+        <label class="input-label">Pilih Video Widescreen</label>
+        <select id="select-video" class="form-control" style="width: 100%;" onchange="onLibraryVideoSelect()">
+          <option value="">-- Pilih Video --</option>
+          <% videos.forEach(v => { %>
+            <option value="<%= v.id %>" data-duration="<%= v.duration_seconds || 0 %>">
+              <%= v.title %> (<%= v.duration_seconds ? Math.round(v.duration_seconds) + 's' : 'N/A' %>)
+            </option>
+          <% }) %>
+        </select>
+      </div>
+    </div>
+
+    <!-- Upload Panel -->
+    <div id="source-upload-panel" style="display: none;">
+      <div class="dropzone" id="clipper-dropzone" onclick="document.getElementById('upload-input').click()">
+        <svg class="dropzone-icon" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 16.5V9.75m0 0l3 3m-3-3l-3 3M6.75 19.5a4.5 4.5 0 01-1.41-8.775 5.25 5.25 0 0110.233-2.33 3 3 0 013.758 3.848A3.752 3.752 0 0118 19.5H6.75z"/></svg>
+        <div style="font-size: 0.85rem; font-weight: 600; color: var(--text);">Seret video ke sini</div>
+        <div style="font-size: 0.75rem; color: var(--muted);">Atau klik untuk memilih file</div>
+        <input type="file" id="upload-input" accept="video/*" style="display: none;" onchange="handleFileUpload(event)">
+      </div>
+      <div id="upload-progress-box" style="display: none; margin-top: 1rem;">
+        <div class="progress-bar-container" style="height: 6px; background: rgba(255,255,255,0.05); border-radius: 3px; overflow: hidden;">
+          <div id="upload-progress-fill" style="height: 100%; width: 0%; background: var(--primary); transition: width 0.15s;"></div>
+        </div>
+        <div id="upload-progress-text" style="font-size: 0.7rem; color: var(--muted); margin-top: 0.25rem; text-align: right;">0%</div>
+      </div>
+    </div>
+
+    <hr style="border: 0; border-top: 1px solid var(--border); margin: 1.5rem 0;" />
+
+    <h3 style="font-size: 1.05rem; font-weight: 600; margin: 0 0 1rem 0;">Pengaturan Clipper</h3>
+
+    <div class="control-group">
+      <label class="input-label">Mode Pemotongan</label>
+      <select id="clipper-mode" class="form-control" onchange="toggleClipperModeFields()">
+        <option value="ai">✨ AI Smart Highlight</option>
+        <option value="manual">✂️ Pemisahan Teratur (Sequential)</option>
+      </select>
+    </div>
+
+    <div class="control-group" id="group-duration-seconds" style="display: none;">
+      <label class="input-label">Durasi per Klip (Detik)</label>
+      <input type="number" id="split-duration" class="form-control" min="5" max="180" value="60">
+    </div>
+
+    <div class="control-group">
+      <label class="input-label">Format Bingkai (Aspect Ratio)</label>
+      <select id="clipper-aspect" class="form-control">
+        <option value="916blur">📱 Fit Vertical + Blur Background (Rekomendasi - Tanpa Potong)</option>
+        <option value="916">✂️ Center Crop (9:16 - Potong Samping)</option>
+        <option value="original">📺 Original Aspect Ratio (Tanpa Crop)</option>
+      </select>
+    </div>
+
+    <button type="button" class="btn btn-primary" id="btn-run-clipper" style="width: 100%; margin-top: 0.5rem;" onclick="runClipper()" disabled>
+      Mulai Memotong Video
+    </button>
+  </div>
+
+  <!-- Right Side: Workspace & Previews -->
+  <div class="studio-card" style="min-height: 600px; display: flex; flex-direction: column;">
+    <div id="workspace-empty" style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); text-align: center;">
+      <svg width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" style="margin-bottom: 1rem;"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>
+      <h4>Video Clipper Studio</h4>
+      <p style="font-size: 0.85rem; max-width: 400px; margin-top: 0.25rem;">Pilih video di panel kiri atau unggah video widescreen baru untuk mulai menghasilkan klip-klip pendek vertikal.</p>
+    </div>
+
+    <div id="workspace-active" style="display: none; flex-direction: column; gap: 1.5rem; height: 100%;">
+      <!-- Top Title and Status -->
+      <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 0.75rem;">
+        <h4 id="active-video-title" style="margin: 0; font-weight: 600;">Judul Video</h4>
+        <span id="clipper-status-badge" class="badge badge-secondary">Menunggu Pemotongan</span>
+      </div>
+
+      <!-- Preview Mockup Area -->
+      <div class="preview-wrapper">
+        <div class="phone-mockup">
+          <div class="phone-notch"></div>
+          <video id="preview-video-player" class="phone-video" controls autoplay loop>
+            Your browser does not support HTML5 video.
+          </video>
+        </div>
+        <div style="margin-top: 1rem; text-align: center;">
+          <h5 id="preview-clip-title" style="margin: 0; font-weight: 600;">Nama Klip Preview</h5>
+          <p id="preview-clip-desc" class="muted small" style="margin: 0.25rem 0 0 0;">Deskripsi alasan segmentasi AI</p>
+        </div>
+      </div>
+
+      <!-- Generated Clips Section -->
+      <div>
+        <h4 style="font-size: 0.95rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 0 0 0.75rem 0;">Hasil Pemotongan Klip</h4>
+        
+        <div id="processing-loader" style="display: none; padding: 2rem; text-align: center; color: var(--muted);">
+          <div class="spinner" style="margin: 0 auto 0.75rem auto;"></div>
+          <span>Sedang memotong dan memproses video ke vertical 9:16...</span>
+        </div>
+
+        <div class="clips-list" id="clips-container">
+          <!-- Dynamically populated clips card -->
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  let activeVideoId = null;
+  let activeVideoDuration = 0;
+  let activeSourceType = 'library'; // 'library' | 'upload'
+
+  function switchSourceTab(tab) {
+    activeSourceType = tab;
+    document.querySelectorAll('.source-tab').forEach(t => t.classList.remove('active'));
+    document.getElementById(`tab-${tab}`).classList.add('active');
+
+    if (tab === 'library') {
+      document.getElementById('source-library-panel').style.display = 'block';
+      document.getElementById('source-upload-panel').style.display = 'none';
+      onLibraryVideoSelect();
+    } else {
+      document.getElementById('source-library-panel').style.display = 'none';
+      document.getElementById('source-upload-panel').style.display = 'block';
+      // Reset active selection for safety
+      document.getElementById('select-video').value = '';
+      checkEnableClipperButton();
+    }
+  }
+
+  function onLibraryVideoSelect() {
+    const sel = document.getElementById('select-video');
+    const val = sel.value;
+    if (val) {
+      activeVideoId = Number(val);
+      const opt = sel.options[sel.selectedIndex];
+      activeVideoDuration = parseFloat(opt.getAttribute('data-duration')) || 0;
+      
+      showWorkspace(opt.text.split('(')[0].trim());
+    } else {
+      activeVideoId = null;
+      activeVideoDuration = 0;
+      hideWorkspace();
+    }
+    checkEnableClipperButton();
+  }
+
+  function checkEnableClipperButton() {
+    const btn = document.getElementById('btn-run-clipper');
+    btn.disabled = !activeVideoId;
+  }
+
+  function showWorkspace(title) {
+    document.getElementById('workspace-empty').style.display = 'none';
+    document.getElementById('workspace-active').style.display = 'flex';
+    document.getElementById('active-video-title').textContent = title;
+  }
+
+  function hideWorkspace() {
+    document.getElementById('workspace-empty').style.display = 'flex';
+    document.getElementById('workspace-active').style.display = 'none';
+    // Pause video
+    const player = document.getElementById('preview-video-player');
+    player.pause();
+    player.src = '';
+  }
+
+  function toggleClipperModeFields() {
+    const mode = document.getElementById('clipper-mode').value;
+    const durGroup = document.getElementById('group-duration-seconds');
+    if (mode === 'manual') {
+      durGroup.style.display = 'block';
+    } else {
+      durGroup.style.display = 'none';
+    }
+  }
+
+  // Handle Drag & Drop Upload
+  const dropzone = document.getElementById('clipper-dropzone');
+  if (dropzone) {
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    });
+    dropzone.addEventListener('dragleave', () => {
+      dropzone.classList.remove('dragover');
+    });
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      if (e.dataTransfer.files.length > 0) {
+        uploadFile(e.dataTransfer.files[0]);
+      }
+    });
+  }
+
+  function handleFileUpload(e) {
+    if (e.target.files.length > 0) {
+      uploadFile(e.target.files[0]);
+    }
+  }
+
+  async function uploadFile(file) {
+    if (!file) return;
+    
+    const formData = new FormData();
+    formData.append('videoFile', file);
+    formData.append('title', file.name);
+
+    const progressBox = document.getElementById('upload-progress-box');
+    const fill = document.getElementById('upload-progress-fill');
+    const text = document.getElementById('upload-progress-text');
+    
+    progressBox.style.display = 'block';
+    fill.style.width = '0%';
+    text.textContent = '0%';
+
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/videos/clipper/upload', true);
+      
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) {
+          const pct = Math.round((e.loaded / e.total) * 100);
+          fill.style.width = pct + '%';
+          text.textContent = pct + '%';
+        }
+      };
+
+      xhr.onload = () => {
+        progressBox.style.display = 'none';
+        if (xhr.status >= 200 && xhr.status < 300) {
+          const res = JSON.parse(xhr.responseText);
+          if (res.success) {
+            Swal.fire({
+              icon: 'success',
+              title: 'Upload Berhasil',
+              text: 'Video telah dimasukkan ke Library.',
+              toast: true,
+              position: 'top-end',
+              timer: 3000,
+              showConfirmButton: false
+            });
+            
+            // Add option dynamically to list and select it
+            const sel = document.getElementById('select-video');
+            const opt = document.createElement('option');
+            opt.value = res.video.id;
+            opt.textContent = res.video.title;
+            opt.setAttribute('data-duration', res.video.duration);
+            sel.appendChild(opt);
+            sel.value = res.video.id;
+            
+            // Re-bind active ID and show library panel
+            switchSourceTab('library');
+          } else {
+            Swal.fire('Gagal', res.error || 'Terjadi kesalahan saat unggah.', 'error');
+          }
+        } else {
+          Swal.fire('Gagal', 'Terjadi kesalahan jaringan atau server.', 'error');
+        }
+      };
+
+      xhr.send(formData);
+
+    } catch (err) {
+      progressBox.style.display = 'none';
+      Swal.fire('Gagal', err.message, 'error');
+    }
+  }
+
+  // Orchestrate Clipper process
+  async function runClipper() {
+    if (!activeVideoId) return;
+
+    const mode = document.getElementById('clipper-mode').value;
+    const cropSetting = document.getElementById('clipper-aspect').value;
+    const splitDur = Number(document.getElementById('split-duration').value) || 60;
+
+    const btn = document.getElementById('btn-run-clipper');
+    const badge = document.getElementById('clipper-status-badge');
+    const clipsContainer = document.getElementById('clips-container');
+    const loader = document.getElementById('processing-loader');
+
+    btn.disabled = true;
+    clipsContainer.innerHTML = '';
+    loader.style.display = 'block';
+    badge.textContent = 'Menganalisis...';
+    badge.className = 'badge badge-primary';
+
+    // Fetch latest duration from database to ensure background probes are loaded
+    let latestDuration = activeVideoDuration;
+    try {
+      const infoResp = await fetch(`/videos/${activeVideoId}/status`);
+      if (infoResp.ok) {
+        const info = await infoResp.json();
+        if (info.duration > 0) {
+          latestDuration = parseFloat(info.duration);
+          activeVideoDuration = latestDuration;
+          const sel = document.getElementById('select-video');
+          const opt = sel.options[sel.selectedIndex];
+          if (opt) opt.setAttribute('data-duration', latestDuration);
+        }
+      }
+    } catch (e) {
+      console.error('Gagal sinkronisasi durasi video:', e);
+    }
+
+    try {
+      let segments = [];
+
+      if (mode === 'ai') {
+        // AI mode: call backend to get highlight timestamps
+        const response = await fetch('/videos/clipper/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ videoId: activeVideoId })
+        });
+        const res = await response.json();
+        if (!response.ok || !res.success) {
+          throw new Error(res.error || 'Gagal menganalisis video.');
+        }
+        segments = res.highlights;
+      } else {
+        // Sequential manual split mode: generate time segments locally
+        const duration = latestDuration || 180; // 3 min fallback
+
+        let current = 0;
+        let index = 1;
+        while (current < duration) {
+          const next = Math.min(duration, current + splitDur);
+          if (next - current < 5) break; // Skip tiny clips less than 5s
+          segments.push({
+            start: current,
+            end: next,
+            title: `Bagian ${index++}`,
+            explanation: `Pemisahan berurutan dari detik ${Math.round(current)} sampai ${Math.round(next)}.`
+          });
+          current = next;
+        }
+      }
+
+      if (segments.length === 0) {
+        throw new Error('Tidak ada segmen video yang dihasilkan.');
+      }
+
+      badge.textContent = 'Memotong Video...';
+      
+      // Process segments sequentially in backend
+      for (let i = 0; i < segments.length; i++) {
+        const seg = segments[i];
+        const response = await fetch('/videos/clipper/process', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            videoId: activeVideoId,
+            start: seg.start,
+            end: seg.end,
+            cropSetting: cropSetting,
+            title: seg.title
+          })
+        });
+
+        const res = await response.json();
+        if (response.ok && res.success) {
+          // Render clip card to container
+          renderClipCard(res.filename, seg.title, seg.explanation, res.url, seg.start, seg.end);
+        }
+      }
+
+      badge.textContent = 'Selesai';
+      badge.className = 'badge badge-success';
+
+    } catch (err) {
+      console.error(err);
+      Swal.fire('Gagal', err.message || 'Terjadi kesalahan saat memotong video.', 'error');
+      badge.textContent = 'Gagal';
+      badge.className = 'badge badge-danger';
+    } finally {
+      loader.style.display = 'none';
+      btn.disabled = false;
+    }
+  }
+
+  function renderClipCard(filename, title, explanation, url, start, end) {
+    const container = document.getElementById('clips-container');
+    const cleanExplanation = explanation.replace(/"/g, '&quot;');
+    const startStr = typeof start === 'number' ? start + 's' : start;
+    const endStr = typeof end === 'number' ? end + 's' : end;
+
+    const html = `
+      <div class="clip-card" id="card-${filename}">
+        <span class="clip-badge">Segmen: ${startStr} - ${endStr}</span>
+        <div class="clip-title">${title}</div>
+        <p class="clip-meta" style="margin: 0; line-height: 1.3;">${explanation}</p>
+        <div style="display: flex; gap: 0.5rem; margin-top: auto; border-top: 1px solid var(--border); padding-top: 0.75rem;">
+          <button type="button" class="btn btn-xs btn-primary" onclick="previewClip('${filename}', '${title}', '${cleanExplanation}')">Preview</button>
+          <a href="${url}" download="${filename}" class="btn btn-xs btn-secondary" style="text-align: center; display: inline-flex; align-items: center; justify-content: center;">Unduh</a>
+          <button type="button" class="btn btn-xs btn-success" onclick="saveClipToLibrary('${filename}', '${title}')">Simpan Library</button>
+        </div>
+      </div>
+    `;
+
+    container.insertAdjacentHTML('beforeend', html);
+
+    // Auto-select first clip as preview
+    if (container.children.length === 1) {
+      previewClip(filename, title, explanation);
+    }
+  }
+
+  function previewClip(filename, title, explanation) {
+    const player = document.getElementById('preview-video-player');
+    const titleLabel = document.getElementById('preview-clip-title');
+    const descLabel = document.getElementById('preview-clip-desc');
+
+    player.src = `/videos/clipper/preview/${filename}`;
+    player.play();
+
+    titleLabel.textContent = title;
+    descLabel.textContent = explanation;
+
+    // Highlight active card
+    document.querySelectorAll('.clip-card').forEach(c => c.style.borderColor = 'var(--border)');
+    const activeCard = document.getElementById(`card-${filename}`);
+    if (activeCard) {
+      activeCard.style.borderColor = 'var(--primary)';
+    }
+  }
+
+  async function saveClipToLibrary(filename, title) {
+    try {
+      const response = await fetch('/videos/clipper/save-library', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename, title })
+      });
+
+      const res = await response.json();
+      if (response.ok && res.success) {
+        Swal.fire({
+          icon: 'success',
+          title: 'Tersimpan',
+          text: `"${res.title}" berhasil disimpan ke Video Library!`,
+          toast: true,
+          position: 'top-end',
+          timer: 3500,
+          showConfirmButton: false
+        });
+      } else {
+        throw new Error(res.error || 'Gagal menyimpan.');
+      }
+    } catch (err) {
+      Swal.fire('Gagal', err.message, 'error');
+    }
+  }
+</script>
+
+<%- include('partials/footer') %>

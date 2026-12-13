@@ -1,0 +1,1493 @@
+/* ───────────────────────────────────────────────────────
+   StreamHib Playlist Judul Styles (Exact Match)
+   ─────────────────────────────────────────────────────── */
+
+/* 1. Active Tab Pill */
+.playlist-pill-btn.active.title-active {
+  background: #d97706 !important;
+  border-color: #d97706 !important;
+  color: #ffffff !important;
+  box-shadow: 0 2px 10px rgba(217, 119, 6, 0.4) !important;
+}
+.playlist-pill-btn.active.title-active .playlist-pill-count {
+  background: rgba(0, 0, 0, 0.25) !important;
+  color: #ffffff !important;
+}
+
+/* 2. + Buat Grup Judul Button */
+.btn-buat-grup-judul {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.45rem !important;
+  height: 36px !important;
+  padding: 0 1.25rem !important;
+  border-radius: 6px !important;
+  background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%) !important;
+  border: none !important;
+  color: #ffffff !important;
+  font-size: 0.86rem !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.35) !important;
+  transition: transform 0.12s, box-shadow 0.12s !important;
+  text-decoration: none !important;
+}
+.btn-buat-grup-judul:hover {
+  transform: translateY(-1px) !important;
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.5) !important;
+}
+
+/* 3. Title Playlist Grid (3 Columns) */
+.title-playlist-grid {
+  display: grid !important;
+  grid-template-columns: repeat(3, 1fr) !important;
+  gap: 1rem !important;
+  margin-top: 0.5rem !important;
+}
+@media (max-width: 1100px) {
+  .title-playlist-grid {
+    grid-template-columns: repeat(2, 1fr) !important;
+  }
+}
+@media (max-width: 640px) {
+  .title-playlist-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+/* Card */
+.title-playlist-card {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 0.85rem !important;
+  background: #1e293b !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 12px !important;
+  padding: 0.85rem 1.15rem !important;
+  cursor: pointer !important;
+  text-decoration: none !important;
+  transition: background 0.15s, border-color 0.15s, transform 0.12s !important;
+  box-sizing: border-box !important;
+  position: relative !important;
+}
+.title-playlist-card:hover {
+  background: #1e293b !important;
+  border-color: #f59e0b !important;
+  transform: translateY(-1px) !important;
+}
+.title-playlist-card:hover .title-card-icon-box {
+  background: #f59e0b !important;
+  border-color: #f59e0b !important;
+  color: #ffffff !important;
+}
+.title-playlist-card:hover .title-card-name {
+  color: #f59e0b !important;
+}
+
+.title-card-main-link {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.85rem !important;
+  flex: 1 !important;
+  min-width: 0 !important;
+  text-decoration: none !important;
+  color: inherit !important;
+}
+
+.title-card-hover-actions {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.5rem !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.15s ease !important;
+  flex-shrink: 0 !important;
+  margin-left: 0.75rem !important;
+}
+.title-playlist-card:hover .title-card-hover-actions,
+.title-playlist-card:focus-within .title-card-hover-actions {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.title-hover-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  border: none !important;
+  color: #cbd5e1 !important;
+  cursor: pointer !important;
+  padding: 0 !important;
+  transition: color 0.12s, background 0.12s, transform 0.12s !important;
+}
+.title-hover-btn:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+  transform: scale(1.1) !important;
+}
+.btn-delete-title-group:hover {
+  background: rgba(239, 68, 68, 0.15) !important;
+  color: #ef4444 !important;
+}
+
+.title-card-icon-box {
+  width: 36px !important;
+  height: 36px !important;
+  min-width: 36px !important;
+  border-radius: 6px !important;
+  background: rgba(245, 158, 11, 0.12) !important;
+  border: 1px solid rgba(245, 158, 11, 0.35) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  color: #f59e0b !important;
+  flex-shrink: 0 !important;
+}
+
+.title-card-info {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0.25rem !important;
+  flex: 1 !important;
+  min-width: 0 !important;
+}
+.title-card-name {
+  font-size: 0.94rem !important;
+  font-weight: 700 !important;
+  color: #ffffff !important;
+  margin: 0 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+.title-card-badges {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.45rem !important;
+  flex-wrap: nowrap !important;
+  white-space: nowrap !important;
+}
+.title-badge-count {
+  font-size: 0.72rem !important;
+  font-weight: 500 !important;
+  padding: 2px 7px !important;
+  border-radius: 4px !important;
+  background: #293444 !important;
+  color: #cbd5e1 !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+.title-badge-status {
+  font-size: 0.68rem !important;
+  font-weight: 700 !important;
+  padding: 2px 6px !important;
+  border-radius: 4px !important;
+  background: #3b1d24 !important;
+  border: 1px solid rgba(239, 68, 68, 0.3) !important;
+  color: #ef4444 !important;
+  letter-spacing: 0.5px !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+.title-hover-btn.is-disabled-used,
+.muxing-delete-btn.is-disabled-used,
+.sh-playlist-delete-btn.is-disabled-used {
+  opacity: 0.35 !important;
+  cursor: not-allowed !important;
+  filter: grayscale(0.5);
+}
+
+/* 4. Detail View (Exact StreamHib Match) */
+.title-detail-card-container {
+  background: #202c3e !important;
+  border: 1px solid #2e3949 !important;
+  border-radius: 10px !important;
+  overflow: hidden !important;
+  margin-top: 1.25rem !important;
+}
+
+.title-detail-header-row {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 1rem !important;
+  flex-wrap: wrap !important;
+  background: #1e293b !important;
+  border-bottom: 1px solid #2a3647 !important;
+  padding: 0.75rem 1.25rem !important;
+}
+
+.title-detail-header-left {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.75rem !important;
+}
+
+.title-back-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  color: #94a3b8 !important;
+  text-decoration: none !important;
+  transition: background 0.12s, color 0.12s !important;
+}
+.title-back-btn:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+}
+
+.title-detail-name {
+  font-size: 1.15rem !important;
+  font-weight: 700 !important;
+  color: #ffffff !important;
+  margin: 0 !important;
+}
+
+.title-badge-group {
+  font-size: 0.68rem !important;
+  font-weight: 700 !important;
+  padding: 2px 7px !important;
+  border-radius: 4px !important;
+  background: rgba(245, 158, 11, 0.12) !important;
+  border: 1px solid rgba(245, 158, 11, 0.35) !important;
+  color: #f59e0b !important;
+  letter-spacing: 0.5px !important;
+}
+
+.title-detail-header-actions {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.6rem !important;
+  flex-wrap: wrap !important;
+}
+
+.title-btn-action {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.45rem !important;
+  height: 34px !important;
+  padding: 0 0.95rem !important;
+  border-radius: 6px !important;
+  font-size: 0.82rem !important;
+  font-weight: 600 !important;
+  cursor: pointer !important;
+  text-decoration: none !important;
+  border: none !important;
+  transition: transform 0.12s, opacity 0.12s !important;
+}
+.title-btn-action:hover {
+  transform: translateY(-1px) !important;
+  opacity: 0.92 !important;
+}
+
+.btn-tambah-manual,
+.btn-template {
+  background: #253346 !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  color: #ffffff !important;
+}
+
+.btn-import-csv {
+  background: #d97706 !important;
+  color: #ffffff !important;
+}
+
+.btn-export-csv {
+  background: #0d9488 !important;
+  color: #ffffff !important;
+}
+
+/* Detail Body & Items List */
+.title-detail-body {
+  padding: 1.15rem 1.25rem 1.35rem 1.25rem !important;
+  background: #202c3e !important;
+}
+
+.title-items-list {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0.6rem !important;
+}
+
+.title-item-card {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 0.75rem !important;
+  background: #1e293b !important;
+  border: 1px solid rgba(255, 255, 255, 0.05) !important;
+  border-radius: 8px !important;
+  padding: 0.85rem 1.15rem !important;
+  transition: background 0.12s ease !important;
+}
+.title-item-card:hover {
+  background: #253347 !important;
+}
+
+.title-item-left {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.85rem !important;
+  flex: 1 !important;
+  min-width: 0 !important;
+}
+
+.title-item-seq {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 24px !important;
+  height: 24px !important;
+  min-width: 24px !important;
+  border-radius: 4px !important;
+  background: #273549 !important;
+  color: #94a3b8 !important;
+  font-size: 0.76rem !important;
+  font-weight: 700 !important;
+}
+
+.title-item-details {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0.25rem !important;
+  min-width: 0 !important;
+}
+
+.title-item-text {
+  font-size: 0.9rem !important;
+  font-weight: 500 !important;
+  color: #ffffff !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+.title-item-subtags {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.5rem !important;
+}
+
+.title-subtag-pill {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.35rem !important;
+  font-size: 0.72rem !important;
+  padding: 2px 7px !important;
+  border-radius: 4px !important;
+  background: #273549 !important;
+  color: #94a3b8 !important;
+  font-weight: 500 !important;
+}
+
+/* Hover-only action buttons on item row */
+.title-item-actions {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.4rem !important;
+  flex-shrink: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.15s ease !important;
+}
+
+.title-item-card:hover .title-item-actions {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.btn-icon-subtle {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 30px !important;
+  height: 30px !important;
+  border-radius: 6px !important;
+  background: rgba(255, 255, 255, 0.05) !important;
+  border: none !important;
+  color: #94a3b8 !important;
+  cursor: pointer !important;
+  transition: background 0.12s, color 0.12s !important;
+}
+.btn-icon-subtle:hover {
+  background: rgba(255, 255, 255, 0.12) !important;
+  color: #ffffff !important;
+}
+.btn-icon-subtle.danger:hover {
+  background: rgba(239, 68, 68, 0.2) !important;
+  color: #ef4444 !important;
+}
+
+/* 5. Modals: Exact StreamHib Match for Title Modals (.modal-title-dialog) */
+dialog.modal-title-dialog {
+  width: 90% !important;
+  max-width: 470px !important;
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  overflow: visible !important;
+  box-shadow: none !important;
+}
+
+dialog.modal-title-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.65) !important;
+  backdrop-filter: blur(4px) !important;
+}
+
+dialog.modal-title-dialog .title-modal-card,
+dialog.modal-title-dialog .modal-card,
+.title-modal-card {
+  background: #1e293b !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 16px !important;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7) !important;
+  padding: 1.45rem 1.6rem 1.4rem 1.6rem !important;
+  color: #ffffff !important;
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  overflow: hidden !important;
+}
+
+/* Header */
+.title-modal-header {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  padding: 0 !important;
+  border-bottom: none !important;
+  margin-bottom: 1.25rem !important;
+  background: transparent !important;
+}
+
+.title-modal-header-left {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.65rem !important;
+}
+
+.title-modal-icon {
+  color: #0fa1e3 !important;
+  stroke: #0fa1e3 !important;
+  flex-shrink: 0 !important;
+}
+
+.title-modal-title {
+  margin: 0 !important;
+  font-size: 1.05rem !important;
+  font-weight: 700 !important;
+  color: #ffffff !important;
+  line-height: 1.2 !important;
+}
+
+.title-modal-close,
+dialog.modal-title-dialog .modal-close {
+  background: transparent !important;
+  border: none !important;
+  color: #94a3b8 !important;
+  cursor: pointer !important;
+  padding: 4px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  border-radius: 6px !important;
+  transition: color 0.15s, background 0.15s !important;
+}
+.title-modal-close:hover,
+dialog.modal-title-dialog .modal-close:hover {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+/* Body */
+.title-modal-body {
+  padding: 0 !important;
+  border: none !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 1.15rem !important;
+  overflow: visible !important;
+}
+
+.title-form-field {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0.45rem !important;
+}
+
+.title-field-header {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  line-height: 1 !important;
+}
+
+.title-field-label {
+  font-size: 0.72rem !important;
+  font-weight: 700 !important;
+  color: #94a3b8 !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.4px !important;
+  margin: 0 !important;
+}
+
+.title-char-counter {
+  font-size: 0.72rem !important;
+  font-weight: 600 !important;
+  color: #64748b !important;
+  letter-spacing: 0.2px !important;
+}
+
+/* Inputs & Textareas */
+.title-modal-textarea,
+.title-modal-input,
+.title-input-text,
+.title-textarea,
+.bpm-input-full,
+.bpm-textarea {
+  width: 100% !important;
+  background: #243143 !important;
+  border: 1px solid #2e3d52 !important;
+  border-radius: 8px !important;
+  color: #ffffff !important;
+  font-size: 0.88rem !important;
+  font-family: inherit !important;
+  outline: none !important;
+  box-sizing: border-box !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+}
+
+.title-modal-textarea,
+.title-textarea,
+.bpm-textarea {
+  padding: 0.75rem 0.9rem !important;
+  resize: none !important;
+  line-height: 1.45 !important;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+.title-modal-textarea::-webkit-scrollbar,
+.title-textarea::-webkit-scrollbar,
+.bpm-textarea::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+.title-modal-input,
+.title-input-text,
+.bpm-input-full {
+  height: 42px !important;
+  padding: 0 0.9rem !important;
+  line-height: 42px !important;
+}
+
+.title-modal-textarea:focus,
+.title-modal-input:focus,
+.title-input-text:focus,
+.title-textarea:focus,
+.bpm-input-full:focus,
+.bpm-textarea:focus {
+  border-color: #0ea5e9 !important;
+  box-shadow: 0 0 0 1px rgba(14, 165, 233, 0.4) !important;
+}
+
+.title-modal-textarea::placeholder,
+.title-modal-input::placeholder,
+.title-input-text::placeholder,
+.title-textarea::placeholder,
+.bpm-input-full::placeholder,
+.bpm-textarea::placeholder {
+  color: #64748b !important;
+  opacity: 1 !important;
+}
+
+/* Callout Info Box */
+.title-callout-info {
+  display: flex !important;
+  gap: 0.75rem !important;
+  align-items: flex-start !important;
+  background: rgba(14, 165, 233, 0.08) !important;
+  border: 1px solid rgba(14, 165, 233, 0.2) !important;
+  border-radius: 8px !important;
+  padding: 0.75rem 0.9rem !important;
+  margin-top: 0.25rem !important;
+}
+.title-callout-icon {
+  color: #0ea5e9 !important;
+  flex-shrink: 0 !important;
+  margin-top: 2px !important;
+}
+.title-callout-text {
+  font-size: 0.8rem !important;
+  color: #94a3b8 !important;
+  line-height: 1.4 !important;
+}
+.title-callout-text strong,
+.title-callout-text em {
+  color: #e2e8f0 !important;
+}
+
+.title-input-file {
+  width: 100% !important;
+  background: #243143 !important;
+  border: 1px dashed #2e3d52 !important;
+  border-radius: 8px !important;
+  color: #94a3b8 !important;
+  font-size: 0.84rem !important;
+  padding: 0.65rem 0.85rem !important;
+  box-sizing: border-box !important;
+}
+
+/* Footer & Buttons */
+.title-modal-footer {
+  padding: 0 !important;
+  border-top: none !important;
+  margin-top: 1.35rem !important;
+  display: flex !important;
+  justify-content: flex-end !important;
+  align-items: center !important;
+  gap: 0.65rem !important;
+  background: transparent !important;
+}
+
+.title-btn-cancel {
+  height: 35px !important;
+  padding: 0 1.35rem !important;
+  background: #2d394b !important;
+  color: #ffffff !important;
+  font-size: 0.78rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.3px !important;
+  border: none !important;
+  border-radius: 8px !important;
+  cursor: pointer !important;
+  transition: background 0.15s ease !important;
+}
+.title-btn-cancel:hover {
+  background: #37465c !important;
+  color: #ffffff !important;
+}
+
+.title-btn-submit,
+.bp-btn-simpan-blue {
+  height: 35px !important;
+  padding: 0 1.65rem !important;
+  background: #0778be !important;
+  color: #ffffff !important;
+  font-size: 0.78rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.3px !important;
+  border: none !important;
+  border-radius: 8px !important;
+  cursor: pointer !important;
+  transition: background 0.15s ease, transform 0.1s ease !important;
+  box-shadow: none !important;
+}
+.title-btn-submit:hover,
+.bp-btn-simpan-blue:hover {
+  background: #0ea5e9 !important;
+  color: #ffffff !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+.title-btn-submit:active,
+.bp-btn-simpan-blue:active {
+  transform: scale(0.98) !important;
+}
+
+
+/* ───────────────────────────────────────────────────────
+   Sidebar Width Expansion & Brand Header Precision (Kiri Atas)
+   ─────────────────────────────────────────────────────── */
+:root {
+  --sidebar-w: 268px !important;
+}
+
+aside.sidebar {
+  width: var(--sidebar-w) !important;
+}
+
+main.main {
+  margin-left: var(--sidebar-w) !important;
+}
+
+.topbar {
+  left: var(--sidebar-w) !important;
+}
+
+.sidebar-brand-block {
+  padding: 1.15rem 1.15rem 1.1rem !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.85rem !important;
+  box-sizing: border-box !important;
+}
+
+.brand-logo-wrap {
+  flex-shrink: 0 !important;
+}
+
+.sidebar-brand-info {
+  display: flex !important;
+  flex-direction: column !important;
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+  overflow: hidden !important;
+}
+
+.sidebar-brand-title {
+  font-size: 1.25rem !important;
+  font-weight: 800 !important;
+  letter-spacing: -0.3px !important;
+  line-height: 1.2 !important;
+  white-space: nowrap !important;
+}
+
+.sidebar-brand-sub {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.35rem !important;
+  font-size: 0.72rem !important;
+  color: #94a3b8 !important;
+  white-space: nowrap !important;
+  margin-top: 3px !important;
+}
+
+.sidebar-brand-sub .sub-sep {
+  color: #475569 !important;
+}
+
+.sidebar-brand-sub .sub-badge {
+  color: #eab308 !important;
+  font-weight: 600 !important;
+}
+
+/* ───────────────────────────────────────────────────────
+   StreamHib Playlist Layout & Pill Buttons
+   ─────────────────────────────────────────────────────── */
+
+/* Header switch active indigo */
+.asset-switch-btn.active-indigo {
+  background: #4f46e5 !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+}
+
+/* Playlist sub-tabs pills row */
+.playlist-pills-row {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.65rem !important;
+  flex-wrap: wrap !important;
+  margin-top: 1.25rem !important;
+}
+
+.playlist-pill-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.55rem !important;
+  height: 38px !important;
+  padding: 0 1rem !important;
+  border-radius: 9999px !important;
+  background: #1e293b !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  color: #cbd5e1 !important;
+  font-size: 0.88rem !important;
+  font-weight: 500 !important;
+  text-decoration: none !important;
+  transition: all 0.15s ease !important;
+  cursor: pointer !important;
+}
+
+.playlist-pill-btn:hover {
+  background: #28374e !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.15) !important;
+  text-decoration: none !important;
+}
+
+.playlist-pill-btn.active {
+  background: #4f46e5 !important;
+  border-color: #4f46e5 !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  box-shadow: 0 2px 10px rgba(79, 70, 229, 0.35) !important;
+}
+
+.playlist-pill-count {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  min-width: 20px !important;
+  height: 20px !important;
+  padding: 0 6px !important;
+  border-radius: 9999px !important;
+  background: #0f172a !important;
+  color: #94a3b8 !important;
+  font-size: 0.75rem !important;
+  font-weight: 600 !important;
+}
+
+.playlist-pill-btn.active .playlist-pill-count {
+  background: #3730a3 !important;
+  color: #ffffff !important;
+}
+
+/* + BUAT PLAYLIST button */
+.btn-buat-playlist {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.5rem !important;
+  height: 40px !important;
+  padding: 0 1.25rem !important;
+  background: #4f46e5 !important;
+  color: #ffffff !important;
+  font-weight: 700 !important;
+  font-size: 0.85rem !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.5px !important;
+  border: none !important;
+  border-radius: 8px !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+  box-shadow: 0 2px 10px rgba(79, 70, 229, 0.35) !important;
+}
+
+.btn-buat-playlist:hover {
+  background: #4338ca !important;
+  box-shadow: 0 4px 14px rgba(79, 70, 229, 0.5) !important;
+  transform: translateY(-1px) !important;
+}
+
+/* Playlist Card Responsive Grid */
+.asset-playlist-grid {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)) !important;
+  gap: 0.85rem !important;
+  width: 100% !important;
+  margin-top: 0.5rem !important;
+  box-sizing: border-box !important;
+}
+
+@media (min-width: 1200px) {
+  .asset-playlist-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+  }
+}
+@media (min-width: 992px) and (max-width: 1199px) {
+  .asset-playlist-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  }
+}
+@media (min-width: 768px) and (max-width: 991px) {
+  .asset-playlist-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  }
+}
+@media (min-width: 480px) and (max-width: 767px) {
+  .asset-playlist-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+@media (max-width: 479px) {
+  .asset-playlist-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+/* StreamHib Playlist Card */
+.streamhib-playlist-card {
+  position: relative !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  background: #182438 !important;
+  border: 1px solid #23344d !important;
+  border-radius: 12px !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25) !important;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease !important;
+  cursor: pointer !important;
+}
+
+.streamhib-playlist-card:hover {
+  border-color: #4f46e5 !important;
+  box-shadow: 0 6px 20px rgba(79, 70, 229, 0.25) !important;
+  transform: translateY(-2px) !important;
+}
+
+.sh-playlist-thumb-wrap {
+  position: relative !important;
+  width: 100% !important;
+  aspect-ratio: 16 / 9 !important;
+  background: #0f172a !important;
+  overflow: hidden !important;
+}
+
+.sh-playlist-thumb {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  display: block !important;
+}
+
+.sh-playlist-empty-thumb {
+  width: 100% !important;
+  height: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  background: #111a28 !important;
+}
+
+.sh-playlist-count-badge {
+  position: absolute !important;
+  bottom: 8px !important;
+  right: 8px !important;
+  background: rgba(15, 23, 42, 0.85) !important;
+  backdrop-filter: blur(4px) !important;
+  border-radius: 4px !important;
+  padding: 2px 7px !important;
+  font-size: 0.72rem !important;
+  color: #f1f5f9 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 3px !important;
+  z-index: 4 !important;
+  font-weight: 600 !important;
+}
+
+/* Delete Button on Hover Top-Right */
+.streamhib-playlist-card .sh-playlist-delete-btn {
+  position: absolute !important;
+  top: 6px !important;
+  right: 6px !important;
+  width: 28px !important;
+  height: 28px !important;
+  background: rgba(20, 31, 48, 0.85) !important;
+  backdrop-filter: blur(4px) !important;
+  border: 1px solid rgba(255, 255, 255, 0.15) !important;
+  border-radius: 6px !important;
+  color: #94a3b8 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.18s ease, transform 0.15s ease, background 0.15s ease, color 0.15s ease !important;
+  z-index: 6 !important;
+}
+
+.streamhib-playlist-card:hover .sh-playlist-delete-btn {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.streamhib-playlist-card .sh-playlist-delete-btn:hover {
+  background: rgba(239, 68, 68, 0.3) !important;
+  border-color: #ef4444 !important;
+  color: #ef4444 !important;
+  transform: scale(1.08) !important;
+}
+
+/* Hover Action Overlay */
+.sh-playlist-overlay {
+  position: absolute !important;
+  inset: 0 !important;
+  background: rgba(15, 23, 42, 0.65) !important;
+  backdrop-filter: blur(2px) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 0.5rem !important;
+  opacity: 0 !important;
+  transition: opacity 0.2s ease !important;
+  z-index: 5 !important;
+}
+
+.streamhib-playlist-card:hover .sh-playlist-overlay {
+  opacity: 1 !important;
+}
+
+.sh-playlist-overlay-btn {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 8px !important;
+  background: #141f30 !important;
+  border: 1px solid #28374e !important;
+  color: #ffffff !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+  text-decoration: none !important;
+}
+
+.sh-playlist-overlay-btn:hover {
+  background: #4f46e5 !important;
+  border-color: #4f46e5 !important;
+  color: #ffffff !important;
+  transform: scale(1.1) !important;
+}
+
+/* Playlist Meta */
+.sh-playlist-meta {
+  padding: 0.65rem 0.75rem 0.6rem !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  text-align: center !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+.sh-playlist-title {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  font-size: 0.88rem !important;
+  font-weight: 600 !important;
+  color: #ffffff !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  margin-bottom: 0.35rem !important;
+  text-align: center !important;
+  text-decoration: none !important;
+}
+.sh-playlist-title:hover {
+  color: #818cf8 !important;
+  text-decoration: none !important;
+}
+
+.sh-playlist-info-row {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 0.5rem !important;
+  font-size: 0.75rem !important;
+  color: #94a3b8 !important;
+}
+
+
+/* ───────────────────────────────────────────────────────
+   SweetAlert2 Dark Theme (StreamHib & AwanStream Design System)
+   ─────────────────────────────────────────────────────── */
+.swal2-container {
+  backdrop-filter: blur(4px) !important;
+  background: rgba(0, 0, 0, 0.65) !important;
+  z-index: 99999 !important;
+}
+
+.swal2-popup {
+  background: #1e293b !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 16px !important;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.75) !important;
+  padding: 1.75rem 1.75rem 1.5rem !important;
+  color: #ffffff !important;
+  font-family: inherit !important;
+}
+
+.swal2-title {
+  color: #ffffff !important;
+  font-size: 1.22rem !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.2px !important;
+  margin-bottom: 0.5rem !important;
+  padding: 0 !important;
+}
+
+.swal2-html-container {
+  color: #94a3b8 !important;
+  font-size: 0.92rem !important;
+  line-height: 1.55 !important;
+  margin: 0.65rem 0 1.35rem 0 !important;
+  padding: 0 !important;
+}
+
+.swal2-html-container b,
+.swal2-html-container strong {
+  color: #f1f5f9 !important;
+}
+
+/* Icons */
+.swal2-icon {
+  margin: 0.5rem auto 1.1rem !important;
+}
+
+.swal2-icon.swal2-warning {
+  border-color: #f59e0b !important;
+  color: #f59e0b !important;
+}
+
+.swal2-icon.swal2-success {
+  border-color: #10b981 !important;
+  color: #10b981 !important;
+}
+.swal2-icon.swal2-success .swal2-success-ring {
+  border-color: rgba(16, 185, 129, 0.3) !important;
+}
+.swal2-icon.swal2-success [class^='swal2-success-line'] {
+  background-color: #10b981 !important;
+}
+
+/* Actions & Buttons */
+.swal2-actions {
+  margin-top: 0.5rem !important;
+  gap: 0.65rem !important;
+  width: 100% !important;
+  justify-content: center !important;
+}
+
+.swal2-styled.swal2-confirm {
+  background: #ef4444 !important;
+  color: #ffffff !important;
+  font-size: 0.84rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.3px !important;
+  height: 38px !important;
+  padding: 0 1.5rem !important;
+  border-radius: 8px !important;
+  border: none !important;
+  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.3) !important;
+  transition: all 0.15s ease !important;
+  cursor: pointer !important;
+}
+.swal2-styled.swal2-confirm:hover {
+  background: #dc2626 !important;
+  box-shadow: 0 6px 16px rgba(239, 68, 68, 0.45) !important;
+  transform: translateY(-1px) !important;
+}
+
+.swal2-styled.swal2-cancel {
+  background: #2d394b !important;
+  color: #ffffff !important;
+  font-size: 0.84rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.3px !important;
+  height: 38px !important;
+  padding: 0 1.4rem !important;
+  border-radius: 8px !important;
+  border: none !important;
+  transition: all 0.15s ease !important;
+  cursor: pointer !important;
+}
+.swal2-styled.swal2-cancel:hover {
+  background: #37465c !important;
+  transform: translateY(-1px) !important;
+}
+
+.swal2-styled:focus {
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+
+/* ───────────────────────────────────────────────────────
+   StreamHib Playlist Thumbnail Styles (Exact Match)
+   ─────────────────────────────────────────────────────── */
+
+/* 1. Active Tab Pill */
+.playlist-pill-btn.active.thumbnail-active {
+  background: #0891b2 !important;
+  border-color: #0891b2 !important;
+  color: #ffffff !important;
+  box-shadow: 0 2px 10px rgba(8, 145, 178, 0.4) !important;
+}
+.playlist-pill-btn.active.thumbnail-active .playlist-pill-count {
+  background: rgba(0, 0, 0, 0.25) !important;
+  color: #ffffff !important;
+}
+
+/* 2. + Buat Grup Thumbnail Button */
+.btn-buat-grup-thumbnail {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.45rem !important;
+  height: 36px !important;
+  padding: 0 1.25rem !important;
+  border-radius: 6px !important;
+  background: #0891b2 !important;
+  border: none !important;
+  color: #ffffff !important;
+  font-size: 0.86rem !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+  box-shadow: 0 2px 10px rgba(8, 145, 178, 0.35) !important;
+  transition: transform 0.12s, box-shadow 0.12s, background 0.12s !important;
+  text-decoration: none !important;
+}
+.btn-buat-grup-thumbnail:hover {
+  background: #0e7490 !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 4px 14px rgba(8, 145, 178, 0.5) !important;
+}
+
+/* 3. Thumbnail Playlist Card & Hover */
+.thumbnail-playlist-card:hover {
+  border-color: #0891b2 !important;
+}
+.thumbnail-playlist-card:hover .thumbnail-icon-box {
+  background: #0891b2 !important;
+  border-color: #0891b2 !important;
+}
+.thumbnail-playlist-card:hover .thumbnail-icon-box svg {
+  stroke: #ffffff !important;
+}
+.thumbnail-playlist-card:hover .title-card-name {
+  color: #0891b2 !important;
+}
+.thumbnail-icon-box {
+  width: 36px !important;
+  height: 36px !important;
+  min-width: 36px !important;
+  border-radius: 6px !important;
+  background: rgba(8, 145, 178, 0.12) !important;
+  border: 1px solid rgba(8, 145, 178, 0.35) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  color: #0ea5e9 !important;
+  flex-shrink: 0 !important;
+  transition: all 0.15s ease !important;
+}
+
+.btn-delete-thumbnail-group:hover {
+  background: rgba(239, 68, 68, 0.15) !important;
+  color: #ef4444 !important;
+}
+
+/* 4. Detail View Header Badge */
+.thumbnail-badge-group {
+  font-size: 0.68rem !important;
+  font-weight: 700 !important;
+  padding: 2px 7px !important;
+  border-radius: 4px !important;
+  background: rgba(8, 145, 178, 0.18) !important;
+  border: 1px solid rgba(8, 145, 178, 0.45) !important;
+  color: #38bdf8 !important;
+  letter-spacing: 0.5px !important;
+}
+
+/* 5. Detail View Dropdowns & Actions (Compact Exact StreamHib Match) */
+.title-detail-header-actions {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.65rem !important;
+  flex-wrap: nowrap !important;
+  flex-shrink: 0 !important;
+  margin-left: auto !important;
+}
+
+.sh-dropdown-form {
+  margin: 0 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  flex: 0 0 auto !important;
+  width: auto !important;
+}
+
+.sh-dropdown-wrap {
+  position: relative !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  width: auto !important;
+  flex: 0 0 auto !important;
+}
+
+.sh-dropdown-select {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  background: #243143 !important;
+  border: 1px solid #334155 !important;
+  color: #e2e8f0 !important;
+  font-size: 0.82rem !important;
+  font-weight: 600 !important;
+  height: 34px !important;
+  padding: 0 2rem 0 0.85rem !important;
+  border-radius: 6px !important;
+  cursor: pointer !important;
+  transition: border-color 0.15s, background 0.15s !important;
+  outline: none !important;
+  width: auto !important;
+  min-width: 145px !important;
+  max-width: 185px !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  flex: 0 0 auto !important;
+  box-sizing: border-box !important;
+}
+
+.sh-dropdown-select:hover {
+  background: #2b394e !important;
+  border-color: #475569 !important;
+}
+
+.sh-dropdown-select:focus {
+  border-color: #0891b2 !important;
+  box-shadow: 0 0 0 2px rgba(8, 145, 178, 0.25) !important;
+}
+
+.sh-dropdown-select option {
+  background: #1e293b !important;
+  color: #e2e8f0 !important;
+  padding: 8px 12px !important;
+}
+
+.sh-dropdown-arrow {
+  position: absolute !important;
+  right: 0.7rem !important;
+  pointer-events: none !important;
+  color: #94a3b8 !important;
+}
+
+/* 6. Upload Baru Button */
+.btn-upload-thumbnail-cyan {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.45rem !important;
+  height: 34px !important;
+  padding: 0 1rem !important;
+  border-radius: 6px !important;
+  background: #0891b2 !important;
+  border: none !important;
+  color: #ffffff !important;
+  font-size: 0.82rem !important;
+  font-weight: 600 !important;
+  cursor: pointer !important;
+  box-shadow: 0 2px 8px rgba(8, 145, 178, 0.3) !important;
+  transition: background 0.12s, transform 0.12s !important;
+  text-decoration: none !important;
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+}
+.btn-upload-thumbnail-cyan:hover {
+  background: #0e7490 !important;
+  transform: translateY(-1px) !important;
+}
+
+/* 7. Detail View: Thumbnail Grid & Cards */
+.sh-thumbnail-grid {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 200px)) !important;
+  gap: 1.25rem !important;
+  padding: 0.25rem 0 !important;
+}
+.sh-thumbnail-item-card {
+  position: relative !important;
+  border-radius: 8px !important;
+  overflow: hidden !important;
+  background: #0f172a !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  aspect-ratio: 16 / 9 !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3) !important;
+  transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s !important;
+}
+.sh-thumbnail-item-card:hover {
+  transform: translateY(-2px) !important;
+  border-color: #0891b2 !important;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45) !important;
+}
+.sh-thumbnail-img-box {
+  width: 100% !important;
+  height: 100% !important;
+  position: relative !important;
+}
+.sh-thumbnail-img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  display: block !important;
+}
+
+.sh-thumbnail-pos-badge {
+  position: absolute !important;
+  top: 6px !important;
+  left: 6px !important;
+  background: rgba(0, 0, 0, 0.72) !important;
+  color: #ffffff !important;
+  font-size: 0.72rem !important;
+  font-weight: 700 !important;
+  padding: 1px 6px !important;
+  border-radius: 4px !important;
+  line-height: 1.3 !important;
+  backdrop-filter: blur(2px) !important;
+}
+
+.sh-thumbnail-top-right {
+  position: absolute !important;
+  top: 6px !important;
+  right: 6px !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+}
+.sh-thumbnail-delete-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: 4px !important;
+  background: rgba(0, 0, 0, 0.65) !important;
+  border: 1px solid rgba(255, 255, 255, 0.2) !important;
+  color: #ffffff !important;
+  cursor: pointer !important;
+  padding: 0 !important;
+  transition: background 0.12s, color 0.12s, transform 0.12s !important;
+}
+.sh-thumbnail-delete-btn:hover {
+  background: #ef4444 !important;
+  border-color: #ef4444 !important;
+  color: #ffffff !important;
+  transform: scale(1.08) !important;
+}
+
+
+/* Drag & Drop Visual Feedback for Image Folders & Cards */
+.asset-folder-card.drag-over {
+  border: 2px dashed #a855f7 !important;
+  background: rgba(168, 85, 247, 0.22) !important;
+  transform: translateY(-3px) scale(1.04) !important;
+  box-shadow: 0 6px 20px rgba(168, 85, 247, 0.45) !important;
+}
+
+.streamhib-image-card {
+  cursor: grab !important;
+}
+.streamhib-image-card:active {
+  cursor: grabbing !important;
+}
+.streamhib-image-row {
+  cursor: grab !important;
+}
+.streamhib-image-row:active {
+  cursor: grabbing !important;
+}
+.streamhib-image-row.is-dragging {
+  opacity: 0.5 !important;
+  background: rgba(168, 85, 247, 0.15) !important;
+}
+
+

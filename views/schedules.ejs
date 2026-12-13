@@ -1,113 +1,895 @@
 <%- include('partials/header', {
-  title: 'Schedules',
-  activeNav: 'schedules',
-  pageTitle: 'Schedules',
-  pageSubtitle: 'Auto-start dan auto-stop streaming pada waktu tertentu.',
-  topbarActions: `
-    <button type="button" class="btn btn-primary" data-open-modal="new-schedule">+ New schedule</button>
-  `,
+  title: 'Live Terjadwal',
+  activeNav: 'live',
+  pageTitle: 'Live Terjadwal',
+  pageSubtitle: 'Otomatisasi siaran langsung terjadwal harian dan berkala.',
 }) %>
+
+<%
+  function formatScheduleTime(isoStr) {
+    if (!isoStr) return '-';
+    try {
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return '-';
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+      const day = String(d.getDate()).padStart(2, '0');
+      const month = months[d.getMonth()];
+      const year = d.getFullYear();
+      const hours = String(d.getHours()).padStart(2, '0');
+      const minutes = String(d.getMinutes()).padStart(2, '0');
+      return day + ' ' + month + ' ' + year + ', ' + hours + ':' + minutes;
+    } catch (_) {
+      return isoStr;
+    }
+  }
+
+  function formatTimeOnly(isoStr) {
+    if (!isoStr) return '';
+    try {
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return '';
+      const hours = String(d.getHours()).padStart(2, '0');
+      const minutes = String(d.getMinutes()).padStart(2, '0');
+      return hours + ':' + minutes;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  const _presets = (typeof presets !== 'undefined' && presets) ? presets : {
+    youtube:  { label: 'YouTube',  url: 'rtmp://x.rtmp.youtube.com/live2' },
+    facebook: { label: 'Facebook', url: 'rtmps://live-api-s.facebook.com:443/rtmp' },
+    twitch:   { label: 'Twitch',   url: 'rtmp://live.twitch.tv/app' },
+    custom:   { label: 'Custom',   url: '' },
+  };
+  const _videos = typeof videos !== 'undefined' ? videos : [];
+  const _playlists = (typeof playlists !== "undefined" && playlists) ? playlists : [];
+  const _titlePlaylists = typeof titlePlaylists !== 'undefined' ? titlePlaylists : [];
+  const _thumbnailPlaylists = typeof thumbnailPlaylists !== 'undefined' ? thumbnailPlaylists : [];
+  const _audioFiles = typeof audioFiles !== 'undefined' ? audioFiles : [];
+%>
+
+<div class="live-page-header">
+  <div class="live-title-row">
+    <span class="live-title-icon">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="11" r="7"/>
+        <circle cx="12" cy="11" r="2.2" fill="#ef4444"/>
+        <path d="M12 18v3"/>
+      </svg>
+    </span>
+    <h1 class="live-title">Live</h1>
+  </div>
+  <nav class="live-tabs">
+    <a href="/streams" class="live-tab">Sesi Aktif</a>
+    <a href="/schedules" class="live-tab active live-tab-blue">Terjadwal</a>
+    <a href="/history" class="live-tab">Riwayat</a>
+  </nav>
+</div>
+
 <%- include('partials/flash', { error, notice }) %>
 
-<% if (schedules.length === 0) { %>
-  <div class="card empty">
-    <p class="muted">Belum ada schedule.</p>
-    <button type="button" class="btn btn-primary" data-open-modal="new-schedule">+ Buat schedule pertama</button>
-  </div>
-<% } else { %>
-  <div class="table-wrap card card-flush">
-    <table class="table">
-      <thead><tr>
-        <th class="col-w-title">Stream</th>
-        <th class="col-w-title">Video</th>
-        <th class="col-w-date">Start</th>
-        <th class="col-w-date">Stop</th>
-        <th class="col-w-status">Status</th>
-        <th class="col-w-actions">Actions</th>
-      </tr></thead>
-      <tbody>
-        <% schedules.forEach(sc => { %>
-          <tr>
-            <td class="truncate" title="<%= sc.stream_name %>"><%= sc.stream_name %></td>
-            <td class="truncate" title="<%= sc.video_title || '-' %>"><%= sc.video_title || '-' %></td>
-            <td class="col-date small"><%= formatTime(sc.start_at) %></td>
-            <td class="col-date small"><%= sc.stop_at ? formatTime(sc.stop_at) : '-' %></td>
-            <td>
-              <% if (sc.status === 'pending') { %>
-                <span class="badge badge-idle">pending</span>
-              <% } else if (sc.status === 'started') { %>
-                <span class="badge badge-running">started</span>
-              <% } else if (sc.status === 'done') { %>
-                <span class="badge badge-idle">done</span>
-              <% } else if (sc.status === 'cancelled') { %>
-                <span class="badge badge-idle">cancelled</span>
-              <% } else { %>
-                <span class="badge badge-error"><%= sc.status %></span>
-              <% } %>
-              <% if (sc.last_error) { %>
-                <div class="small muted"><%= sc.last_error %></div>
-              <% } %>
-            </td>
-            <td class="actions">
-              <% if (sc.status === 'pending') { %>
-                <form method="POST" action="/schedules/<%= sc.id %>/cancel" class="inline">
-                  <button class="btn btn-warn" type="submit">Cancel</button>
-                </form>
-              <% } %>
-              <form method="POST" action="/schedules/<%= sc.id %>/delete" class="inline"
-                    data-confirm="Hapus schedule ini?"
-                    data-confirm-title="Hapus schedule"
-                    data-confirm-action="Hapus">
-                <button class="btn btn-danger" type="submit">Delete</button>
-              </form>
-            </td>
-          </tr>
-        <% }) %>
-      </tbody>
-    </table>
-  </div>
-<% } %>
-
-<dialog id="new-schedule" class="modal">
-  <div class="modal-card">
-    <header class="modal-header">
-      <h2>New schedule</h2>
-      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
-    </header>
-    <% if (streams.length === 0) { %>
-      <div class="modal-body">
-        <p class="muted">Buat stream dulu di halaman <a href="/streams">Streams</a>.</p>
+<div class="live-content-container">
+    <!-- Toolbar: Strictly 1 Line (StreamHib Layout) -->
+  <div class="live-toolbar">
+    <div class="live-toolbar-left">
+      <h2 class="live-section-title">
+        Sesi Terjadwal (<span id="schedule-active-counter"><%= schedules.length %></span>)
+      </h2>
+      <div class="live-search-box">
+        <input type="text" id="schedule-search-input" placeholder="Cari..." autocomplete="off">
       </div>
-      <footer class="modal-footer">
-        <button type="button" class="btn" data-close-modal>Tutup</button>
-      </footer>
-    <% } else { %>
-      <form method="POST" action="/schedules">
-        <div class="modal-body">
-          <div class="grid-2">
-            <label>Stream
-              <select name="stream_id" required>
-                <% streams.forEach(s => { %>
-                  <option value="<%= s.id %>"><%= s.name %></option>
-                <% }) %>
-              </select>
-            </label>
-            <label>Start at (<%= tzLabel %>)
-              <input type="datetime-local" name="start_at" required>
-            </label>
-            <label class="full">Stop at (<%= tzLabel %>, optional)
-              <input type="datetime-local" name="stop_at">
-              <span class="small muted">Kosongkan untuk stop manual atau biarkan FFmpeg selesai sendiri.</span>
-            </label>
+      <select id="schedule-mode-filter" class="live-select">
+        <option value="all">Semua Mode</option>
+        <option value="daily">Setiap Hari</option>
+        <option value="once">Sekali Jalan</option>
+        <option value="days">Hari Tertentu</option>
+      </select>
+      <select id="schedule-sort-filter" class="live-select">
+        <option value="nearest">Jadwal Terdekat</option>
+        <option value="furthest">Jadwal Terjauh</option>
+        <option value="az">Nama A-Z</option>
+      </select>
+      <div class="live-view-switchers">
+        <button type="button" class="live-view-btn active" id="btn-view-grid" title="Grid View" onclick="setScheduleViewMode('grid')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        </button>
+        <button type="button" class="live-view-btn" id="btn-view-list" title="List View" onclick="setScheduleViewMode('list')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+        </button>
+        <button type="button" class="live-view-btn" id="btn-view-compact" title="Compact View" onclick="setScheduleViewMode('compact')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="20" y2="18"/><circle cx="4.5" cy="6" r="1.5" fill="currentColor"/><circle cx="4.5" cy="12" r="1.5" fill="currentColor"/><circle cx="4.5" cy="18" r="1.5" fill="currentColor"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="live-toolbar-right">
+      <button type="button" class="btn-schedule-new" data-open-modal="modal-schedule-new">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect width="18" height="18" x="3" y="4" rx="2" ry="2"/>
+          <line x1="16" y1="2" x2="16" y2="6"/>
+          <line x1="8" y1="2" x2="8" y2="6"/>
+          <line x1="3" y1="10" x2="21" y2="10"/>
+        </svg>
+        <span>Jadwalkan Live Baru</span>
+      </button>
+    </div>
+  </div>
+  <% if (schedules.length === 0) { %>
+    <!-- Empty State -->
+    <div class="card empty" style="border: 1px dashed #233148; background: #131c2c; padding: 48px 24px; text-align: center; border-radius: 12px; margin-top: 16px;">
+      <div style="display:inline-flex; align-items:center; justify-content:center; width:52px; height:52px; border-radius:50%; background:rgba(59,130,246,0.1); color:#3b82f6; margin-bottom:12px;">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect width="18" height="18" x="3" y="4" rx="2" ry="2"/>
+          <line x1="16" y1="2" x2="16" y2="6"/>
+          <line x1="8" y1="2" x2="8" y2="6"/>
+          <line x1="3" y1="10" x2="21" y2="10"/>
+        </svg>
+      </div>
+      <h3 style="margin: 0 0 6px; font-size: 16px; font-weight: 700; color: #f8fafc;">Belum ada sesi live terjadwal</h3>
+      <p style="margin: 0 0 18px; font-size: 13px; color: #94a3b8;">Atur jadwal live otomatis harian, berkala, atau sekali jalan untuk channel Anda.</p>
+      <button type="button" class="btn-schedule-new" data-open-modal="modal-schedule-new" style="margin: 0 auto;">
+        + Jadwalkan Live Baru
+      </button>
+    </div>
+  <% } else { %>
+    <!-- Cards Grid -->
+    <div class="schedule-cards-grid" id="schedule-cards-container" style="margin-top: 16px;">
+      <% schedules.forEach(sc => { %>
+        <%
+          const isDaily = sc.schedule_type === 'daily';
+          const isDays = sc.schedule_type === 'days';
+          const pillText = isDaily ? 'SETIAP HARI' : (isDays ? 'HARI TERTENTU' : 'SEKALI JALAN');
+          const isPaused = sc.paused === 1;
+          const badgeText = isPaused ? 'PAUSED' : (sc.status === 'started' ? 'LIVE' : 'QUEUE');
+          const badgeClass = isPaused ? 'badge-paused' : (sc.status === 'started' ? 'badge-live' : '');
+          
+          let startTimeText = '-';
+          if (isDaily) {
+            startTimeText = 'Setiap hari pukul ' + (sc.daily_time_start || formatTimeOnly(sc.start_at) || '06:00');
+          } else {
+            startTimeText = formatScheduleTime(sc.start_at);
+          }
+
+          let stopTimeText = 'Manual';
+          if (sc.stop_at || sc.daily_time_stop) {
+            if (isDaily) {
+              stopTimeText = 'Berakhir pukul ' + (sc.daily_time_stop || formatTimeOnly(sc.stop_at) || '07:01');
+            } else {
+              stopTimeText = 'Berakhir ' + formatScheduleTime(sc.stop_at);
+            }
+          }
+
+          let mediaTitle = sc.video_title || sc.playlist_name || 'Video';
+          // Raw stream_key never reaches the view; the route supplies a masked copy.
+          let streamKeyDisplay = sc.stream_key_masked ? sc.stream_key_masked : 'Otomatis';
+        %>
+        <div class="schedule-card"
+             data-name="<%= (sc.stream_name || '').toLowerCase() %>"
+             data-type="<%= sc.schedule_type || 'daily' %>"
+             data-start="<%= sc.start_at ? new Date(sc.start_at).getTime() : 0 %>">
+          
+          <!-- Card Header -->
+          <div class="schedule-card-header">
+            <div class="schedule-card-title-wrap">
+              <input type="checkbox" class="schedule-card-check">
+              <span class="schedule-card-title" title="<%= sc.stream_name %>"><%= sc.stream_name %></span>
+            </div>
+            <span class="schedule-queue-badge <%= badgeClass %>"><%= badgeText %></span>
+          </div>
+
+          <!-- Channel & Category Row -->
+          <div class="schedule-channel-row">
+            <span class="schedule-channel-dot"></span>
+            <span class="schedule-channel-name"><%= sc.channel_name || sc.stream_name %></span>
+            <span class="schedule-category-badge"><%= sc.stream_category || 'Music' %></span>
+          </div>
+
+          <!-- Middle Row: Thumb + Metadata -->
+          <div class="schedule-middle-row">
+            <!-- Thumb Box -->
+            <div class="schedule-thumb-box">
+              <% if (sc.video_thumbnail) { %>
+                <img src="/uploads/<%= sc.video_thumbnail %>" alt="thumb" class="schedule-thumb-img" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
+                <div class="schedule-no-thumb" style="display: none;">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="18" height="14" x="3" y="5" rx="2"/><circle cx="12" cy="12" r="3.5"/></svg>
+                  <span>NO THUMBNAIL</span>
+                </div>
+              <% } else { %>
+                <div class="schedule-no-thumb">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="18" height="14" x="3" y="5" rx="2"/><circle cx="12" cy="12" r="3.5"/></svg>
+                  <span>NO THUMBNAIL</span>
+                </div>
+              <% } %>
+              <span class="schedule-thumb-pill"><%= pillText %></span>
+            </div>
+
+            <!-- Metadata List -->
+            <div class="schedule-meta-list">
+              <div class="schedule-meta-item">
+                KEY: <strong><%= streamKeyDisplay %></strong>
+              </div>
+              <div class="schedule-meta-item">
+                Video: <strong>♫ <%= mediaTitle %></strong>
+              </div>
+              <div class="schedule-meta-item">
+                Mode: <strong><%= sc.playlist_id ? 'Playlist' : (sc.stream_loop_video ? 'Loop' : 'Tanpa Loop') %></strong>
+              </div>
+              <div class="schedule-meta-item">
+                Mulai: <strong><%= startTimeText %></strong>
+              </div>
+              <div class="schedule-meta-item">
+                Stop: <strong><%= stopTimeText %></strong>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bottom Action Row -->
+          <div class="schedule-action-row">
+            <!-- Toggle Pause/Resume -->
+            <form method="POST" action="/schedules/<%= sc.id %>/toggle" style="margin: 0;">
+              <button type="submit" class="schedule-icon-btn" title="<%= isPaused ? 'Lanjutkan Jadwal (Resume)' : 'Hentikan Sementara (Pause)' %>">
+                <% if (isPaused) { %>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                <% } else { %>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                <% } %>
+              </button>
+            </form>
+
+            <!-- Edit Button -->
+            <button type="button" class="schedule-edit-btn" onclick="openScheduleEditModal(<%= sc.id %>)">
+              Edit
+            </button>
+
+            <!-- Duplicate Button -->
+            <form method="POST" action="/schedules/<%= sc.id %>/duplicate" style="margin: 0;">
+              <button type="submit" class="schedule-icon-btn" title="Duplikasi Jadwal">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="13" height="13" x="9" y="9" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              </button>
+            </form>
+
+            <!-- Delete Button -->
+            <button type="button" class="schedule-icon-btn btn-delete" title="Hapus Jadwal" onclick="confirmDeleteSchedule(<%= sc.id %>, '<%= sc.stream_name.replace(/'/g, "\\'") %>')">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+            </button>
           </div>
         </div>
-        <footer class="modal-footer">
-          <button type="button" class="btn" data-close-modal>Batal</button>
-          <button type="submit" class="btn btn-primary">Simpan</button>
-        </footer>
-      </form>
-    <% } %>
+      <% }) %>
+    </div>
+  <% } %>
+</div>
+<!-- ============================================================
+     MODAL JADWALKAN LIVE BARU (STREAMHIB STYLE)
+     ============================================================ -->
+<dialog id="modal-schedule-new" class="modal">
+  <div class="modal-card">
+    <!-- Header -->
+    <header class="sh-modal-header">
+      <div class="sh-header-title-wrap">
+        <span class="sh-header-cam-icon" style="color: #3b82f6;">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="18" height="18" x="3" y="4" rx="2" ry="2"/>
+            <line x1="16" y1="2" x2="16" y2="6"/>
+            <line x1="8" y1="2" x2="8" y2="6"/>
+            <line x1="3" y1="10" x2="21" y2="10"/>
+          </svg>
+        </span>
+        <h2 class="sh-header-title">Jadwalkan Live Baru</h2>
+      </div>
+
+      <div class="sh-header-right">
+        <!-- Live Real-time WIB Clock Pill (Blue) -->
+        <div class="sh-clock-badge blue-clock" id="sh-sched-clock" title="Waktu Real-time (<%= typeof tzLabel !== 'undefined' ? tzLabel : 'WIB' %>)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <polyline points="12 6 12 12 16 14"/>
+          </svg>
+          <span id="sh-sched-clock-text">-- --- ----, --:--:--</span>
+        </div>
+
+        <!-- Close Button -->
+        <button type="button" class="sh-modal-close" data-close-modal aria-label="Close">×</button>
+      </div>
+    </header>
+
+    <form method="POST" action="/schedules" id="form-schedule-new">
+      <input type="hidden" name="source_type" id="sch-source-type-val" value="video">
+      <input type="hidden" name="loop_video" id="sch-loop-video-val" value="1">
+      <input type="hidden" name="playlist_mode" id="sch-playlist-mode-val" value="urut">
+      <input type="hidden" name="playlist_pattern" id="sch-playlist-pattern-val" value="all">
+      <input type="hidden" name="schedule_type" id="sch-schedule-type-val" value="daily">
+      <input type="hidden" name="mode_duration" id="sch-mode-duration-val" value="fixed">
+      <input type="hidden" name="rtmp_url" id="sch-rtmp-url-val" value="<%= _presets.youtube ? _presets.youtube.url : 'rtmp://x.rtmp.youtube.com/live2' %>">
+
+      <div class="sh-modal-body">
+        <!-- NAMA SESI -->
+        <div class="sh-field-group">
+          <label class="sh-label" for="sch-session-name">NAMA SESI</label>
+          <input type="text" name="name" id="sch-session-name" class="sh-input" placeholder="Contoh: Diskusi Pagi" required autocomplete="off">
+        </div>
+
+        <!-- SUMBER LIVE -->
+        <div class="sh-field-group">
+          <label class="sh-label">SUMBER LIVE</label>
+          <div class="sh-source-grid">
+            <button type="button" class="sh-source-card blue-active" id="sch-card-video" onclick="schSetSource('video')">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect width="18" height="18" x="3" y="3" rx="2"/>
+                <path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/>
+              </svg>
+              <span>Pilih Video Manual</span>
+            </button>
+
+            <button type="button" class="sh-source-card" id="sch-card-playlist" onclick="schSetSource('playlist')">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="4" y1="6" x2="20" y2="6"/>
+                <line x1="4" y1="12" x2="20" y2="12"/>
+                <line x1="4" y1="18" x2="20" y2="18"/>
+              </svg>
+              <span>Gunakan Playlist</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- CONDITIONAL 1: IF VIDEO (Screenshot 2) -->
+        <div id="sch-video-section">
+          <!-- MODE PEMUTARAN (Video) -->
+          <div class="sh-field-group" style="margin-bottom: 16px;">
+            <label class="sh-label">MODE PEMUTARAN</label>
+            <div class="sh-mode-segmented">
+              <button type="button" class="sh-mode-btn blue-active" id="sch-btn-loop-on" onclick="schSetVideoLoop(true)">Loop</button>
+              <button type="button" class="sh-mode-btn" id="sch-btn-loop-off" onclick="schSetVideoLoop(false)">Tanpa Loop</button>
+            </div>
+          </div>
+
+          <!-- FILE VIDEO -->
+          <div class="sh-field-group">
+            <label class="sh-label" for="sch-select-video">FILE VIDEO</label>
+            <select name="video_id" id="sch-select-video" class="sh-select">
+              <option value="" disabled selected>Pilih video</option>
+              <% _videos.forEach(v => { %>
+                <option value="<%= v.id %>"><%= v.title %></option>
+              <% }) %>
+            </select>
+          </div>
+        </div>
+
+        <!-- CONDITIONAL 2: IF PLAYLIST -->
+        <div id="sch-playlist-section" style="display: none;">
+          <!-- PLAYLIST SELECT -->
+          <div class="sh-field-group" style="margin-bottom: 14px;">
+            <label class="sh-label" for="sch-select-playlist">PLAYLIST</label>
+            <select name="playlist_id" id="sch-select-playlist" class="sh-select" onchange="schHandlePlaylistSelected(this.value)" disabled>
+              <option value="" disabled selected>-- Pilih Playlist --</option>
+              
+              <% 
+                const plList = _playlists;
+                const videoPlaylists = plList.filter(p => p.type === 'video');
+                const muxingPlaylists = plList.filter(p => p.type === 'muxing');
+              %>
+              
+              <optgroup label="PLAYLIST VIDEO">
+                <% if (videoPlaylists.length === 0) { %>
+                  <option disabled>Tidak ada playlist video</option>
+                <% } else { %>
+                  <% videoPlaylists.forEach(p => { %>
+                    <option value="<%= p.id %>"><%= p.name %> (<%= p.item_count %> video)</option>
+                  <% }) %>
+                <% } %>
+              </optgroup>
+
+              <optgroup label="PLAYLIST MUXING">
+                <% if (muxingPlaylists.length === 0) { %>
+                  <option disabled>Tidak ada playlist muxing</option>
+                <% } else { %>
+                  <% muxingPlaylists.forEach(p => { %>
+                    <option value="<%= p.id %>">♫ <%= p.name %></option>
+                  <% }) %>
+                <% } %>
+              </optgroup>
+            </select>
+          </div>
+
+          <!-- DYNAMIC PLAYLIST CONFIG (POLA CEPAT & MUXING SETTINGS) -->
+          <div id="sch-playlist-config-box" style="display: none; margin-bottom: 16px;">
+            <!-- POLA CEPAT -->
+            <div class="sh-pola-label">POLA CEPAT</div>
+            <div class="sh-pola-grid">
+              <button type="button" class="sh-pola-card active" id="sch-pola-1v1a" onclick="schSelectPolaCepat('1_video_1_audio')">
+                <div class="sh-pola-title">1 video + 1 lagu</div>
+                <div class="sh-pola-desc">berurutan tiap live</div>
+              </button>
+
+              <button type="button" class="sh-pola-card" id="sch-pola-1vall" onclick="schSelectPolaCepat('1_video_all_audio')">
+                <div class="sh-pola-title">1 video + semua lagu</div>
+                <div class="sh-pola-desc">background musik</div>
+              </button>
+
+              <button type="button" class="sh-pola-card" id="sch-pola-random" onclick="schSelectPolaCepat('all_random')">
+                <div class="sh-pola-title">Acak semua</div>
+                <div class="sh-pola-desc">video &amp; lagu acak</div>
+              </button>
+
+              <div class="sh-pola-card-manual">
+                <span>atau atur manual di bawah &darr;</span>
+              </div>
+            </div>
+            <input type="hidden" name="pola_cepat" id="sch-pola-cepat-val" value="1_video_1_audio">
+
+            <!-- MANUAL SETTINGS CARD -->
+            <div class="sh-playlist-pola-card">
+              <!-- MODE VIDEO & MODE AUDIO -->
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div>
+                  <label class="sh-pola-sublabel" for="sch-mode-video">MODE VIDEO</label>
+                  <select name="mode_video" id="sch-mode-video" class="sh-select" onchange="schOnManualPolaChange()">
+                    <option value="sequential" selected>Urut (Sequential)</option>
+                    <option value="random">Acak (Random)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label class="sh-pola-sublabel" for="sch-mode-audio">MODE AUDIO</label>
+                  <select name="mode_audio" id="sch-mode-audio" class="sh-select" onchange="schOnManualPolaChange()">
+                    <option value="sequential" selected>Urut (Sequential)</option>
+                    <option value="random">Acak (Random)</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- SUARA ASLI VIDEO -->
+              <div>
+                <label class="sh-pola-sublabel" for="sch-video-audio-source">SUARA ASLI VIDEO</label>
+                <select name="video_audio_source" id="sch-video-audio-source" class="sh-select">
+                  <option value="mute" selected>Mute (Hanya Putar MP3/Audio)</option>
+                  <option value="mix">Mix (Campur Audio Video &amp; MP3)</option>
+                  <option value="keep">Keep (Gunakan Suara Asli Video)</option>
+                </select>
+              </div>
+
+              <!-- SUBSET PER SESI LIVE (0 = SEMUA) -->
+              <div>
+                <label class="sh-pola-sublabel">SUBSET PER SESI LIVE (0 = SEMUA)</label>
+                <div style="display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 10px; margin-top: 4px;">
+                  <div>
+                    <div class="sh-subset-col-label">JUMLAH VIDEO</div>
+                    <input type="number" name="subset_video_count" id="sch-subset-video" min="0" value="0" class="sh-input" oninput="schOnManualPolaChange()">
+                  </div>
+                  <div>
+                    <div class="sh-subset-col-label">JUMLAH AUDIO</div>
+                    <input type="number" name="subset_audio_count" id="sch-subset-audio" min="0" value="0" class="sh-input" oninput="schOnManualPolaChange()">
+                  </div>
+                  <div>
+                    <div class="sh-subset-col-label">MODE SUBSET</div>
+                    <select name="subset_mode" id="sch-subset-mode" class="sh-select">
+                      <option value="sequential" selected>Urut</option>
+                      <option value="random">Acak</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="sh-subset-hint">
+                  Contoh: 10 video + 10 audio = tiap live hanya putar 10 item dari playlist. Urut = giliran otomatis, Acak = random tiap live.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PLATFORM -->
+        <div class="sh-field-group">
+          <label class="sh-label" for="sch-platform-select">PLATFORM</label>
+          <select name="platform" id="sch-platform-select" class="sh-select" onchange="schHandlePlatformChange(this.value)">
+            <% Object.keys(_presets).forEach(p => { %>
+              <option value="<%= p %>" data-url="<%= _presets[p].url %>" <%= p === 'youtube' ? 'selected' : '' %>><%= _presets[p].label %></option>
+            <% }) %>
+          </select>
+        </div>
+
+        <!-- CUSTOM RTMP URL -->
+        <div id="sch-custom-rtmp-wrap" class="sh-field-group" style="display: none;">
+          <label class="sh-label" for="sch-custom-rtmp-input">RTMP URL</label>
+          <input type="text" id="sch-custom-rtmp-input" class="sh-input" placeholder="rtmp://custom-server/app" oninput="document.getElementById('sch-rtmp-url-val').value = this.value">
+        </div>
+
+        <!-- Checkbox: Buat Event Otomatis di YouTube (Disabled - Belum Tersedia) -->
+        <div class="sh-yt-api-box blue-theme" id="sch-yt-event-box" style="opacity: 0.65; cursor: not-allowed;">
+          <label class="sh-checkbox-container" style="cursor: not-allowed;">
+            <input type="checkbox" name="auto_youtube_event" id="sch-check-yt-event" value="1" disabled>
+            <div class="sh-checkbox-body">
+              <div class="sh-checkbox-title" style="display: flex; align-items: center; gap: 8px;">
+                Buat Event Otomatis di YouTube
+                <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); font-size: 10px; padding: 2px 6px; border-radius: 4px;">Belum Tersedia</span>
+              </div>
+              <div class="sh-checkbox-desc" style="color: #94a3b8; font-size: 11px; margin-top: 4px;">
+                Fitur Buat Event Otomatis di YouTube belum tersedia. Silakan gunakan RTMP Key manual di bawah.
+              </div>
+            </div>
+          </label>
+        </div>
+
+        <!-- CONDITIONAL CONTAINER: WHEN BUAT EVENT OTOMATIS IS CHECKED (Screenshots 1-5) -->
+        <div id="sch-yt-event-details" style="display: none; margin-top: 14px;">
+          
+          <% const hasConnectedChannels = (typeof channelList !== 'undefined' && channelList && channelList.length > 0); %>
+          
+          <% if (hasConnectedChannels) { %>
+            <!-- STREAM KE CHANNEL -->
+            <div class="sh-field-group">
+              <label class="sh-label">STREAM KE CHANNEL</label>
+              <div class="sh-channel-dropdown-wrap" id="sch-channel-dropdown">
+                <button type="button" class="sh-channel-trigger" onclick="schToggleChannelDropdown(event)">
+                  <div class="sh-channel-trigger-left">
+                    <div class="sh-channel-avatar-circle" id="sch-curr-avatar" style="background: <%= channelList[0].color || '#ef4444' %>;"><%= channelList[0].code %></div>
+                    <span id="sch-curr-channel-name"><%= channelList[0].name %></span>
+                  </div>
+                  <svg class="sh-channel-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                
+                <div class="sh-channel-menu" id="sch-channel-menu" style="display: none;">
+                  <% channelList.forEach((ch, idx) => { %>
+                    <div class="sh-channel-item <%= idx === 0 ? 'selected' : '' %>" onclick="schSelectChannel('<%= ch.name.replace(/'/g, "\\'") %>', '<%= ch.code %>', '<%= ch.color || '#ef4444' %>')">
+                      <div class="sh-channel-avatar-circle" style="background: <%= ch.color || '#ef4444' %>;"><%= ch.code %></div>
+                      <span><%= ch.name %></span>
+                    </div>
+                  <% }) %>
+                </div>
+                <input type="hidden" name="youtube_channel_name" id="sch-channel-name-val" value="<%= channelList[0].name %>">
+              </div>
+            </div>
+          <% } else { %>
+            <!-- Notice if YouTube Account is NOT connected -->
+            <div class="sh-field-group">
+              <div style="background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.22); border-radius: 8px; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                  <span style="font-size: 12px; color: #fca5a5;">Belum ada channel YouTube yang terhubung.</span>
+                </div>
+                <a href="/youtube" style="background: #ef4444; color: #ffffff; font-size: 11px; font-weight: 700; padding: 5px 12px; border-radius: 5px; text-decoration: none; white-space: nowrap;">Hubungkan</a>
+              </div>
+              <input type="hidden" name="youtube_channel_name" id="sch-channel-name-val" value="">
+            </div>
+          <% } %>
+
+          <!-- APAKAH KONTEN AI? (Screenshot 1 & 3) -->
+          <div class="sh-field-group" style="margin-top: 14px;">
+            <label class="sh-label">APAKAH KONTEN AI?</label>
+            <div class="sh-radio-group">
+              <label class="sh-radio-label">
+                <input type="radio" name="is_ai_content" value="1" checked>
+                <span>Ya</span>
+              </label>
+              <label class="sh-radio-label">
+                <input type="radio" name="is_ai_content" value="0">
+                <span>Tidak</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- GUNAKAN ROTASI ASET (JUDUL & THUMBNAIL) (Screenshot 1, 3, 4) -->
+          <div class="sh-asset-card" id="sch-asset-card">
+            <label class="sh-checkbox-container" style="cursor: pointer;">
+              <input type="checkbox" name="use_asset_rotation" id="sch-check-asset-rotation" value="1" onchange="schToggleAssetRotation(this.checked)">
+              <div class="sh-checkbox-body">
+                <div class="sh-checkbox-title">Gunakan Rotasi Aset (Judul &amp; Thumbnail)</div>
+              </div>
+            </label>
+
+            <!-- SUB-CONTENT INSIDE CARD WHEN ROTASI ASET IS CHECKED (Screenshot 4) -->
+            <div id="sch-rotation-fields" style="display: none; margin-top: 12px; flex-direction: column; gap: 10px;">
+              <!-- Playlist Judul -->
+              <select name="rotation_title_playlist_id" id="sch-rot-title-playlist" class="sh-select">
+                <option value="" selected>-- Pilih Playlist Judul --</option>
+                <% _titlePlaylists.forEach(tp => { %>
+                  <option value="<%= tp.id %>"><%= tp.name %></option>
+                <% }) %>
+              </select>
+
+              <!-- Playlist Thumbnail -->
+              <select name="rotation_thumbnail_playlist_id" id="sch-rot-thumb-playlist" class="sh-select">
+                <option value="" selected>-- Pilih Playlist Thumbnail --</option>
+                <% _thumbnailPlaylists.forEach(th => { %>
+                  <option value="<%= th.id %>"><%= th.name %></option>
+                <% }) %>
+              </select>
+
+              <!-- Rotation Order: Berurutan (Sequential) vs Acak (Random) -->
+              <select name="asset_rotation_mode" id="sch-rot-mode" class="sh-select">
+                <option value="sequential" selected>Berurutan (Sequential)</option>
+                <option value="random">Acak (Random)</option>
+              </select>
+
+              <!-- Deskripsi Default -->
+              <textarea name="default_description" id="sch-rot-default-desc" class="sh-textarea" rows="3" placeholder="Deskripsi Default..."></textarea>
+
+              <!-- Tags Default -->
+              <input type="text" name="default_tags" id="sch-rot-default-tags" class="sh-input" placeholder="Tags Default (pisahkan dengan koma)">
+            </div>
+          </div>
+
+          <!-- MANUAL METADATA: WHEN ROTASI ASET IS UNCHECKED (Screenshot 1 & 3) -->
+          <div id="sch-manual-metadata-fields" style="display: flex; flex-direction: column; gap: 14px;">
+            <!-- TEMPLATE (OPSIONAL) -->
+            <div class="sh-field-group">
+              <label class="sh-label">TEMPLATE (OPSIONAL)</label>
+              <select name="youtube_template" id="sch-select-template" class="sh-select">
+                <option value="" selected>-- Pilih Template --</option>
+              </select>
+            </div>
+
+            <!-- JUDUL YOUTUBE -->
+            <div class="sh-field-group">
+              <div class="sh-label-row">
+                <label class="sh-label" for="sch-yt-title">JUDUL YOUTUBE</label>
+                <span class="sh-char-counter" id="sch-title-counter">0/100</span>
+              </div>
+              <input type="text" name="youtube_title" id="sch-yt-title" class="sh-input" placeholder="Judul Stream" maxlength="100" oninput="schUpdateCounter('sch-yt-title', 'sch-title-counter', 100)">
+            </div>
+
+            <!-- DESKRIPSI -->
+            <div class="sh-field-group">
+              <div class="sh-label-row">
+                <label class="sh-label" for="sch-yt-desc">DESKRIPSI</label>
+                <span class="sh-char-counter" id="sch-desc-counter">0/5000</span>
+              </div>
+              <textarea name="youtube_description" id="sch-yt-desc" class="sh-textarea" rows="3" placeholder="Deskripsi video..." maxlength="5000" oninput="schUpdateCounter('sch-yt-desc', 'sch-desc-counter', 5000)"></textarea>
+            </div>
+
+            <!-- TAGS -->
+            <div class="sh-field-group">
+              <div class="sh-label-row">
+                <label class="sh-label" for="sch-yt-tags">TAGS</label>
+                <span class="sh-char-counter" id="sch-tags-counter">0/500</span>
+              </div>
+              <input type="text" name="youtube_tags" id="sch-yt-tags" class="sh-input" placeholder="Tags (pisahkan dengan koma)" maxlength="500" oninput="schUpdateCounter('sch-yt-tags', 'sch-tags-counter', 500)">
+            </div>
+          </div>
+
+          <!-- KATEGORI & PRIVASI (Screenshot 4 & 5) -->
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px;">
+            <div class="sh-field-group">
+              <label class="sh-label">KATEGORI</label>
+              <select name="youtube_category" class="sh-select">
+                <option value="People & Blogs" selected>People &amp; Blogs</option>
+                <option value="Music">Music</option>
+                <option value="Gaming">Gaming</option>
+                <option value="Entertainment">Entertainment</option>
+                <option value="Film & Animation">Film &amp; Animation</option>
+                <option value="Autos & Vehicles">Autos &amp; Vehicles</option>
+                <option value="Pets & Animals">Pets &amp; Animals</option>
+                <option value="Sports">Sports</option>
+                <option value="Travel & Events">Travel &amp; Events</option>
+                <option value="News & Politics">News &amp; Politics</option>
+                <option value="Howto & Style">Howto &amp; Style</option>
+                <option value="Education">Education</option>
+                <option value="Science & Technology">Science &amp; Technology</option>
+                <option value="Nonprofits & Activism">Nonprofits &amp; Activism</option>
+              </select>
+            </div>
+
+            <div class="sh-field-group">
+              <label class="sh-label">PRIVASI</label>
+              <select name="privacy" class="sh-select">
+                <option value="public" selected>Public</option>
+                <option value="unlisted">Unlisted</option>
+                <option value="private">Private</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- UNLIST REPLAY SETELAH SELESAI (Screenshot 4 & 5) -->
+          <div style="margin-top: 12px; display: flex; justify-content: flex-start;">
+            <label style="display: inline-flex !important; flex-direction: row !important; align-items: center !important; gap: 8px; cursor: pointer; margin: 0; user-select: none;">
+              <input type="checkbox" name="unlist_replay_after" value="1" style="width: 16px; height: 16px; margin: 0; cursor: pointer; accent-color: #3b82f6;">
+              <span style="font-size: 12.5px; color: #cbd5e1; font-weight: 500;">Unlist Replay setelah selesai</span>
+            </label>
+          </div>
+
+          <!-- SMART STOP CARD (Screenshot 5) -->
+          <div class="sh-smart-stop-card">
+            <div class="sh-smart-stop-info">
+              <div class="sh-smart-stop-title">Smart Stop</div>
+              <div class="sh-smart-stop-sub">Tunda stop jika penonton &gt; X</div>
+            </div>
+            <div class="sh-smart-stop-input-wrap">
+              <input type="number" name="smart_stop_viewers" min="0" value="0" class="sh-smart-stop-input">
+            </div>
+          </div>
+
+        </div>
+
+        <!-- STREAM KEY (Hidden when YouTube Event is checked) -->
+        <div class="sh-field-group" id="sch-stream-key-group">
+          <label class="sh-label" for="sch-stream-key">STREAM KEY</label>
+          <div class="sh-input-key-wrap">
+            <span class="sh-key-icon">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="7.5" cy="15.5" r="5.5"/>
+                <path d="m21 2-9.6 9.6"/>
+                <path d="m15.5 7.5 3 3M17.5 5.5l3 3"/>
+              </svg>
+            </span>
+            <input type="text" name="stream_key" id="sch-stream-key" class="sh-input" placeholder="xxxx-xxxx-xxxx-xxxx" autocomplete="off" required>
+          </div>
+        </div>
+
+        <!-- TIPE JADWAL (Screenshot 3) -->
+        <div class="sh-field-group">
+          <label class="sh-label">TIPE JADWAL</label>
+          <div class="sh-mode-segmented">
+            <button type="button" class="sh-mode-btn" id="sch-type-once" onclick="schSetScheduleType('once')">Sekali Jalan</button>
+            <button type="button" class="sh-mode-btn blue-active" id="sch-type-daily" onclick="schSetScheduleType('daily')">Setiap Hari</button>
+            <button type="button" class="sh-mode-btn" id="sch-type-days" onclick="schSetScheduleType('days')">Hari Tertentu</button>
+          </div>
+        </div>
+
+        <!-- TIME SECTION: SETIAP HARI (Screenshot 3) -->
+        <div id="sch-time-daily-wrap">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+            <div class="sh-field-group">
+              <label class="sh-label">WAKTU MULAI HARIAN</label>
+              <input type="time" name="daily_time_start" id="sch-daily-start" class="sh-input" value="13:05">
+            </div>
+
+            <div class="sh-field-group">
+              <label class="sh-label">MODE DURASI</label>
+              <select class="sh-select" onchange="schHandleDurationModeChange(this.value)">
+                <option value="fixed" selected>Tetap (Sesuai Jam Stop)</option>
+                <option value="duration">Berdasarkan Durasi</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Jam Stop vs Durasi Segmented -->
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: flex-start;">
+            <div class="sh-mode-segmented">
+              <button type="button" class="sh-mode-btn blue-active" id="sch-btn-mode-jamstop" onclick="schSetDurationSubMode('fixed')">Jam Stop</button>
+              <button type="button" class="sh-mode-btn" id="sch-btn-mode-durasi" onclick="schSetDurationSubMode('duration')">Durasi (Jam)</button>
+            </div>
+
+            <div id="sch-stop-input-wrap">
+              <input type="time" name="daily_time_stop" id="sch-daily-stop" class="sh-input" value="14:05">
+              <div style="font-size: 11px; color: #94a3b8; font-style: italic; margin-top: 4px;">Live berhenti tepat jam ini.</div>
+            </div>
+
+            <div id="sch-duration-input-wrap" style="display: none;">
+              <input type="number" name="duration_hours" id="sch-duration-hours" class="sh-input" step="0.5" min="0.5" value="1" placeholder="Misal: 1 atau 2.5">
+              <div style="font-size: 11px; color: #94a3b8; font-style: italic; margin-top: 4px;">Live berjalan selama durasi jam ini.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TIME SECTION: SEKALI JALAN -->
+        <div id="sch-time-once-wrap" style="display: none;">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="sh-field-group">
+              <label class="sh-label">TANGGAL & JAM MULAI</label>
+              <input type="datetime-local" name="start_at" id="sch-start-at" class="sh-input">
+            </div>
+            <div class="sh-field-group">
+              <label class="sh-label">JAM SELESAI (OPSIONAL)</label>
+              <input type="datetime-local" name="stop_at" id="sch-stop-at" class="sh-input">
+            </div>
+          </div>
+        </div>
+
+        <!-- TIME SECTION: HARI TERTENTU -->
+        <div id="sch-time-days-wrap" style="display: none;">
+          <div class="sh-field-group" style="margin-bottom: 12px;">
+            <label class="sh-label">PILIH HARI LIVE</label>
+            <div class="sh-days-picker">
+              <button type="button" class="sh-day-btn active" data-day="1" onclick="schToggleDay(this)">Sen</button>
+              <button type="button" class="sh-day-btn active" data-day="2" onclick="schToggleDay(this)">Sel</button>
+              <button type="button" class="sh-day-btn active" data-day="3" onclick="schToggleDay(this)">Rab</button>
+              <button type="button" class="sh-day-btn active" data-day="4" onclick="schToggleDay(this)">Kam</button>
+              <button type="button" class="sh-day-btn active" data-day="5" onclick="schToggleDay(this)">Jum</button>
+              <button type="button" class="sh-day-btn" data-day="6" onclick="schToggleDay(this)">Sab</button>
+              <button type="button" class="sh-day-btn" data-day="0" onclick="schToggleDay(this)">Min</button>
+            </div>
+            <input type="hidden" name="repeat_days" id="sch-repeat-days-val" value="1,2,3,4,5">
+          </div>
+        </div>
+
+        <!-- DATE BOUNDS (Screenshot 4, bottom) -->
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 6px;">
+          <div class="sh-field-group">
+            <label class="sh-label">TANGGAL MULAI JADWAL (opsional)</label>
+            <input type="date" name="date_range_start" class="sh-input">
+            <div style="font-size: 11px; color: #94a3b8; margin-top: 3px; line-height: 1.35;">
+              Kosongkan = jadwal berlaku sejak hari ini
+            </div>
+          </div>
+
+          <div class="sh-field-group">
+            <label class="sh-label">TANGGAL BERAKHIR JADWAL (opsional)</label>
+            <input type="date" name="date_range_end" class="sh-input">
+            <div style="font-size: 11px; color: #94a3b8; margin-top: 3px; line-height: 1.35;">
+              Kosongkan agar live berulang tiap hari tanpa batas. Jika diisi, jadwal berhenti total setelah tanggal ini.
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible: Pengaturan Tambahan (Title, Thumbnail, Audio Overlay) -->
+        <details class="sh-accordion" style="margin-top: 6px;">
+          <summary class="sh-accordion-header">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            <span>Pengaturan Tambahan (Title, Thumbnail, Audio Overlay)</span>
+          </summary>
+          <div class="sh-accordion-content">
+            <!-- Title Playlist -->
+            <div class="sh-field-group">
+              <label class="sh-label">Title Playlist (Opsional)</label>
+              <select name="title_playlist_id" class="sh-select">
+                <option value="">-- Tanpa Title Playlist --</option>
+                <% _titlePlaylists.forEach(tp => { %>
+                  <option value="<%= tp.id %>"><%= tp.name %></option>
+                <% }) %>
+              </select>
+            </div>
+
+            <!-- Thumbnail Playlist -->
+            <div class="sh-field-group">
+              <label class="sh-label">Thumbnail Playlist (Opsional)</label>
+              <select name="thumbnail_playlist_id" class="sh-select">
+                <option value="">-- Tanpa Thumbnail Playlist --</option>
+                <% _thumbnailPlaylists.forEach(th => { %>
+                  <option value="<%= th.id %>"><%= th.name %></option>
+                <% }) %>
+              </select>
+            </div>
+
+            <!-- Audio Overlay -->
+            <% if (_audioFiles.length > 0) { %>
+              <div class="sh-field-group">
+                <label class="sh-label">Audio Overlay (Opsional)</label>
+                <select name="audio_id" class="sh-select">
+                  <option value="">-- Tanpa Audio Overlay --</option>
+                  <% audioFiles.forEach(a => { %>
+                    <option value="<%= a.id %>"><%= a.title %></option>
+                  <% }) %>
+                </select>
+              </div>
+
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                <div>
+                  <label class="sh-label">Volume Audio</label>
+                  <input type="number" name="audio_volume" min="0" max="2" step="0.1" value="0.3" class="sh-input">
+                </div>
+                <div>
+                  <label class="sh-label">Mode Audio</label>
+                  <select name="audio_mode" class="sh-select">
+                    <option value="mix" selected>Mix (Campur)</option>
+                    <option value="replace">Replace (Ganti Audio)</option>
+                  </select>
+                </div>
+              </div>
+            <% } %>
+
+            <!-- Channel Name & Category -->
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <div>
+                <label class="sh-label">Nama Channel (Opsional)</label>
+                <input type="text" name="channel_name" placeholder="Contoh: AwanStream Channel" class="sh-input">
+              </div>
+              <div>
+                <label class="sh-label">Kategori</label>
+                <input type="text" name="category" value="Music" class="sh-input">
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <!-- Footer Buttons -->
+      <footer class="sh-modal-footer">
+        <button type="button" class="sh-btn-cancel" data-close-modal>BATAL</button>
+        <button type="submit" class="sh-btn-submit-blue">JADWALKAN LIVE</button>
+      </footer>
+    </form>
   </div>
 </dialog>
+<script>
+  const PLATFORM_PRESETS = <%- JSON.stringify(_presets) %>;
+</script>
+<script src="/js/schedules.js"></script>
 
 <%- include('partials/footer') %>

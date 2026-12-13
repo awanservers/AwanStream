@@ -1,0 +1,143 @@
+<% if (playlists.length === 0) { %>
+
+  <!-- Empty State Box Persis Screenshot StreamHib -->
+  <div class="asset-empty-dashed-box" style="flex-direction:column; gap:0.45rem; padding: 4.5rem 1.5rem; text-align:center;">
+    <div style="font-size: 1.05rem; font-weight: 600; color: #ffffff;">
+      Belum ada <%= currentLabel %>.
+    </div>
+    <div style="font-size: 0.88rem; color: #94a3b8;">
+      <%= _type === 'muxing' ? 'Buat playlist baru untuk menggabungkan video loop dan audio sequence.' : 'Buat playlist baru untuk mengatur koleksi videomu.' %>
+    </div>
+  </div>
+<% } else { %>
+  <!-- Grid View: 5 Kolom Desktop Responsif -->
+  <div id="asset-grid-view" class="asset-video-grid asset-playlist-grid">
+    <% playlists.forEach(p => { %>
+      <%
+        const dur = p.total_duration || 0;
+        const dh = Math.floor(dur / 3600);
+        const dm = Math.floor((dur % 3600) / 60);
+        let durStr = '0s';
+        if (dh > 0) durStr = dh + 'j ' + dm + 'm';
+        else if (dm > 0) durStr = dm + 'm';
+        else if (dur > 0) durStr = Math.round(dur) + 's';
+      %>
+      <div class="streamhib-playlist-card" data-id="<%= p.id %>" data-title="<%= p.name %>" data-time="<%= new Date(p.created_at || 0).getTime() %>">
+        <!-- Thumbnail / Collage 16:9 Area -->
+        <div class="sh-playlist-thumb-wrap">
+          <!-- Top-Left Checkbox -->
+          <label class="sh-checkbox-wrap" title="Pilih playlist">
+            <input type="checkbox" class="sh-playlist-select" value="<%= p.id %>" />
+            <span class="sh-checkmark"></span>
+          </label>
+
+          <!-- Top-Right Delete Button on Hover -->
+          <button type="button" class="sh-playlist-delete-btn <%= p.is_used ? 'is-disabled-used' : '' %>" data-playlist-id="<%= p.id %>" data-playlist-name="<%= p.name %>" data-used="<%= p.is_used ? '1' : '0' %>" title="<%= p.is_used ? 'Playlist sedang digunakan dalam menu Live (tidak dapat dihapus)' : 'Hapus Playlist' %>">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              <line x1="10" y1="11" x2="10" y2="17"/>
+              <line x1="14" y1="11" x2="14" y2="17"/>
+            </svg>
+          </button>
+
+          <!-- Video Thumbnail or Collage -->
+          <% if (p.thumbs && p.thumbs.length > 0) { %>
+            <div class="playlist-collage collage-<%= p.thumbs.length >= 4 ? '4' : p.thumbs.length %>" style="width:100%;height:100%">
+              <% p.thumbs.slice(0, 4).forEach(t => { %>
+                <img src="/videos/<%= t.video_id %>/thumb" alt="" class="sh-playlist-thumb" loading="lazy" />
+              <% }); %>
+            </div>
+          <% } else { %>
+            <div class="sh-playlist-empty-thumb">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#6366f1" stroke-width="1.8">
+                <rect x="2" y="6" width="20" height="12" rx="2"/>
+                <polygon points="10 9 15 12 10 15 10 9"/>
+              </svg>
+            </div>
+          <% } %>
+
+          <!-- Bottom-Right Video Count Badge -->
+          <div class="sh-playlist-count-badge">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            <span><%= p.item_count %> video</span>
+          </div>
+
+          <!-- Hover Action Overlay -->
+          <div class="sh-playlist-overlay">
+            <a href="/playlists/<%= p.id %>" class="sh-playlist-overlay-btn" title="Kelola Isi Playlist">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+            </a>
+            <button type="button" class="sh-playlist-overlay-btn" data-open-modal="edit-playlist" data-playlist-id="<%= p.id %>" data-playlist-name="<%= p.name %>" data-playlist-loop="<%= p.loop_playlist %>" data-playlist-shuffle="<%= p.shuffle %>" title="Pengaturan Playlist">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Meta Area -->
+        <div class="sh-playlist-meta">
+          <a href="/playlists/<%= p.id %>" class="sh-playlist-title" title="<%= p.name %>"><%= p.name %></a>
+          <div class="sh-playlist-info-row">
+            <span class="sh-playlist-dur"><%= durStr %></span>
+            <% if (p.loop_playlist) { %>
+              <span class="badge" style="background:#1e293b; color:#38bdf8; font-size:0.7rem; padding:2px 6px;">Loop</span>
+            <% } %>
+            <% if (p.shuffle) { %>
+              <span class="badge" style="background:#1e293b; color:#a855f7; font-size:0.7rem; padding:2px 6px;">Shuffle</span>
+            <% } %>
+            <% if (p.is_used) { %>
+              <span class="title-badge-status">DIGUNAKAN</span>
+            <% } %>
+          </div>
+        </div>
+      </div>
+    <% }); %>
+  </div>
+
+  <!-- Table View (List Alternative) -->
+  <div id="asset-list-view" class="table-wrap card card-flush" style="display:none; margin-top:0.5rem;">
+    <table class="table videos-table">
+      <thead>
+        <tr>
+          <th style="width:40px"></th>
+          <th>Nama Playlist</th>
+          <th>Jumlah Video</th>
+          <th>Total Durasi</th>
+          <th>Mode</th>
+          <th style="width:120px; text-align:right">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% playlists.forEach(p => { %>
+          <%
+            const dur = p.total_duration || 0;
+            const dh = Math.floor(dur / 3600);
+            const dm = Math.floor((dur % 3600) / 60);
+            let durStr = '0s';
+            if (dh > 0) durStr = dh + 'j ' + dm + 'm';
+            else if (dm > 0) durStr = dm + 'm';
+            else if (dur > 0) durStr = Math.round(dur) + 's';
+          %>
+          <tr data-title="<%= p.name %>">
+            <td><input type="checkbox" class="sh-playlist-select" value="<%= p.id %>" /></td>
+            <td>
+              <a href="/playlists/<%= p.id %>" style="font-weight:600; color:#fff; text-decoration:none;"><%= p.name %></a><% if (p.is_used) { %><span class="title-badge-status" style="margin-left:6px;">DIGUNAKAN</span><% } %>
+            </td>
+            <td><%= p.item_count %> video</td>
+            <td><%= durStr %></td>
+            <td>
+              <% if (p.loop_playlist) { %><span class="badge" style="background:#1e293b;color:#38bdf8">Loop</span><% } %>
+              <% if (p.shuffle) { %><span class="badge" style="background:#1e293b;color:#a855f7">Shuffle</span><% } %>
+              <% if (!p.loop_playlist && !p.shuffle) { %><span class="muted small">Sekali jalan</span><% } %>
+            </td>
+            <td style="text-align:right">
+              <a href="/playlists/<%= p.id %>" class="btn btn-sm btn-ghost" title="Kelola">≡</a>
+              <button type="button" class="btn btn-sm btn-ghost text-danger sh-playlist-delete-btn <%= p.is_used ? 'is-disabled-used' : '' %>" data-playlist-id="<%= p.id %>" data-playlist-name="<%= p.name %>" data-used="<%= p.is_used ? '1' : '0' %>" title="<%= p.is_used ? 'Playlist sedang digunakan dalam menu Live (tidak dapat dihapus)' : 'Hapus' %>">🗑</button>
+            </td>
+          </tr>
+        <% }); %>
+      </tbody>
+    </table>
+  </div>
+<% } %>
+

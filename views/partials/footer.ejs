@@ -86,12 +86,14 @@
           text: message,
           icon: 'warning',
           showCancelButton: true,
-          confirmButtonColor: isDanger ? '#e5484d' : '#4f8cff',
-          cancelButtonColor: '#2b3040',
+          confirmButtonColor: isDanger ? '#ef4444' : '#0ea5e9',
+          cancelButtonColor: '#2d394b',
           confirmButtonText: confirmText,
           cancelButtonText: 'Batal',
-          background: '#161b2c',
-          color: '#f0f3f8'
+          background: '#1e293b',
+          color: '#ffffff',
+          reverseButtons: true,
+          focusCancel: true
         }).then((result) => {
           if (result.isConfirmed) {
             form.dataset._confirmed = '1';

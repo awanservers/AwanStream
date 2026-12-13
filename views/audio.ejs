@@ -1,21 +1,255 @@
 <%- include('partials/header', {
-  title: 'Audio Library',
+  title: 'Manajer Aset',
   activeNav: 'audio',
-  pageTitle: 'Audio Library',
-  pageSubtitle: 'Upload musik background untuk stream (MP3, M4A, AAC, WAV, OGG, OPUS, FLAC).',
-  topbarActions: `
-    <button type="button" class="btn btn-primary" data-open-modal="upload-audio">+ Upload audio</button>
-  `,
+  pageTitle: 'Manajer Aset',
+  pageSubtitle: '',
 }) %>
 <%- include('partials/flash', { error, notice }) %>
 
-<% if (tracks.length === 0) { %>
-  <div class="card empty">
-    <p class="muted">Belum ada audio. Upload file musik untuk dipakai sebagai background di stream.</p>
-    <button type="button" class="btn btn-primary" data-open-modal="upload-audio">+ Upload audio pertama</button>
+<%
+  const _totalCount = typeof totalCount !== 'undefined' ? totalCount : tracks.length;
+  const _totalAudioCount = typeof totalAudioCount !== 'undefined' ? totalAudioCount : _totalCount;
+  const _videoCount = typeof videoCount !== 'undefined' ? videoCount : 0;
+  const _folderFilter = typeof folderFilter !== 'undefined' ? folderFilter : '';
+%>
+
+<!-- ── Manajer Aset Header ── -->
+<div class="asset-header">
+  <div class="asset-title-group">
+    <div class="asset-title-icon">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="6" width="14" height="12" rx="2"/>
+        <path d="M22 8l-6 4 6 4V8z"/>
+      </svg>
+    </div>
+    <h1 class="asset-page-title">Manajer Aset</h1>
+  </div>
+
+  <div class="asset-view-switch">
+    <a href="/videos" class="asset-switch-btn active">File Media</a>
+    <a href="/playlists" class="asset-switch-btn">Koleksi / Playlist</a>
+  </div>
+</div>
+
+<!-- ── Media Category Tabs (Audio Pink Accent Persis StreamHib) ── -->
+<div class="asset-type-tabs">
+  <a href="/videos" class="asset-tab-btn">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M22 8l-6 4 6 4V8z"/></svg>
+    <span>Video</span>
+    <span class="asset-tab-badge"><%= _videoCount %></span>
+  </a>
+  <a href="/audio" class="asset-tab-btn active audio-tab-active">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+    <span>Audio</span>
+    <span class="asset-tab-badge badge-active-pink"><%= _totalAudioCount %></span>
+  </a>
+  <a href="/images" class="asset-tab-btn">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+    <span>Images</span>
+    <span class="asset-tab-badge"><%= typeof imageCount !== 'undefined' ? imageCount : (typeof _imageCount !== 'undefined' ? _imageCount : 0) %></span>
+  </a>
+</div>
+
+<!-- ── Action Toolbar Row ── -->
+<div class="asset-toolbar">
+  <div class="asset-toolbar-left">
+    <!-- Search: Cari file audio... -->
+    <div class="asset-search-wrap">
+      <svg class="asset-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="text" id="audio-search-input" class="asset-search-input" placeholder="Cari file audio..." />
+    </div>
+
+    <!-- Sort Dropdown -->
+    <div class="asset-select-wrap">
+      <select id="audio-sort-select" class="asset-select">
+        <option value="newest">Terbaru Ditambahkan</option>
+        <option value="oldest">Terlama</option>
+        <option value="az">Nama (A - Z)</option>
+        <option value="za">Nama (Z - A)</option>
+        <option value="size">Ukuran Terbesar</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="asset-toolbar-right">
+    <!-- View Switchers (⊞ ≡) -->
+    <div class="asset-view-icons">
+      <button type="button" class="view-btn active" id="btn-view-grid" title="Tampilan Grid">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+      </button>
+      <button type="button" class="view-btn" id="btn-view-list" title="Tampilan Tabel / List">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+      </button>
+    </div>
+
+    <!-- Cut Audio Button -->
+    <a href="/audio/cut" class="btn-asset-action" title="Cut Audio (Potong & Pisah Trek Audio)" style="text-decoration: none;">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+      <span>Cut Audio</span>
+    </a>
+
+    <!-- Audio Mastering Studio Button -->
+    <a href="/audio/mastering" class="btn-asset-action" title="Smoke Mood Mastering Studio" style="text-decoration: none;">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a855f7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+      <span>Audio Mastering</span>
+    </a>
+
+    <!-- GDrive Import Button -->
+    <button type="button" class="btn-asset-action" data-open-modal="gdrive-audio-modal" title="Google Drive Import">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f43f5e" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span>GDrive</span>
+    </button>
+
+    <!-- Folder Baru Button -->
+    <button type="button" class="btn-asset-action" data-open-modal="new-audio-folder" title="Folder Baru">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+      <span>Folder Baru</span>
+    </button>
+
+    <!-- Upload Button Pink Persis StreamHib -->
+    <button type="button" class="btn-upload-audio-pink" data-open-modal="upload-audio" title="Upload Audio">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      <span>UPLOAD</span>
+    </button>
+  </div>
+</div>
+
+<!-- ── Breadcrumb Bar / Folder Selector (Persis StreamHib) ── -->
+<% if (_folderFilter) { %>
+  <!-- Breadcrumb Bar saat di dalam folder -->
+  <div class="asset-breadcrumb-bar" id="asset-breadcrumb-dropzone">
+    <div class="asset-breadcrumb-left">
+      <a href="/audio" class="btn-breadcrumb-back" title="Kembali ke Beranda Audio">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="19" y1="12" x2="5" y2="12"/>
+          <polyline points="12 19 5 12 12 5"/>
+        </svg>
+        <span>Kembali ke Beranda Audio</span>
+      </a>
+      <span class="breadcrumb-sep">/</span>
+      <span class="breadcrumb-current">
+        <% if (typeof currentFolder !== 'undefined' && currentFolder) { %>
+          <%= currentFolder.name %>
+        <% } else { %>
+          Folder
+        <% } %>
+      </span>
+    </div>
+    <div class="asset-breadcrumb-right">
+      <span class="breadcrumb-hint">(Tarik file ke sini untuk mengeluarkan dari folder)</span>
+    </div>
   </div>
 <% } else { %>
-  <div class="table-wrap card card-flush">
+  <!-- Folder Buttons saat di Beranda Audio (Ukuran seragam 205px) -->
+  <% if (typeof folders !== 'undefined' && folders && folders.length > 0) { %>
+    <div class="asset-folders-row">
+      <% folders.forEach(f => { %>
+        <a href="/audio?folder=<%= f.id %>" class="asset-folder-card <%= _folderFilter === String(f.id) ? 'active' : '' %>" data-folder-id="<%= f.id %>" title="<%= f.name %>">
+          <svg class="folder-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span class="folder-name"><%= f.name %></span>
+          <span class="btn-delete-folder" data-folder-id="<%= f.id %>" data-folder-name="<%= f.name %>" title="Hapus folder <%= f.name %>">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              <line x1="10" y1="11" x2="10" y2="17"/>
+              <line x1="14" y1="11" x2="14" y2="17"/>
+            </svg>
+          </span>
+        </a>
+      <% }); %>
+    </div>
+  <% } %>
+<% } %>
+
+<!-- ── Audio Content Area ── -->
+<% if (tracks.length === 0) { %>
+  <div class="asset-empty-dashed-box">
+    <span>Belum ada audio.</span>
+  </div>
+<% } else { %>
+  <!-- Grid View: Persis 100% Sesuai Screenshot Audio StreamHib -->
+  <div id="asset-grid-view" class="asset-video-grid asset-audio-grid">
+    <% tracks.forEach(t => { %>
+      <%
+        const sizeMb = t.size_bytes ? (t.size_bytes / (1024*1024)).toFixed(2) + ' MB' : '0.00 MB';
+      %>
+      <div class="streamhib-audio-card" draggable="true" data-id="<%= t.id %>" data-title="<%= t.title %>" data-size="<%= t.size_bytes || 0 %>" data-time="<%= new Date(t.created_at || 0).getTime() %>">
+        <!-- Top: Checkbox on Top-Left -->
+        <div class="sh-audio-card-top">
+          <label class="sh-checkbox-wrap" title="Pilih audio">
+            <input type="checkbox" class="sh-audio-select" value="<%= t.id %>" />
+            <span class="sh-checkmark"></span>
+          </label>
+          <!-- Top-Right: Delete Button (Muncul Saat Hover) -->
+          <button type="button" class="sh-audio-delete-btn" data-audio-id="<%= t.id %>" data-audio-title="<%= t.title %>" title="Hapus Audio">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              <line x1="10" y1="11" x2="10" y2="17"/>
+              <line x1="14" y1="11" x2="14" y2="17"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Center: Pink Circle Avatar with Music Note Icon -->
+        <div class="sh-audio-circle-wrap">
+          <div class="sh-audio-circle" data-open-modal="audio-preview" data-audio-src="/audio/<%= t.id %>/download" data-audio-title="<%= t.title %>" title="Putar audio">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"/>
+              <circle cx="6" cy="18" r="3"/>
+              <circle cx="18" cy="16" r="3"/>
+            </svg>
+          </div>
+        </div>
+
+        <!-- Title Centered -->
+        <div class="sh-audio-title" title="<%= t.title %>"><%= t.title %></div>
+
+        <!-- Size Pill Centered -->
+        <div class="sh-audio-size-pill">
+          <%= sizeMb %>
+        </div>
+
+        <!-- Bottom 3 Action Buttons (Play, Download, Edit) -->
+        <div class="sh-audio-actions-row">
+          <!-- 1. Play Button -->
+          <button type="button" class="sh-audio-action-btn"
+                  data-open-modal="audio-preview"
+                  data-audio-src="/audio/<%= t.id %>/download"
+                  data-audio-title="<%= t.title %>"
+                  title="Putar Audio">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <polygon points="10 8 16 12 10 16 10 8"/>
+            </svg>
+          </button>
+
+          <!-- 2. Download Button -->
+          <a href="/audio/<%= t.id %>/download" download="<%= t.filename || t.title %>" class="sh-audio-action-btn" title="Download Audio">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+          </a>
+
+          <!-- 3. Edit / Rename Button -->
+          <button type="button" class="sh-audio-action-btn"
+                  data-open-modal="rename-audio"
+                  data-audio-id="<%= t.id %>"
+                  data-audio-title="<%= t.title %>"
+                  title="Ubah Nama Audio">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    <% }); %>
+  </div>
+
+  <!-- Table View (Alternatif List, switchable) -->
+  <div id="asset-list-view" class="table-wrap card card-flush" style="display:none;margin-top:0.5rem;">
     <table class="table videos-table audio-table">
       <thead><tr>
         <th class="col-w-thumb"></th>
@@ -25,10 +259,10 @@
       </tr></thead>
       <tbody>
         <% tracks.forEach(t => { %>
-          <tr>
+          <tr data-title="<%= t.title %>">
             <td class="col-thumb">
               <button type="button" class="video-thumb-btn"
-                      style="background: var(--border); border-radius: 6px; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border: none; cursor: pointer; transition: background 0.2s;"
+                      style="background: #1c283c; border-radius: 6px; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border: none; cursor: pointer;"
                       data-open-modal="audio-preview"
                       data-audio-src="/audio/<%= t.id %>/download"
                       data-audio-title="<%= t.title %>"
@@ -41,114 +275,132 @@
               <div class="video-meta small muted">
                 <%= t.size_bytes ? (t.size_bytes / (1024 * 1024)).toFixed(1) + ' MB' : '-' %>
                 · <%= formatTime(t.created_at) %>
-                <% if (t.duration_seconds) { %>
-                  <% const dur = Math.round(t.duration_seconds); %>
-                  <% const m = Math.floor(dur / 60); %>
-                  <% const s = dur % 60; %>
-                  · <%= m %>m <%= s %>s
-                <% } %>
-                <% if (t.codec) { %>
-                  · <%= t.codec.toUpperCase() %><% if (t.channels) { %> (<%= t.channels === 1 ? 'mono' : 'stereo' %>)<% } %>
-                <% } %>
-                <% if (t.normalized) { %>
-                  · <span style="color:#22c55e; font-weight: 500;">✓ -14 LUFS</span>
+                · <%= (t.codec || 'MP3').toUpperCase() %>
+                <% const isOk = t.normalized || (t.integrated_lufs !== null && t.integrated_lufs >= -16.0 && t.integrated_lufs <= -12.0); %>
+                <% if (isOk) { %>
+                  · <span style="color:#22c55e; font-weight: 500;">✓ <%= t.integrated_lufs ? t.integrated_lufs.toFixed(1) : '-14' %> LUFS</span>
                 <% } %>
               </div>
             </td>
             <td>
               <% if (t.status === 'normalizing') { %>
-                <button type="button"
-                        class="badge badge-idle badge-btn"
-                        data-open-modal="audio-job-detail"
-                        data-audio-id="<%= t.id %>"
-                        data-audio-title="<%= t.title %>"
-                        title="Klik untuk detail">
+                <button type="button" class="badge badge-idle badge-btn" data-open-modal="audio-job-detail" data-audio-id="<%= t.id %>" data-audio-title="<%= t.title %>">
                   normalizing <span data-progress-badge-pct="<%= t.id %>">…</span>
                 </button>
               <% } else if (t.status === 'analyzing') { %>
-                <button type="button"
-                        class="badge badge-idle badge-btn"
-                        data-open-modal="audio-job-detail"
-                        data-audio-id="<%= t.id %>"
-                        data-audio-title="<%= t.title %>"
-                        title="Klik untuk detail">
+                <button type="button" class="badge badge-idle badge-btn" data-open-modal="audio-job-detail" data-audio-id="<%= t.id %>" data-audio-title="<%= t.title %>">
                   analyzing <span data-progress-badge-pct="<%= t.id %>">…</span>
                 </button>
               <% } else if (t.status === 'error') { %>
-                <button type="button"
-                        class="badge badge-error badge-btn"
-                        data-open-modal="audio-job-detail"
-                        data-audio-id="<%= t.id %>"
-                        data-audio-title="<%= t.title %>"
-                        title="Lihat log error">
-                  error
-                </button>
+                <span class="badge badge-error">error</span>
               <% } else { %>
-                <% if (t._readiness) { %>
-                  <% if (t._readiness.level === 'ready') { %>
-                    <span class="badge badge-running" title="<%= t._readiness.reasons.join(' · ') %>">✓ ready</span>
-                  <% } else if (t._readiness.level === 'ok') { %>
-                    <span class="badge badge-warn" title="<%= t._readiness.reasons.join(' · ') %>">⚠ suboptimal</span>
-                  <% } else if (t._readiness.level === 'needs-normalize') { %>
-                    <span class="badge badge-idle" title="<%= t._readiness.reasons.join(' · ') %>">⚠ needs normalize</span>
-                  <% } else { %>
-                    <span class="badge badge-running">ready</span>
-                  <% } %>
-                <% } else { %>
-                  <span class="badge badge-running">ready</span>
-                <% } %>
+                <span class="badge badge-success">ready</span>
               <% } %>
             </td>
             <td class="actions">
-              <!-- Info Button -->
-              <button type="button" class="btn-icon"
-                      data-open-modal="audio-detail"
-                      data-audio-id="<%= t.id %>"
-                      data-audio-title="<%= t.title %>"
-                      title="Detail Audio">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              <button type="button" class="btn-icon" data-open-modal="audio-detail" data-audio-id="<%= t.id %>" data-audio-title="<%= t.title %>" title="Detail Audio">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
               </button>
-
-              <!-- Normalize Button -->
-              <% if (t.status !== 'normalizing' && t.status !== 'analyzing' && !t.normalized) { %>
-                <form method="POST" action="/audio/<%= t.id %>/normalize" class="inline" title="Normalize loudness to -14 LUFS">
-                  <button type="submit" class="btn-icon" style="color:#f59e0b;">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-                  </button>
-                </form>
-              <% } %>
-
-              <!-- Rename Button -->
-              <button type="button" class="btn-icon"
-                      data-open-modal="rename-audio"
-                      data-audio-id="<%= t.id %>"
-                      data-audio-title="<%= t.title %>"
-                      title="Rename">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-              </button>
-
-              <!-- Download Button -->
               <a href="/audio/<%= t.id %>/download" class="btn-icon" title="Download" download>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               </a>
-
-              <!-- Delete Button -->
-              <form method="POST" action="/audio/<%= t.id %>/delete" class="inline"
-                    data-confirm="Hapus audio '<%= t.title %>'?"
-                    data-confirm-title="Hapus audio"
-                    data-confirm-action="Hapus"
-                    style="margin:0; display:inline;">
-                <button class="btn-icon btn-icon-danger" type="submit" title="Delete">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
+              <form method="POST" action="/audio/<%= t.id %>/delete" class="inline" data-confirm="Hapus audio '<%= t.title %>'?">
+                <button type="submit" class="btn-icon btn-icon-danger" title="Delete">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                 </button>
               </form>
             </td>
           </tr>
-        <% }) %>
+        <% }); %>
       </tbody>
     </table>
   </div>
+
+  <% if (typeof totalPages !== 'undefined' && totalPages > 1) {
+       const baseUrl = '/audio?' + (typeof currentFolder !== 'undefined' && currentFolder ? 'folder=' + currentFolder.id + '&' : '');
+       const pageUrl = (n) => baseUrl + 'page=' + n;
+       const windowSize = 2;
+       const pages = [];
+       for (let i = 1; i <= totalPages; i++) {
+         if (i === 1 || i === totalPages || (i >= page - windowSize && i <= page + windowSize)) {
+           pages.push(i);
+         } else if (pages[pages.length - 1] !== '...') {
+           pages.push('...');
+         }
+       }
+  %>
+    <div class="pagination">
+      <span class="small muted">Showing <%= (page - 1) * perPage + 1 %>–<%= Math.min(page * perPage, totalCount) %> of <%= totalCount %></span>
+      <div class="pagination-buttons">
+        <% if (page > 1) { %>
+          <a href="<%= pageUrl(page - 1) %>" class="btn btn-sm">← Prev</a>
+        <% } else { %>
+          <span class="btn btn-sm btn-disabled">← Prev</span>
+        <% } %>
+        <% pages.forEach(p => { %>
+          <% if (p === '...') { %>
+            <span class="page-ellipsis">…</span>
+          <% } else if (p === page) { %>
+            <span class="btn btn-sm btn-primary btn-disabled"><%= p %></span>
+          <% } else { %>
+            <a href="<%= pageUrl(p) %>" class="btn btn-sm"><%= p %></a>
+          <% } %>
+        <% }); %>
+        <% if (page < totalPages) { %>
+          <a href="<%= pageUrl(page + 1) %>" class="btn btn-sm">Next →</a>
+        <% } else { %>
+          <span class="btn btn-sm btn-disabled">Next →</span>
+        <% } %>
+      </div>
+    </div>
+  <% } %>
 <% } %>
+
+<!-- GDrive Dialog Modal -->
+<dialog id="gdrive-audio-modal" class="modal modal-sm">
+  <div class="modal-card">
+    <header class="modal-header">
+      <h2>Google Drive Import</h2>
+      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    </header>
+    <div style="padding: 1.5rem; text-align: center;">
+      <div style="width: 52px; height: 52px; border-radius: 50%; background: rgba(244, 63, 94, 0.15); display: inline-flex; align-items: center; justify-content: center; margin-bottom: 0.85rem;">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f43f5e" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+      </div>
+      <h3 style="color:#f8fafc; font-size: 1.05rem; margin-bottom: 0.4rem; font-weight: 600;">Import dari Google Drive</h3>
+      <p class="muted small" style="margin-bottom: 1.25rem; line-height: 1.5;">Masukkan link Google Drive publik atau direct download audio untuk diunduh langsung ke server AwanStream.</p>
+      <form method="POST" action="/audio/import-url" style="text-align: left;">
+        <% if (_folderFilter) { %><input type="hidden" name="folder_id" value="<%= _folderFilter %>" /><% } %>
+        <label style="font-size: 0.85rem; color: #94a3b8; display: block; margin-bottom: 0.4rem; font-weight: 500;">Link Google Drive / URL Audio</label>
+        <input type="url" name="url" placeholder="https://drive.google.com/file/d/..." required style="width: 100%; height: 40px; border-radius: 8px; background: #0b1322; border: 1px solid rgba(255,255,255,0.12); color: #fff; padding: 0 0.85rem; margin-bottom: 1rem; outline: none; font-size: 0.9rem;" />
+        <button type="submit" class="btn btn-primary" style="width: 100%; height: 40px; font-weight: 600; background:#e11d48; border-color:#e11d48;">Mulai Unduh ke Server</button>
+      </form>
+    </div>
+  </div>
+</dialog>
+
+<!-- Folder Baru Dialog Modal -->
+<dialog id="new-audio-folder" class="modal modal-sm">
+  <div class="modal-card">
+    <header class="modal-header">
+      <h2>Folder Baru</h2>
+      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    </header>
+    <form method="POST" action="/audio/folders/create">
+      <input type="hidden" name="type" value="audio">
+      <input type="hidden" name="redirect" value="/audio">
+      <div class="modal-body">
+        <label>Nama Folder
+          <input name="name" required placeholder="misal: Chill Music, EDM, Podcast">
+        </label>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" class="btn" data-close-modal>Batal</button>
+        <button type="submit" class="btn btn-primary" style="background:#e11d48; border-color:#e11d48;">Buat Folder</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
 
 <!-- Upload Audio Modal -->
 <dialog id="upload-audio" class="modal">
@@ -158,24 +410,27 @@
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
     <form method="POST" action="/audio/upload" enctype="multipart/form-data" id="upload-audio-form">
+      <% if (_folderFilter) { %>
+        <input type="hidden" name="folder_id" value="<%= _folderFilter %>">
+      <% } %>
       <div class="modal-body">
         <div class="grid-2">
           <label class="full">File
             <input type="file" name="audio" accept=".mp3,.m4a,.aac,.wav,.ogg,.opus,.flac,.wma,audio/*" required>
-            <span class="small muted">Max 2 GB. Format: MP3, M4A, AAC, WAV, OGG, OPUS, FLAC, WMA. Setelah di-upload, jalankan normalisasi manual di daftar lagu untuk meratakan tingkat kekerasan suara (loudness).</span>
+            <span class="small muted">Max 2 GB. Format: MP3, M4A, AAC, WAV, OGG, OPUS, FLAC, WMA.</span>
           </label>
           <label class="full">Title <span class="muted small">(opsional)</span>
             <input type="text" name="title" placeholder="Kosongkan untuk pakai nama file">
           </label>
         </div>
         <div id="upload-audio-progress" style="display:none; margin-top:12px;">
-          <div class="progress"><div class="progress-bar" id="upload-audio-bar" style="width:0%"></div></div>
+          <div class="progress"><div class="progress-bar" id="upload-audio-bar" style="width:0%; background:#e11d48;"></div></div>
           <div class="small muted" id="upload-audio-status">0%</div>
         </div>
       </div>
       <footer class="modal-footer">
         <button type="button" class="btn" data-close-modal id="upload-audio-cancel">Batal</button>
-        <button type="submit" class="btn btn-primary" id="upload-audio-submit">Upload</button>
+        <button type="submit" class="btn btn-primary" id="upload-audio-submit" style="background:#e11d48; border-color:#e11d48;">Upload</button>
       </footer>
     </form>
   </div>
@@ -196,7 +451,7 @@
       </div>
       <footer class="modal-footer">
         <button type="button" class="btn" data-close-modal>Batal</button>
-        <button type="submit" class="btn btn-primary">Save</button>
+        <button type="submit" class="btn btn-primary" style="background:#e11d48; border-color:#e11d48;">Save</button>
       </footer>
     </form>
   </div>
@@ -209,13 +464,13 @@
       <h2 id="preview-title">Preview Audio</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <div class="modal-body" style="background:var(--panel); padding: 1.5rem; border-radius:0 0 12px 12px">
+    <div class="modal-body" style="background:#0f172a; padding: 1.5rem; border-radius:0 0 12px 12px">
       <audio id="preview-player" controls style="width:100%; display:block">
         Your browser does not support the audio tag.
       </audio>
     </div>
     <footer class="modal-footer">
-      <button type="button" class="btn btn-primary" data-close-modal>Close</button>
+      <button type="button" class="btn btn-primary" data-close-modal style="background:#e11d48; border-color:#e11d48;">Close</button>
     </footer>
   </div>
 </dialog>
@@ -224,14 +479,13 @@
 <dialog id="audio-job-detail" class="modal modal-md">
   <div class="modal-card" style="max-height: 85vh; display: flex; flex-direction: column;">
     <header class="modal-header">
-      <h2 id="job-title">Normalize Detail</h2>
+      <div>
+        <h2 id="job-title" style="margin-bottom: 0.25rem;">Normalize Detail</h2>
+        <span id="job-badge" class="badge badge-idle">loading</span>
+      </div>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <div class="modal-body" style="flex: 1; overflow-y: auto; padding: 1.5rem;">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-        <div>Status: <span id="job-badge" class="badge">loading</span></div>
-      </div>
-      <label>Activity Log</label>
+    <div class="modal-body" style="flex:1; overflow-y:auto; padding: 1rem;">
       <pre id="job-log" class="code-block" style="background:#0f111a; color:#a6accd; padding:1rem; border-radius:6px; font-family:monospace; font-size:0.85rem; max-height: 250px; overflow-y: auto; white-space: pre-wrap; margin:0.5rem 0 0 0;"></pre>
     </div>
     <footer class="modal-footer" style="display: flex; gap: 8px; justify-content: flex-end; align-items: center;">
@@ -306,43 +560,198 @@
   </div>
 </dialog>
 
-<style>
-.audio-table .col-w-thumb {
-  width: 70px !important;
-}
-.audio-table th.col-w-actions,
-.audio-table td.actions {
-  text-align: right !important;
-}
-.detail-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 1rem;
-}
-.detail-item {
-  background: var(--panel, #1e2230);
-  border: 1px solid var(--border, #2d313f);
-  border-radius: 8px;
-  padding: 1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-.detail-label {
-  font-size: 0.8rem;
-  color: var(--muted, #8f9aa8);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-.detail-value {
-  font-size: 1.1rem;
-  font-weight: 600;
-  color: var(--text, #ffffff);
-}
-</style>
-
 <script>
 (function() {
+  // Grid / List View Toggle
+  var gridBtn = document.getElementById('btn-view-grid');
+  var listBtn = document.getElementById('btn-view-list');
+  var gridWrap = document.getElementById('asset-grid-view');
+  var listWrap = document.getElementById('asset-list-view');
+
+  function setView(mode) {
+    if (mode === 'list') {
+      if (gridWrap) gridWrap.style.display = 'none';
+      if (listWrap) listWrap.style.display = 'block';
+      if (gridBtn) gridBtn.classList.remove('active');
+      if (listBtn) listBtn.classList.add('active');
+    } else {
+      if (gridWrap) gridWrap.style.display = 'grid';
+      if (listWrap) listWrap.style.display = 'none';
+      if (gridBtn) gridBtn.classList.add('active');
+      if (listBtn) listBtn.classList.remove('active');
+    }
+    localStorage.setItem('awanstream_asset_audio_view', mode);
+  }
+
+  var saved = localStorage.getItem('awanstream_asset_audio_view') || 'grid';
+  setView(saved);
+
+  if (gridBtn) gridBtn.addEventListener('click', function () { setView('grid'); });
+  if (listBtn) listBtn.addEventListener('click', function () { setView('list'); });
+
+  // Instant Search filter
+  var searchInput = document.getElementById('audio-search-input');
+  if (searchInput) {
+    searchInput.addEventListener('input', function (e) {
+      var query = e.target.value.toLowerCase().trim();
+      document.querySelectorAll('.streamhib-audio-card, .audio-table tbody tr').forEach(function (el) {
+        var text = (el.dataset.title || el.textContent || '').toLowerCase();
+        el.style.display = (!query || text.includes(query)) ? '' : 'none';
+      });
+    });
+  }
+
+  // Drag & drop support for Breadcrumb Bar & Folder Cards
+  function moveAudio(audioId, targetFolderId) {
+    if (!audioId) return;
+
+    if (window.Swal) {
+      Swal.fire({
+        title: 'Memindahkan audio...',
+        text: 'Mohon tunggu sebentar',
+        allowOutsideClick: false,
+        didOpen: function () { Swal.showLoading(); },
+        background: '#1e293b',
+        color: '#fff'
+      });
+    }
+
+    var params = new URLSearchParams();
+    params.append('folder_id', (targetFolderId !== undefined && targetFolderId !== null) ? targetFolderId : '');
+    params.append('back', window.location.pathname + window.location.search);
+
+    fetch('/audio/' + audioId + '/move-folder', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Accept': 'application/json'
+      },
+      body: params.toString()
+    })
+    .then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      window.location.reload();
+    })
+    .catch(function (err) {
+      var form = document.createElement('form');
+      form.method = 'POST';
+      form.action = '/audio/' + audioId + '/move-folder';
+      var inpFolder = document.createElement('input');
+      inpFolder.type = 'hidden';
+      inpFolder.name = 'folder_id';
+      inpFolder.value = (targetFolderId !== undefined && targetFolderId !== null) ? targetFolderId : '';
+      var inpBack = document.createElement('input');
+      inpBack.type = 'hidden';
+      inpBack.name = 'back';
+      inpBack.value = window.location.pathname + window.location.search;
+      form.appendChild(inpFolder);
+      form.appendChild(inpBack);
+      document.body.appendChild(form);
+      form.submit();
+    });
+  }
+
+  // Breadcrumb dropzone (keluarkan dari folder)
+  var breadcrumbDrop = document.getElementById('asset-breadcrumb-dropzone');
+  if (breadcrumbDrop) {
+    breadcrumbDrop.addEventListener('dragenter', function (e) {
+      e.preventDefault();
+      breadcrumbDrop.classList.add('drag-over');
+    });
+    breadcrumbDrop.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (!breadcrumbDrop.classList.contains('drag-over')) {
+        breadcrumbDrop.classList.add('drag-over');
+      }
+    });
+    breadcrumbDrop.addEventListener('dragleave', function (e) {
+      if (!breadcrumbDrop.contains(e.relatedTarget)) {
+        breadcrumbDrop.classList.remove('drag-over');
+      }
+    });
+    breadcrumbDrop.addEventListener('drop', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      breadcrumbDrop.classList.remove('drag-over');
+      var audioId = e.dataTransfer.getData('text/plain');
+      if (audioId) {
+        moveAudio(audioId, '');
+      }
+    });
+  }
+
+  // Folder Cards dropzones (masukkan ke folder)
+  document.querySelectorAll('.asset-folder-card').forEach(function (folderCard) {
+    var targetFolderId = folderCard.dataset.folderId;
+
+    folderCard.addEventListener('dragenter', function (e) {
+      e.preventDefault();
+      folderCard.classList.add('drag-over');
+    });
+    folderCard.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (!folderCard.classList.contains('drag-over')) {
+        folderCard.classList.add('drag-over');
+      }
+    });
+    folderCard.addEventListener('dragleave', function (e) {
+      if (!folderCard.contains(e.relatedTarget)) {
+        folderCard.classList.remove('drag-over');
+      }
+    });
+    folderCard.addEventListener('drop', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      folderCard.classList.remove('drag-over');
+      var audioId = e.dataTransfer.getData('text/plain');
+      if (audioId) {
+        moveAudio(audioId, targetFolderId);
+      }
+    });
+  });
+
+  // Make audio cards draggable
+  document.querySelectorAll('.streamhib-audio-card').forEach(function (card) {
+    card.setAttribute('draggable', 'true');
+    card.addEventListener('dragstart', function (e) {
+      if (e.target.closest('button, a, input, select')) {
+        e.preventDefault();
+        return;
+      }
+      var audioId = card.dataset.id;
+      e.dataTransfer.setData('text/plain', audioId);
+      e.dataTransfer.effectAllowed = 'move';
+      card.classList.add('is-dragging');
+    });
+    card.addEventListener('dragend', function () {
+      card.classList.remove('is-dragging');
+      document.querySelectorAll('.asset-folder-card, #asset-breadcrumb-dropzone').forEach(function (el) {
+        el.classList.remove('drag-over');
+      });
+    });
+  });
+
+  // Sort select
+  var sortSelect = document.getElementById('audio-sort-select');
+  if (sortSelect) {
+    sortSelect.addEventListener('change', function () {
+      var val = sortSelect.value;
+      var container = document.getElementById('asset-grid-view');
+      if (!container) return;
+      var cards = Array.from(container.children);
+      cards.sort(function (a, b) {
+        if (val === 'az') return (a.dataset.title || '').localeCompare(b.dataset.title || '');
+        if (val === 'za') return (b.dataset.title || '').localeCompare(a.dataset.title || '');
+        if (val === 'size') return (Number(b.dataset.size) || 0) - (Number(a.dataset.size) || 0);
+        if (val === 'oldest') return (Number(a.dataset.time) || 0) - (Number(b.dataset.time) || 0);
+        return (Number(b.dataset.time) || 0) - (Number(a.dataset.time) || 0);
+      });
+      cards.forEach(function (c) { container.appendChild(c); });
+    });
+  }
+
   // XHR upload with progress bar.
   const form = document.getElementById('upload-audio-form');
   if (form) {
@@ -416,7 +825,7 @@
     });
 
     cancelBtn.addEventListener('click', (e) => {
-      if (!submit.disabled) return; // not uploading, default close
+      if (!submit.disabled) return;
       e.preventDefault();
       e.stopPropagation();
       cancelled = true;
@@ -427,14 +836,12 @@
       window.__closeModal(dlg);
     }, true);
 
-    // Prevent closing the modal when upload is in progress (ESC key)
     dlg.addEventListener('cancel', (e) => {
       if (submit.disabled) {
         e.preventDefault();
       }
     });
 
-    // Prevent closing the modal when upload is in progress (backdrop click or 'x' button)
     dlg.addEventListener('click', (e) => {
       if (submit.disabled) {
         const closeBtn = e.target.closest('[data-close-modal]');
@@ -458,7 +865,7 @@
     });
   }
 
-  // Rename modal — populate from data attributes.
+  // Rename modal
   document.addEventListener('modal:before-open', (e) => {
     if (e.detail.id !== 'rename-audio') return;
     const btn = e.detail.trigger;
@@ -594,7 +1001,6 @@
       const audioId = btn.dataset.audioId;
       detailDlg.querySelector('#detail-title').textContent = btn.dataset.audioTitle || 'Detail Audio';
       
-      // Set loading
       detailDlg.querySelectorAll('.detail-value').forEach(el => el.textContent = 'Loading...');
       
       try {
@@ -658,6 +1064,163 @@
     });
   }
 })();
+
+  // Delete folder button click handler
+  document.querySelectorAll('.btn-delete-folder').forEach(function (btn) {
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var folderId = btn.getAttribute('data-folder-id');
+      var folderName = btn.getAttribute('data-folder-name') || 'Folder';
+      var isAudio = window.location.pathname.startsWith('/audio');
+      var postUrl = isAudio ? ('/audio/folders/' + folderId + '/delete') : ('/videos/folders/' + folderId + '/delete');
+
+      var doDelete = function () {
+        fetch(postUrl, {
+          method: 'POST',
+          headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ redirect: window.location.pathname })
+        }).then(function (res) {
+          if (res.ok) {
+            if (window.Swal) {
+              Swal.fire({
+                icon: 'success',
+                title: 'Berhasil',
+                text: 'Folder ' + folderName + ' berhasil dihapus',
+                timer: 1000,
+                showConfirmButton: false,
+                background: '#182438',
+                color: '#ffffff'
+              }).then(function () {
+                window.location.href = window.location.pathname;
+              });
+            } else {
+              window.location.href = window.location.pathname;
+            }
+          } else {
+            // Form fallback
+            var form = document.createElement('form');
+            form.method = 'POST';
+            form.action = postUrl;
+            var redir = document.createElement('input');
+            redir.type = 'hidden';
+            redir.name = 'redirect';
+            redir.value = window.location.pathname;
+            form.appendChild(redir);
+            document.body.appendChild(form);
+            form.submit();
+          }
+        }).catch(function () {
+          var form = document.createElement('form');
+          form.method = 'POST';
+          form.action = postUrl;
+          document.body.appendChild(form);
+          form.submit();
+        });
+      };
+
+      if (window.Swal) {
+        Swal.fire({
+          title: 'Hapus Folder?',
+          html: 'Folder <b>' + folderName + '</b> akan dihapus.<br><small style="color:#94a3b8">File di dalamnya akan dipindahkan keluar folder (tidak ikut terhapus).</small>',
+          icon: 'warning',
+          showCancelButton: true,
+          confirmButtonColor: '#ef4444',
+          cancelButtonColor: '#334155',
+          confirmButtonText: 'Ya, Hapus Folder',
+          cancelButtonText: 'Batal',
+          background: '#182438',
+          color: '#ffffff'
+        }).then(function (result) {
+          if (result.isConfirmed) {
+            doDelete();
+          }
+        });
+      } else {
+        if (confirm('Hapus folder "' + folderName + '"? File di dalamnya akan dipindahkan keluar folder.')) {
+          doDelete();
+        }
+      }
+    });
+  });
+
+
+  // Audio card hover delete button click handler
+  document.querySelectorAll('.sh-audio-delete-btn').forEach(function (btn) {
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var id = btn.getAttribute('data-audio-id');
+      var title = btn.getAttribute('data-audio-title') || 'Audio';
+
+      var doDelete = function () {
+        fetch('/audio/' + id + '/delete', {
+          method: 'POST',
+          headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ redirect: window.location.href })
+        }).then(function (res) {
+          if (res.ok) {
+            if (window.Swal) {
+              Swal.fire({
+                icon: 'success',
+                title: 'Berhasil',
+                text: 'Audio "' + title + '" berhasil dihapus',
+                timer: 1000,
+                showConfirmButton: false,
+                background: '#182438',
+                color: '#ffffff'
+              }).then(function () {
+                window.location.reload();
+              });
+            } else {
+              window.location.reload();
+            }
+          } else {
+            var form = document.createElement('form');
+            form.method = 'POST';
+            form.action = '/audio/' + id + '/delete';
+            var redir = document.createElement('input');
+            redir.type = 'hidden';
+            redir.name = 'redirect';
+            redir.value = window.location.href;
+            form.appendChild(redir);
+            document.body.appendChild(form);
+            form.submit();
+          }
+        }).catch(function () {
+          var form = document.createElement('form');
+          form.method = 'POST';
+          form.action = '/audio/' + id + '/delete';
+          document.body.appendChild(form);
+          form.submit();
+        });
+      };
+
+      if (window.Swal) {
+        Swal.fire({
+          title: 'Hapus Audio?',
+          html: 'Apakah Anda yakin ingin menghapus <b>"' + title + '"</b>?',
+          icon: 'warning',
+          showCancelButton: true,
+          confirmButtonColor: '#ef4444',
+          cancelButtonColor: '#334155',
+          confirmButtonText: 'Ya, Hapus',
+          cancelButtonText: 'Batal',
+          background: '#182438',
+          color: '#ffffff'
+        }).then(function (result) {
+          if (result.isConfirmed) {
+            doDelete();
+          }
+        });
+      } else {
+        if (confirm('Hapus audio "' + title + '"?')) {
+          doDelete();
+        }
+      }
+    });
+  });
+
 </script>
 
 <%- include('partials/footer') %>

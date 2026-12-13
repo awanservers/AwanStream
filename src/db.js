@@ -7,6 +7,8 @@ if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
 
 const db = new Database(path.join(dbDir, 'awanstream.db'));
 db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
 
 function ensureSchema() {
   db.exec(`
@@ -63,6 +65,8 @@ function ensureSchema() {
       name TEXT NOT NULL,
       loop_playlist INTEGER NOT NULL DEFAULT 1,
       shuffle INTEGER NOT NULL DEFAULT 0,
+      type TEXT NOT NULL DEFAULT 'video',
+      user_id INTEGER DEFAULT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -73,6 +77,37 @@ function ensureSchema() {
       position INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
       FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS playlist_audio_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      playlist_id INTEGER NOT NULL,
+      audio_id INTEGER NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
+      FOREIGN KEY (audio_id) REFERENCES audio_tracks(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS playlist_title_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      playlist_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      tags TEXT DEFAULT '',
+      position INTEGER NOT NULL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS playlist_thumbnail_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      playlist_id INTEGER NOT NULL,
+      image_id INTEGER,
+      custom_title TEXT,
+      position INTEGER NOT NULL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
+      FOREIGN KEY (image_id) REFERENCES images(id) ON DELETE SET NULL
     );
 
     CREATE TABLE IF NOT EXISTS stream_history (
@@ -92,6 +127,20 @@ function ensureSchema() {
     CREATE TABLE IF NOT EXISTS folders (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT 'video',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    
+    CREATE TABLE IF NOT EXISTS images (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      width INTEGER DEFAULT 0,
+      height INTEGER DEFAULT 0,
+      mime_type TEXT,
+      folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -107,6 +156,7 @@ function ensureSchema() {
       channels INTEGER,                 -- 1 = mono, 2 = stereo
       status TEXT NOT NULL DEFAULT 'uploaded', -- uploaded | downloading | error
       last_error TEXT,
+      folder_id INTEGER,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -140,7 +190,23 @@ function ensureSchema() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT
+    );
   `);
+
+  // Seed default AI settings
+  try {
+    const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
+    insertSetting.run('ai_provider', 'gemini');
+    insertSetting.run('ai_base_url', 'https://generativelanguage.googleapis.com');
+    insertSetting.run('ai_api_key', '');
+    insertSetting.run('ai_model', 'gemini-1.5-flash');
+  } catch (err) {
+    console.error('Error seeding AI settings:', err);
+  }
 
   // Lightweight migrations: add encode-related columns to existing installs.
   const cols = db.prepare('PRAGMA table_info(streams)').all().map((c) => c.name);
@@ -157,6 +223,10 @@ function ensureSchema() {
   add('audio_id', 'INTEGER', 'NULL');
   add('audio_volume', 'TEXT', "'0.3'");
   add('audio_mode', 'TEXT', "'mix'");
+  add('title_playlist_id', 'INTEGER', 'NULL');
+  add('thumbnail_playlist_id', 'INTEGER', 'NULL');
+  add('channel_name', 'TEXT', 'NULL');
+  add('category', 'TEXT', "'Music'");
 
   const vcols = db.prepare('PRAGMA table_info(videos)').all().map((c) => c.name);
   const addv = (name, type, def) => {
@@ -184,6 +254,18 @@ function ensureSchema() {
   if (!pcols.includes('shuffle')) {
     db.exec(`ALTER TABLE playlists ADD COLUMN shuffle INTEGER NOT NULL DEFAULT 0`);
   }
+  if (!pcols.includes('type')) {
+    db.exec(`ALTER TABLE playlists ADD COLUMN type TEXT NOT NULL DEFAULT 'video'`);
+  }
+  if (!pcols.includes('user_id')) {
+    db.exec(`ALTER TABLE playlists ADD COLUMN user_id INTEGER DEFAULT NULL`);
+  }
+
+  // Folders migrations: folder type (video or audio)
+  const fcols = db.prepare('PRAGMA table_info(folders)').all().map((c) => c.name);
+  if (!fcols.includes('type')) {
+    db.exec(`ALTER TABLE folders ADD COLUMN type TEXT NOT NULL DEFAULT 'video'`);
+  }
 
   // Audio tracks migrations: loudness metadata (EBU R128 / ITU BS.1770).
   const acols = db.prepare('PRAGMA table_info(audio_tracks)').all().map((c) => c.name);
@@ -197,7 +279,70 @@ function ensureSchema() {
   adda('loudness_range', 'REAL', 'NULL');      // measured LRA (LU)
   adda('normalized', 'INTEGER NOT NULL', '0'); // 1 if file has been loudness-normalized
   adda('status_log', 'TEXT', 'NULL');          // normalization log for real-time progress modal
+  adda('folder_id', 'INTEGER', 'NULL');
+  adda('ai_analysis', 'TEXT', 'NULL');
 
+  // Schedules migrations.
+  const scols = db.prepare('PRAGMA table_info(schedules)').all().map((c) => c.name);
+  const addsc = (name, type, def) => {
+    if (!scols.includes(name)) {
+      db.exec(`ALTER TABLE schedules ADD COLUMN ${name} ${type} DEFAULT ${def}`);
+    }
+  };
+  addsc('schedule_type', 'TEXT NOT NULL', "'daily'");
+  addsc('daily_time_start', 'TEXT', 'NULL');
+  addsc('daily_time_stop', 'TEXT', 'NULL');
+  addsc('mode_duration', 'TEXT', "'fixed'");
+  addsc('duration_hours', 'REAL', 'NULL');
+  addsc('repeat_days', 'TEXT', 'NULL');
+  addsc('date_range_start', 'TEXT', 'NULL');
+  addsc('date_range_end', 'TEXT', 'NULL');
+  addsc('playlist_pattern', 'TEXT', "'all'");
+  addsc('paused', 'INTEGER NOT NULL', '0');
+  addsc('auto_youtube_event', 'INTEGER NOT NULL', '0');
+  addsc('is_ai_content', 'INTEGER NOT NULL', '1');
+  addsc('use_asset_rotation', 'INTEGER NOT NULL', '0');
+  addsc('asset_rotation_mode', 'TEXT', "'sequential'");
+  addsc('youtube_template', 'TEXT', 'NULL');
+  addsc('youtube_title', 'TEXT', 'NULL');
+  addsc('youtube_description', 'TEXT', 'NULL');
+  addsc('youtube_tags', 'TEXT', 'NULL');
+  addsc('default_description', 'TEXT', 'NULL');
+  addsc('default_tags', 'TEXT', 'NULL');
+  addsc('privacy', 'TEXT', "'public'");
+  addsc('unlist_replay_after', 'INTEGER NOT NULL', '0');
+  addsc('smart_stop_viewers', 'INTEGER NOT NULL', '0');
+  addsc('pola_cepat', 'TEXT', "'1_video_1_audio'");
+  addsc('mode_video', 'TEXT', "'sequential'");
+  addsc('mode_audio', 'TEXT', "'sequential'");
+  addsc('video_audio_source', 'TEXT', "'mute'");
+  addsc('subset_video_count', 'INTEGER NOT NULL', '0');
+  addsc('subset_audio_count', 'INTEGER NOT NULL', '0');
+  addsc('subset_mode', 'TEXT', "'sequential'");
+
+  // YouTube accounts migrations
+  const ytcols = db.prepare('PRAGMA table_info(youtube_accounts)').all().map((c) => c.name);
+  const addyt = (name, type, def) => {
+    if (!ytcols.includes(name)) {
+      db.exec(`ALTER TABLE youtube_accounts ADD COLUMN ${name} ${type} DEFAULT ${def}`);
+    }
+  };
+  addyt('thumbnail_url', 'TEXT', 'NULL');
+  addyt('subscriber_count', 'INTEGER NOT NULL', '0');
+  addyt('video_count', 'INTEGER NOT NULL', '0');
+  addyt('view_count', 'INTEGER NOT NULL', '0');
+  addyt('custom_url', 'TEXT', 'NULL');
+
+  db.exec(`CREATE TABLE IF NOT EXISTS youtube_templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    description TEXT,
+    tags TEXT,
+    category_id TEXT DEFAULT '10',
+    privacy TEXT DEFAULT 'public',
+    is_ai_content INTEGER DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
   // Users migrations: track last successful login for the profile page.
   const ucols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   const addu = (name, type, def) => {
@@ -221,6 +366,12 @@ function ensureSchema() {
       WHERE audio_id IS NOT NULL
       AND audio_id NOT IN (SELECT id FROM audio_tracks)`).run();
   } catch (_) { /* audio_tracks table might not exist yet on first run */ }
+
+  // Set existing folders that contain audio tracks to type 'audio'
+  try {
+    db.prepare(`UPDATE folders SET type = 'audio'
+      WHERE id IN (SELECT DISTINCT folder_id FROM audio_tracks WHERE folder_id IS NOT NULL)`).run();
+  } catch (_) {}
 }
 
 module.exports = { db, ensureSchema };

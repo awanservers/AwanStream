@@ -41,7 +41,7 @@ router.get('/', (req, res) => {
 
   const totalPages = Math.max(1, Math.ceil(totalCount / perPage));
 
-  const folders = db.prepare('SELECT * FROM folders ORDER BY name ASC').all();
+  const folders = db.prepare("SELECT * FROM folders WHERE type='video' ORDER BY name ASC").all();
   const youtubeConnected = !!youtubeManager.getAccount();
 
   // Annotate each loop video with its latest YouTube upload state (if any).

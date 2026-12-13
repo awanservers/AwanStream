@@ -240,7 +240,7 @@ function getProgress(jobId) {
 
 function isRunning(jobId) { return jobs.has(jobId); }
 
-async function start(rawUrl, title) {
+async function start(rawUrl, title, folderId = null) {
   const url = parseImportUrl(rawUrl).toString();
   const source = detectSource(url);
   const jobId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -279,9 +279,9 @@ async function start(rawUrl, title) {
 
   // Insert DB row immediately so user sees it in the list.
   const videoTitle = (title || filename).trim();
-  const insert = db.prepare(`INSERT INTO videos (title, filename, size_bytes, status)
-    VALUES (?, ?, 0, 'downloading')`)
-    .run(videoTitle, destFilename);
+  const insert = db.prepare(`INSERT INTO videos (title, filename, size_bytes, status, folder_id)
+    VALUES (?, ?, 0, 'downloading', ?)`)
+    .run(videoTitle, destFilename, folderId ? Number(folderId) : null);
   const videoId = insert.lastInsertRowid;
 
   // Run download in background.
@@ -319,6 +319,10 @@ async function start(rawUrl, title) {
         WHERE id=?`)
         .run(stats.size, info.duration, info.width, info.height, info.fps,
           info.audioCodec ? 1 : 0, info.gopSeconds, info.videoBitrateKbps, videoId);
+      try {
+        const thumb = transcoder.generateThumbnail(destPath, videoId);
+        if (thumb) db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, videoId);
+      } catch (_) {}
       progress.status = 'done';
       progress.percent = 100;
     } catch (err) {
@@ -344,4 +348,51 @@ function reconcileOnBoot() {
     WHERE status='downloading'`).run();
 }
 
-module.exports = { start, getProgress, isRunning, detectSource, reconcileOnBoot };
+async function downloadFileToDir(rawUrl, targetDir, defaultExt = '.bin') {
+  const url = parseImportUrl(rawUrl).toString();
+  maxDownloadBytes();
+  if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+  const source = detectSource(url);
+  let filename = null;
+  if (source === 'gdrive') {
+    const fid = extractGDriveFileId(url);
+    if (!fid) throw new Error('Invalid Google Drive URL');
+    filename = await fetchGDriveFilename(fid) || `gdrive_${fid}${defaultExt}`;
+  } else if (source === 'mega') {
+    filename = `mega_${Date.now()}${defaultExt}`;
+  } else if (source === 'mediafire') {
+    if (!extractMediaFireKey(url)) throw new Error('Invalid MediaFire URL');
+    filename = `mediafire_${Date.now()}${defaultExt}`;
+  } else {
+    const urlPath = new URL(url).pathname;
+    filename = path.basename(decodeURIComponent(urlPath)) || `download_${Date.now()}${defaultExt}`;
+  }
+  if (!path.extname(filename) && defaultExt) {
+    filename += defaultExt;
+  }
+  const safe = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const destFilename = `${Date.now()}_${safe}`;
+  const destPath = path.join(targetDir, destFilename);
+
+  try {
+    if (source === 'gdrive') {
+      await downloadGDrive(extractGDriveFileId(url), destPath);
+    } else if (source === 'mega') {
+      await downloadMega(url, destPath);
+    } else if (source === 'mediafire') {
+      const key = extractMediaFireKey(url);
+      if (!key) throw new Error('Invalid MediaFire URL');
+      await downloadMediaFire(key, destPath);
+    } else {
+      await downloadDirect(url, destPath);
+    }
+    const stats = fs.statSync(destPath);
+    const title = path.parse(filename).name || filename;
+    return { filename, destFilename, destPath, size: stats.size, title };
+  } catch (err) {
+    if (fs.existsSync(destPath)) try { fs.unlinkSync(destPath); } catch (_) {}
+    throw err;
+  }
+}
+
+module.exports = { start, downloadFileToDir, getProgress, isRunning, detectSource, reconcileOnBoot };

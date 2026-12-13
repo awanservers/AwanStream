@@ -21,6 +21,7 @@ const fs = require('fs');
 const { db } = require('./db');
 const transcoder = require('./transcoder');
 const audioManager = require('./audioManager');
+const { terminateProcess } = require('./processUtils');
 
 const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
 const logsDir = path.join(__dirname, '..', 'logs');
@@ -38,6 +39,7 @@ if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
 // }
 const jobs = new Map();
 let nextJobId = Date.now();
+let isShuttingDown = false;
 
 // Parse "HH:MM:SS.xx" → seconds (float).
 function parseTime(s) {
@@ -105,6 +107,7 @@ function getProgress(jobId) {
  * @returns {{ jobId: string, outputVideoId: number, outputFilename: string, mode: string }}
  */
 function start(sourceVideoId, targetSeconds, title, options = {}) {
+  if (isShuttingDown) throw new Error('Looper is shutting down');
   const src = db.prepare('SELECT * FROM videos WHERE id=?').get(Number(sourceVideoId));
   if (!src) throw new Error('Source video not found');
 
@@ -239,6 +242,7 @@ function start(sourceVideoId, targetSeconds, title, options = {}) {
     audioVolume,
     audioMode,
   };
+  jobState.ctx = ctx;
 
   if (smooth) {
     runSmoothPhase1(ctx);
@@ -646,6 +650,10 @@ function cancel(jobId) {
   if (!j) return false;
   j.cancelRequested = true;
   try { if (j.process) j.process.kill('SIGTERM'); } catch (_) {}
+  const killTimer = setTimeout(() => {
+    try { if (j.process && !j.process.killed) j.process.kill('SIGKILL'); } catch (_) {}
+  }, 1000);
+  if (typeof killTimer.unref === 'function') killTimer.unref();
   return true;
 }
 
@@ -706,6 +714,40 @@ function probeHasAudio(filePath) {
   }
 }
 
+async function shutdown() {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+
+  const entries = Array.from(jobs.entries());
+  await Promise.allSettled(entries.map(async ([jobId, j]) => {
+    try {
+      j.cancelRequested = true;
+      if (j.process) {
+        await terminateProcess(j.process, { sigtermTimeout: 2000, sigkillTimeout: 1000 });
+      }
+      if (j.ctx) {
+        if (j.ctx.seamlessPath && fs.existsSync(j.ctx.seamlessPath)) {
+          try { fs.unlinkSync(j.ctx.seamlessPath); } catch (_) {}
+        }
+        if (j.ctx.outPath && fs.existsSync(j.ctx.outPath)) {
+          try { fs.unlinkSync(j.ctx.outPath); } catch (_) {}
+        }
+        if (j.ctx.logStream && !j.ctx.logStream.destroyed) {
+          try { j.ctx.logStream.end(); } catch (_) {}
+        }
+        if (j.ctx.outputVideoId) {
+          try {
+            db.prepare("UPDATE videos SET status='error', last_error='loop cancelled: server shutdown' WHERE id=?").run(j.ctx.outputVideoId);
+          } catch (_) {}
+        }
+      }
+    } catch (_) {
+    } finally {
+      jobs.delete(jobId);
+    }
+  }));
+}
+
 module.exports = {
   start,
   cancel,
@@ -716,4 +758,5 @@ module.exports = {
   reconcileOnBoot,
   tailLog,
   roundUpToLoopSafeTarget,
+  shutdown,
 };

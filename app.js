@@ -13,11 +13,15 @@ const downloader = require('./src/downloader');
 const scheduler = require('./src/scheduler');
 const looper = require('./src/looper');
 const audioManager = require('./src/audioManager');
+const audioNormalizerService = require('./src/services/audioNormalizerService');
+const audioCutService = require('./src/services/audioCutService');
+const audioMasteringService = require('./src/services/audioMasteringService');
 const youtubeManager = require('./src/youtubeManager');
 const youtubeUploader = require('./src/youtubeUploader');
 const chunkUpload = require('./src/chunkUpload');
 const bandwidthManager = require('./src/bandwidthManager');
 const { requireAuth, injectUser } = require('./src/auth');
+const { toClientStream } = require('./src/streamKeyMask');
 
 const authRoutes = require('./src/routes/auth');
 const videoRoutes = require('./src/routes/videos');
@@ -27,9 +31,11 @@ const playlistRoutes = require('./src/routes/playlists');
 const historyRoutes = require('./src/routes/history');
 const looperRoutes = require('./src/routes/looper');
 const audioRoutes = require('./src/routes/audio');
+const imageRoutes = require('./src/routes/images');
 const youtubeRoutes = require('./src/routes/youtube');
 const profileRoutes = require('./src/routes/profile');
 const userRoutes = require('./src/routes/users');
+const clipperRoutes = require('./src/routes/clipper');
 
 ensureSchema();
 streamManager.reconcileOnBoot();
@@ -117,6 +123,7 @@ app.use(express.urlencoded({ extended: true }));
 // Uploads (videos, thumbnails, audio) require authentication — accessed via
 // protected routes like /videos/:id/file, /videos/:id/thumb, /audio/:id/download.
 app.use('/css', express.static(path.join(__dirname, 'public', 'css')));
+app.use('/js', express.static(path.join(__dirname, 'public', 'js')));
 
 const dbDir = path.join(__dirname, 'db');
 if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
@@ -221,8 +228,11 @@ app.get('/', requireAuth, (req, res) => {
   const readyCount   = db.prepare("SELECT COUNT(*) c FROM videos WHERE status='ready'").get().c;
   const streamCount  = db.prepare('SELECT COUNT(*) c FROM streams').get().c;
   const runningCount = db.prepare("SELECT COUNT(*) c FROM streams WHERE status='running'").get().c;
+  const idleCount    = db.prepare("SELECT COUNT(*) c FROM streams WHERE status='idle'").get().c;
   const pendingSchedules = db.prepare("SELECT COUNT(*) c FROM schedules WHERE status='pending'").get().c;
   const historyCount = db.prepare('SELECT COUNT(*) c FROM stream_history').get().c;
+  const audioCount   = db.prepare('SELECT COUNT(*) c FROM audio_tracks').get().c;
+  const playlistCount = db.prepare('SELECT COUNT(*) c FROM playlists').get().c;
 
   // Total disk usage of uploaded files (sum of size_bytes).
   const totalBytes = db.prepare('SELECT COALESCE(SUM(size_bytes),0) s FROM videos').get().s;
@@ -234,7 +244,7 @@ app.get('/', requireAuth, (req, res) => {
     LEFT JOIN videos v ON v.id=s.video_id
     LEFT JOIN playlists p ON p.id=s.playlist_id
     ORDER BY s.created_at DESC LIMIT 5
-  `).all();
+  `).all().map(toClientStream); // never hand the raw stream_key to a view
 
   // Next pending schedule.
   const nextSchedule = db.prepare(`
@@ -272,8 +282,9 @@ app.get('/', requireAuth, (req, res) => {
   const bandwidth = bandwidthManager.getMonthlyUsage();
 
   res.render('dashboard', {
-    videoCount, readyCount, streamCount, runningCount,
+    videoCount, readyCount, streamCount, runningCount, idleCount,
     pendingSchedules, historyCount, totalBytes, recentStreams, nextSchedule,
+    audioCount, playlistCount,
     system: { cpuPercent, cpuCount, loadAvg, totalMem, usedMem, memPercent, uptime, disk, bandwidth },
   });
 });
@@ -442,8 +453,20 @@ app.get('/api/events', requireAuth, (req, res) => {
     return { cpuPercent, cpuCount, loadAvg, totalMem, usedMem, memPercent, uptime, disk, net, bandwidth };
   }
 
+  // SSE payload allowlist. This channel carries system metrics only — no
+  // stream rows, and therefore never a stream_key. Anything not listed here is
+  // dropped before it is written to the wire, so a future change to getStats()
+  // cannot accidentally leak extra fields to the browser.
+  const SSE_ALLOWED_FIELDS = [
+    'cpuPercent', 'cpuCount', 'loadAvg', 'totalMem', 'usedMem', 'memPercent',
+    'uptime', 'disk', 'net', 'bandwidth',
+  ];
   function send(data) {
-    try { res.write(`data: ${JSON.stringify(data)}\n\n`); } catch (_) {}
+    const safe = {};
+    for (const k of SSE_ALLOWED_FIELDS) {
+      if (data && Object.prototype.hasOwnProperty.call(data, k)) safe[k] = data[k];
+    }
+    try { res.write(`data: ${JSON.stringify(safe)}\n\n`); } catch (_) {}
   }
 
   // Send immediately (first sample has no net delta yet — will populate on 2nd tick).
@@ -468,9 +491,11 @@ app.use('/playlists', requireAuth, playlistRoutes);
 app.use('/history', requireAuth, historyRoutes);
 app.use('/looper', requireAuth, looperRoutes);
 app.use('/audio', requireAuth, audioRoutes);
+app.use('/images', requireAuth, imageRoutes);
 app.use('/youtube', requireAuth, youtubeRoutes);
 app.use('/profile', requireAuth, profileRoutes);
 app.use('/users', requireAuth, userRoutes);
+app.use('/videos/clipper', requireAuth, clipperRoutes);
 
 app.use((err, req, res, _next) => {
   console.error(err);
@@ -497,18 +522,72 @@ server.requestTimeout = 0;            // disable; chunked upload handles stalls
 server.headersTimeout = 120 * 1000;   // 2 min for slow first byte
 server.keepAliveTimeout = 75 * 1000;  // 75 s — beats most reverse proxies' 60 s
 
-// Graceful shutdown: stop accepting new connections, let in-flight finish.
-function shutdown(signal) {
-  console.log(`\n[${signal}] shutting down…`);
-  server.close((err) => {
-    if (err) console.error('server.close error:', err);
-    process.exit(err ? 1 : 0);
-  });
-  // Hard exit if shutdown takes too long (stuck FFmpeg children, etc.).
-  setTimeout(() => {
-    console.warn('shutdown timeout (10s), forcing exit');
+// Graceful shutdown: stop scheduler, stop HTTP server, cleanly terminate all
+// FFmpeg child processes across services, close SQLite database, and exit.
+let isAppShuttingDown = false;
+async function shutdown(signal) {
+  if (isAppShuttingDown) return;
+  isAppShuttingDown = true;
+  console.log(`\n[${signal}] Initiating graceful shutdown...`);
+
+  // Hard exit fallback if shutdown takes too long (10s)
+  const forceExitTimer = setTimeout(() => {
+    console.warn('[shutdown] Shutdown timeout (10s), forcing process.exit(1)');
     process.exit(1);
-  }, 10000).unref();
+  }, 10000);
+  if (typeof forceExitTimer.unref === 'function') forceExitTimer.unref();
+
+  // 1. Stop scheduler interval
+  try {
+    if (scheduler && typeof scheduler.stop === 'function') {
+      scheduler.stop();
+    }
+  } catch (err) {
+    console.error('[shutdown] Error stopping scheduler:', err);
+  }
+
+  // 2. Stop accepting new HTTP connections
+  await new Promise((resolve) => {
+    server.close((err) => {
+      if (err) console.error('[shutdown] server.close error:', err);
+      resolve();
+    });
+  });
+
+  // 3. Gracefully stop all child processes across all services
+  const serviceShutdowns = [
+    { name: 'streamManager', fn: () => streamManager.shutdown && streamManager.shutdown() },
+    { name: 'transcoder', fn: () => transcoder.shutdown && transcoder.shutdown() },
+    { name: 'looper', fn: () => looper.shutdown && looper.shutdown() },
+    { name: 'audioManager', fn: () => audioManager.shutdown && audioManager.shutdown() },
+    { name: 'audioNormalizerService', fn: () => audioNormalizerService.shutdown && audioNormalizerService.shutdown() },
+    { name: 'audioCutService', fn: () => audioCutService.shutdown && audioCutService.shutdown() },
+    { name: 'audioMasteringService', fn: () => audioMasteringService.shutdown && audioMasteringService.shutdown() },
+    { name: 'clipperRoutes', fn: () => clipperRoutes.shutdown && clipperRoutes.shutdown() },
+  ];
+
+  await Promise.allSettled(serviceShutdowns.map(async ({ name, fn }) => {
+    try {
+      if (typeof fn === 'function') {
+        await fn();
+      }
+    } catch (err) {
+      console.error(`[shutdown] Error shutting down ${name}:`, err);
+    }
+  }));
+
+  // 4. Safely close database connection
+  try {
+    if (db && typeof db.close === 'function') {
+      db.close();
+    }
+  } catch (err) {
+    console.error('[shutdown] Error closing database:', err);
+  }
+
+  clearTimeout(forceExitTimer);
+  console.log('[shutdown] Graceful shutdown completed cleanly.');
+  process.exit(0);
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT',  () => shutdown('SIGINT'));

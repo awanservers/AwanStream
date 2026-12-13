@@ -3,59 +3,97 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { db } = require('./db');
+const { createLogRedactor } = require('./stream/logRedactor');
+const { createHistoryService } = require('./stream/historyService');
+const { createRetryPolicy } = require('./stream/retryPolicy');
+const { createHealthMonitor } = require('./stream/healthMonitor');
+const { cleanupStreamEntry, createMuxingEngine } = require('./stream/muxingEngine');
+const { terminateProcess } = require('./processUtils');
 
 const logsDir = path.join(__dirname, '..', 'logs');
+const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
 if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
 
-// streamId -> { process, logStream, lastActivity }
-const running = new Map();
-
-// Auto-retry state
+// Shared single source of truth for stream runtime & retry state
+const running = new Map();          // streamId -> { process, logStream, lastActivity, ... }
 const retryCount = new Map();       // streamId -> number
+const retryTimers = new Map();      // streamId -> Timeout
 const retryStopped = new Set();     // streamIds where user explicitly stopped (no retry)
-const MAX_RETRIES = 5;
-const BASE_RETRY_DELAY = 3000;      // 3 seconds
-const MAX_RETRY_DELAY = 60000;      // 60 seconds
 
-// Health check interval (detect stale streams)
-const HEALTH_CHECK_INTERVAL = 60000;   // 60 seconds (polling)
-const STALE_THRESHOLD = 10 * 60 * 1000; // 10 minutes no activity = stale
-let healthCheckTimer = null;
+const state = {
+  running,
+  retryCount,
+  retryTimers,
+  retryStopped,
+  isShuttingDown: false,
+};
 
 function buildRtmpTarget(rtmpUrl, key) {
   const trimmed = rtmpUrl.replace(/\/+$/, '');
   return `${trimmed}/${key}`;
 }
 
-function redact(text, secret) {
-  if (!secret) return text;
-  const escaped = secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return text.replace(new RegExp(escaped, 'g'), '***REDACTED***');
-}
+const logRedactor = createLogRedactor({ db, logsDir });
+const { redact, openStreamLog, tailLog } = logRedactor;
 
-function makeRedactingStream(logStream, secret) {
-  return {
-    write(chunk) {
-      const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-      logStream.write(redact(text, secret));
-    },
-    end() { logStream.end(); },
-  };
-}
+const historyService = createHistoryService({ db });
+const { saveHistory } = historyService;
 
-/**
- * Calculate retry delay with exponential backoff + jitter.
- */
-function getRetryDelay(attempt) {
-  const delay = Math.min(BASE_RETRY_DELAY * Math.pow(2, attempt), MAX_RETRY_DELAY);
-  // Add jitter: ±25%
-  const jitter = delay * 0.25 * (Math.random() * 2 - 1);
-  return Math.round(delay + jitter);
-}
+const retryPolicy = createRetryPolicy({
+  db,
+  logsDir,
+  uploadDir,
+  getAudioManager: () => require('./audioManager'),
+  state,
+  saveHistory,
+  startStream: (...args) => startStream(...args),
+});
+const {
+  shouldRetry,
+  getRetryInfo,
+  scheduleRetry,
+  markStopped,
+  clearStopped,
+  resetRetryCount,
+} = retryPolicy;
+
+const healthMonitor = createHealthMonitor({
+  db,
+  logsDir,
+  state,
+  cleanupStreamEntry,
+});
+const {
+  updateActivity,
+  reconcileOnBoot,
+} = healthMonitor;
+
+const muxingEngine = createMuxingEngine({
+  db,
+  logsDir,
+  uploadDir,
+  getAudioManager: () => require('./audioManager'),
+  state,
+  buildRtmpTarget,
+  logRedactor,
+  retryPolicy,
+  healthMonitor,
+  historyService,
+});
+const { startMuxingStream } = muxingEngine;
 
 function startStream(stream, videoPath, audioPath) {
+  if (state.isShuttingDown) {
+    throw new Error('StreamManager is shutting down');
+  }
   if (running.has(stream.id)) {
     throw new Error('Stream already running');
+  }
+  if (stream.playlist_id) {
+    const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(stream.playlist_id);
+    if (playlist && playlist.type === 'muxing') {
+      return startMuxingStream(stream, playlist);
+    }
   }
   if (!fs.existsSync(videoPath)) {
     throw new Error('Video file not found: ' + videoPath);
@@ -65,7 +103,7 @@ function startStream(stream, videoPath, audioPath) {
   }
 
   // Clear retry-stopped flag on fresh manual start.
-  retryStopped.delete(stream.id);
+  clearStopped(stream.id);
 
   const target = buildRtmpTarget(stream.rtmp_url, stream.stream_key);
   const args = [
@@ -182,20 +220,7 @@ function startStream(stream, videoPath, audioPath) {
     target,
   );
 
-  const logPath = path.join(logsDir, `stream-${stream.id}.log`);
-  // Log rotation: if file > 5 MB, rotate to .old (keep 1 backup, cap ~10 MB total).
-  try {
-    if (fs.existsSync(logPath)) {
-      const stat = fs.statSync(logPath);
-      if (stat.size > 5 * 1024 * 1024) {
-        const oldPath = logPath + '.old';
-        try { fs.unlinkSync(oldPath); } catch (_) {}
-        fs.renameSync(logPath, oldPath);
-      }
-    }
-  } catch (_) {}
-  const rawLog = fs.createWriteStream(logPath, { flags: 'a' });
-  const safeLog = makeRedactingStream(rawLog, stream.stream_key);
+  const { safeLog } = openStreamLog(stream.id, stream.stream_key);
 
   const safeArgs = args.map((a) => redact(a, stream.stream_key));
   safeLog.write(`\n=== ${new Date().toISOString()} starting ffmpeg ${safeArgs.join(' ')}\n`);
@@ -214,12 +239,15 @@ function startStream(stream, videoPath, audioPath) {
     SET status='running', started_at=CURRENT_TIMESTAMP, stopped_at=NULL, last_error=NULL
     WHERE id=?`).run(stream.id);
 
-  running.set(stream.id, { process: proc, logStream: safeLog, lastActivity: Date.now() });
+  const stdEntry = { process: proc, logStream: safeLog, lastActivity: Date.now() };
+  running.set(stream.id, stdEntry);
 
   proc.on('exit', (code, signal) => {
     safeLog.write(`\n=== ${new Date().toISOString()} ffmpeg exit code=${code} signal=${signal}\n`);
     safeLog.end();
-    running.delete(stream.id);
+    if (running.get(stream.id) === stdEntry) {
+      running.delete(stream.id);
+    }
     const info = db.prepare('SELECT status FROM streams WHERE id=?').get(stream.id);
 
     // If the user stopped it we already set status to idle; only overwrite when still marked running.
@@ -237,7 +265,7 @@ function startStream(stream, videoPath, audioPath) {
             WHERE id=?`).run(errMsg, stream.id);
           const fullStream = db.prepare('SELECT * FROM streams WHERE id=?').get(stream.id);
           if (fullStream) saveHistory(fullStream, 'error', errMsg);
-          retryCount.delete(stream.id);
+          resetRetryCount(stream.id);
         }
       } else {
         // Normal exit (video finished, non-loop). Check if playlist has next video.
@@ -250,7 +278,7 @@ function startStream(stream, videoPath, audioPath) {
           if (fullStream) saveHistory(fullStream, 'completed', null);
         }
         // Reset retry count on successful completion.
-        retryCount.delete(stream.id);
+        resetRetryCount(stream.id);
       }
     }
   });
@@ -260,181 +288,51 @@ function startStream(stream, videoPath, audioPath) {
   });
 }
 
-/**
- * Check if we should retry this stream.
- */
-function shouldRetry(streamId) {
-  const count = retryCount.get(streamId) || 0;
-  return count < MAX_RETRIES;
-}
-
-/**
- * Schedule a retry with exponential backoff.
- */
-function scheduleRetry(stream, videoPath, exitCode) {
-  const count = retryCount.get(stream.id) || 0;
-  const delay = getRetryDelay(count);
-  retryCount.set(stream.id, count + 1);
-
-  const attempt = count + 1;
-  const errMsg = `ffmpeg crashed (code ${exitCode}), retry ${attempt}/${MAX_RETRIES} in ${Math.round(delay / 1000)}s`;
-  db.prepare(`UPDATE streams SET last_error=? WHERE id=?`).run(errMsg, stream.id);
-
-  // Log the retry attempt.
-  const logPath = path.join(logsDir, `stream-${stream.id}.log`);
-  try {
-    fs.appendFileSync(logPath, `\n=== ${new Date().toISOString()} ${errMsg}\n`);
-  } catch (_) {}
-
-  setTimeout(() => {
-    // Re-check: user might have stopped or deleted the stream during the delay.
-    if (retryStopped.has(stream.id)) {
-      retryCount.delete(stream.id);
-      return;
-    }
-    const current = db.prepare('SELECT * FROM streams WHERE id=?').get(stream.id);
-    if (!current || current.status === 'idle') {
-      retryCount.delete(stream.id);
-      return;
-    }
-    // Re-read video path in case it changed.
-    const video = db.prepare('SELECT filename FROM videos WHERE id=?').get(current.video_id);
-    if (!video) {
-      db.prepare(`UPDATE streams SET status='error', last_error=? WHERE id=?`)
-        .run('Retry failed: video not found', stream.id);
-      retryCount.delete(stream.id);
-      return;
-    }
-    const newVideoPath = path.join(__dirname, '..', 'public', 'uploads', video.filename);
-    // Resolve audio overlay path if configured.
-    let audioPath = null;
-    if (current.audio_id) {
-      const audioManager = require('./audioManager');
-      audioPath = audioManager.getFilePath(current.audio_id);
-    }
-    try {
-      startStream(current, newVideoPath, audioPath);
-    } catch (e) {
-      db.prepare(`UPDATE streams SET status='error', stopped_at=CURRENT_TIMESTAMP, last_error=? WHERE id=?`)
-        .run('Retry failed: ' + e.message, stream.id);
-      const fullStream = db.prepare('SELECT * FROM streams WHERE id=?').get(stream.id);
-      if (fullStream) saveHistory(fullStream, 'error', 'Retry failed: ' + e.message);
-      retryCount.delete(stream.id);
-    }
-  }, delay);
-}
-
-function saveHistory(stream, status, errorMsg) {
-  try {
-    const video = db.prepare('SELECT title FROM videos WHERE id=?').get(stream.video_id);
-    const startedAt = stream.started_at || null;
-    const stoppedAt = new Date().toISOString().replace('T', ' ').replace(/\.\d+Z$/, '');
-    let durationSeconds = 0;
-    if (startedAt) {
-      const startIso = startedAt.includes('T') ? startedAt : startedAt.replace(' ', 'T') + 'Z';
-      const startMs = new Date(startIso).getTime();
-      const stopMs = Date.now();
-      if (!Number.isNaN(startMs)) {
-        durationSeconds = Math.max(0, Math.round((stopMs - startMs) / 1000));
-      }
-    }
-    // Only save history if stream ran for at least 10 seconds.
-    if (durationSeconds < 10) return;
-    db.prepare(`INSERT INTO stream_history
-      (stream_id, stream_name, video_title, platform, started_at, stopped_at, duration_seconds, status, last_error)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      stream.id,
-      stream.name,
-      video ? video.title : '(deleted)',
-      stream.platform || 'custom',
-      startedAt,
-      stoppedAt,
-      durationSeconds,
-      status,
-      errorMsg || null,
-    );
-  } catch (_) { /* non-critical — don't break stream lifecycle */ }
-}
-
 function stopStream(streamId) {
-  const entry = running.get(streamId);
+  const id = Number(streamId);
+  const entry = running.get(id);
   // Mark as user-stopped so retry logic won't kick in.
-  retryStopped.add(streamId);
-  retryCount.delete(streamId);
+  markStopped(id);
   // Read stream info before updating status (we need started_at for duration calc).
-  const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(streamId);
+  const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(id);
   db.prepare(`UPDATE streams
     SET status='idle', stopped_at=CURRENT_TIMESTAMP
-    WHERE id=?`).run(streamId);
+    WHERE id=?`).run(id);
   if (stream) saveHistory(stream, 'completed', null);
   if (!entry) return false;
+  cleanupStreamEntry(entry);
+  running.delete(id);
   try { entry.process.kill('SIGTERM'); } catch (_) {}
+  const killTimer = setTimeout(() => {
+    try { if (entry.process && !entry.process.killed) entry.process.kill('SIGKILL'); } catch (_) {}
+  }, 500);
+  if (typeof killTimer.unref === 'function') killTimer.unref();
   return true;
 }
 
 function isRunning(streamId) {
-  return running.has(streamId);
+  return running.has(Number(streamId));
 }
 
-/**
- * Get retry info for a stream (used by UI to show retry status).
- */
-function getRetryInfo(streamId) {
-  const count = retryCount.get(streamId);
-  if (count === undefined) return null;
-  return { attempt: count, maxRetries: MAX_RETRIES };
-}
-
-function reconcileOnBoot() {
-  // Any stream marked running from a previous process is no longer actually running.
-  db.prepare(`UPDATE streams SET status='idle', stopped_at=CURRENT_TIMESTAMP
-    WHERE status='running'`).run();
-  // Start health check timer.
-  startHealthCheck();
-}
-
-/**
- * Update last activity timestamp for a stream (called on FFmpeg output).
- */
-function updateActivity(streamId) {
-  const entry = running.get(streamId);
-  if (entry) entry.lastActivity = Date.now();
-}
-
-/**
- * Periodic health check: detect stale streams (no FFmpeg output for STALE_THRESHOLD).
- * A stale stream likely means FFmpeg is hung — kill and let retry logic handle it.
- */
-function healthCheck() {
-  const now = Date.now();
-  for (const [streamId, entry] of running) {
-    if (entry.lastActivity && (now - entry.lastActivity) > STALE_THRESHOLD) {
-      // Stream is stale — FFmpeg hasn't produced output in 5 minutes.
-      const logPath = path.join(logsDir, `stream-${streamId}.log`);
-      try {
-        fs.appendFileSync(logPath, `\n=== ${new Date().toISOString()} health check: stream stale (no output for ${Math.round(STALE_THRESHOLD / 1000)}s), killing process\n`);
-      } catch (_) {}
-      try { entry.process.kill('SIGKILL'); } catch (_) {}
-      // The exit handler will fire and trigger retry logic.
-    }
-  }
-}
-
-function startHealthCheck() {
-  if (healthCheckTimer) return;
-  healthCheckTimer = setInterval(healthCheck, HEALTH_CHECK_INTERVAL);
-}
-
-function stopHealthCheck() {
-  if (healthCheckTimer) {
-    clearInterval(healthCheckTimer);
-    healthCheckTimer = null;
-  }
+function getStreamRuntimeInfo(streamId) {
+  const entry = running.get(Number(streamId));
+  if (!entry) return null;
+  return {
+    isRunning: true,
+    isMuxing: !!entry.isMuxing,
+    mainPid: entry.process ? entry.process.pid : null,
+    audioPid: entry.audioProcess ? entry.audioProcess.pid : null,
+    currentAudioId: entry.currentAudioId || null,
+    currentAudioIndex: entry.currentAudioIndex ?? -1,
+    audioTransitions: entry.audioTransitions || 0,
+    playedAudioIds: Array.isArray(entry.playedAudioIds) ? entry.playedAudioIds.slice() : [],
+  };
 }
 
 // Playlist advancement: when a video finishes (non-loop), check if the stream
 // uses a playlist and start the next video automatically.
 function advancePlaylist(stream) {
+  if (state.isShuttingDown) return false;
   if (!stream.playlist_id) return false;
 
   const items = db.prepare(`
@@ -474,7 +372,7 @@ function advancePlaylist(stream) {
   }
 
   const nextItem = items[nextIdx];
-  const videoPath = path.join(__dirname, '..', 'public', 'uploads', nextItem.filename);
+  const videoPath = path.join(uploadDir, nextItem.filename);
 
   if (!fs.existsSync(videoPath)) return false;
 
@@ -503,19 +401,55 @@ function advancePlaylist(stream) {
   return true;
 }
 
-function tailLog(streamId, lines = 80) {
-  const logPath = path.join(logsDir, `stream-${streamId}.log`);
-  if (!fs.existsSync(logPath)) return '';
-  const data = fs.readFileSync(logPath, 'utf8').split(/\r\n|\n|\r/);
-  let text = data.slice(-lines).join('\n');
+async function shutdown() {
+  if (state.isShuttingDown) return;
+  state.isShuttingDown = true;
+
   try {
-    const s = db.prepare('SELECT stream_key FROM streams WHERE id=?').get(streamId);
-    if (s && s.stream_key) {
-      const escaped = s.stream_key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      text = text.replace(new RegExp(escaped, 'g'), '***REDACTED***');
-    }
+    healthMonitor.stopHealthCheck();
   } catch (_) {}
-  return text;
+
+  // Clear all retry timers
+  for (const [streamId, timer] of retryTimers.entries()) {
+    clearTimeout(timer);
+    retryStopped.add(streamId);
+  }
+  retryTimers.clear();
+  retryCount.clear();
+
+  const entries = Array.from(running.entries());
+  await Promise.allSettled(entries.map(async ([streamId, entry]) => {
+    try {
+      markStopped(streamId);
+      try {
+        const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(streamId);
+        db.prepare(`UPDATE streams SET status='idle', stopped_at=CURRENT_TIMESTAMP WHERE id=?`).run(streamId);
+        if (stream) saveHistory(stream, 'completed', 'Server shutdown');
+      } catch (_) {}
+
+      const procs = [entry.process, entry.audioProcess].filter(Boolean);
+      cleanupStreamEntry(entry);
+
+      await Promise.all(procs.map(p => terminateProcess(p, { sigtermTimeout: 2000, sigkillTimeout: 1000 })));
+
+      if (entry.logStream && !entry.logStream.destroyed) {
+        try { entry.logStream.end(); } catch (_) {}
+      }
+    } catch (_) {
+      // Continue even on individual stream cleanup failure
+    } finally {
+      running.delete(streamId);
+    }
+  }));
 }
 
-module.exports = { startStream, stopStream, isRunning, getRetryInfo, reconcileOnBoot, tailLog };
+module.exports = {
+  startStream,
+  stopStream,
+  isRunning,
+  getRetryInfo,
+  getStreamRuntimeInfo,
+  reconcileOnBoot,
+  tailLog,
+  shutdown,
+};

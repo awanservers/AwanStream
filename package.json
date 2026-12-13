@@ -7,7 +7,9 @@
     "start": "node app.js",
     "dev": "node app.js",
     "generate-secret": "node generate-secret.js",
-    "reset-password": "node reset-password.js"
+    "reset-password": "node reset-password.js",
+    "kill": "fuser -k 7575/tcp 2>/dev/null || true",
+    "restart": "fuser -k 7575/tcp 2>/dev/null || true; node app.js"
   },
   "engines": {
     "node": ">=18"

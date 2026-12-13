@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { db } = require('./db');
+const { terminateProcess } = require('./processUtils');
 
 const audioDir = path.join(__dirname, '..', 'public', 'uploads', 'audio');
 if (!fs.existsSync(audioDir)) fs.mkdirSync(audioDir, { recursive: true });
@@ -15,6 +16,7 @@ if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
 // activeJobs map for tracking progress percentage of loudness normalization.
 // Key: audioId (number) -> Value: { percent: number }
 const activeJobs = new Map();
+let isShuttingDown = false;
 
 function getActiveJob(id) {
   return activeJobs.get(Number(id)) || null;
@@ -34,8 +36,14 @@ function assessStreamReadiness(track) {
   const reasons = [];
   let level = 'ready';
 
-  // 1. Loudness normalization check
-  if (!track.normalized) {
+  // 1. Loudness normalization check: considered OK if explicitly normalized OR within -16.0 to -12.0 LUFS range
+  const isLoudnessOk = track.normalized || (
+    track.integrated_lufs !== null &&
+    track.integrated_lufs >= -16.0 &&
+    track.integrated_lufs <= -12.0
+  );
+
+  if (!isLoudnessOk) {
     level = 'needs-normalize';
     reasons.push('Loudness belum dinormalisasi ke standar -14 LUFS');
   } else {
@@ -78,6 +86,7 @@ function isSupportedFilename(filename) {
  *   { input_i, input_tp, input_lra, input_thresh, target_offset }
  */
 function analyzeLoudness(filePath, onProgress, onSpawn) {
+  if (isShuttingDown) return Promise.resolve(null);
   return new Promise((resolve) => {
     const args = [
       '-hide_banner', '-nostats',
@@ -167,7 +176,8 @@ function analyzeLoudness(filePath, onProgress, onSpawn) {
  * Re-encodes the audio file to the input file path (overwrites). Returns
  * true on success, false on failure.
  */
-function applyLoudnessNormalization(filePath, measured, onProgress) {
+function applyLoudnessNormalization(filePath, measured, onProgress, onSpawn) {
+  if (isShuttingDown) return Promise.resolve(false);
   return new Promise((resolve) => {
     // Force the standard streaming audio codec (AAC) for all normalized files
     const outCodec = 'aac';
@@ -201,6 +211,7 @@ function applyLoudnessNormalization(filePath, measured, onProgress) {
     ];
 
     const child = spawn('ffmpeg', args);
+    if (onSpawn) onSpawn(child);
     let stderr = '';
     child.stderr.on('data', (data) => {
       stderr += data.toString();
@@ -263,21 +274,21 @@ function applyLoudnessNormalization(filePath, measured, onProgress) {
  * Run the full two-pass normalization pipeline on an audio file.
  * Returns { ok, measured, error }.
  */
-function normalize(filePath) {
+async function normalize(filePath) {
   const logPath = path.join(logsDir, 'audio-normalize.log');
   const log = (msg) => {
     try { fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`); } catch (_) {}
   };
 
   log(`normalize start: ${filePath}`);
-  const measured = analyzeLoudness(filePath);
+  const measured = await analyzeLoudness(filePath);
   if (!measured) {
     log(`  pass 1 failed (analyze)`);
     return { ok: false, error: 'Loudness analysis failed (pass 1)' };
   }
   log(`  pass 1: I=${measured.input_i} TP=${measured.input_tp} LRA=${measured.input_lra}`);
 
-  const ok = applyLoudnessNormalization(filePath, measured);
+  const ok = await applyLoudnessNormalization(filePath, measured);
   if (!ok) {
     log(`  pass 2 failed (apply)`);
     return { ok: false, error: 'Loudness normalization failed (pass 2)', measured };
@@ -341,11 +352,11 @@ function uniqueTitle(base) {
  * EBU R128 loudness normalization to -14 LUFS (YouTube standard).
  * Returns the audio track id.
  */
-function register({ title, filename, size }) {
+function register({ title, filename, size, folderId }) {
   const finalTitle = uniqueTitle((title || filename).trim());
   const result = db.prepare(`INSERT INTO audio_tracks
-    (title, filename, size_bytes, status)
-    VALUES (?, ?, ?, 'uploaded')`).run(finalTitle, filename, size || 0);
+    (title, filename, size_bytes, status, folder_id)
+    VALUES (?, ?, ?, 'uploaded', ?)`).run(finalTitle, filename, size || 0, folderId ? Number(folderId) : null);
   const id = Number(result.lastInsertRowid);
 
   // Probe in background so response isn't blocked.
@@ -463,19 +474,26 @@ function remove(audioId) {
   // Cancel active job if running.
   cancel(id);
 
-  // Check if any running stream uses this audio.
+  // Check if any running stream uses this audio (directly or via a muxing playlist).
   const inUse = db.prepare(`
-    SELECT id, name FROM streams WHERE audio_id=? AND status='running' LIMIT 1
-  `).get(id);
+    SELECT s.id, s.name FROM streams s
+    LEFT JOIN playlist_audio_items pai ON pai.playlist_id = s.playlist_id AND pai.audio_id = ?
+    WHERE (s.audio_id = ? OR pai.audio_id IS NOT NULL) AND s.status = 'running'
+    LIMIT 1
+  `).get(id, id);
   if (inUse) {
     return { ok: false, error: `Used by running stream "${inUse.name}". Stop it first.` };
   }
 
-  // Null out audio_id in any stream referencing this track.
-  db.prepare('UPDATE streams SET audio_id=NULL WHERE audio_id=?').run(id);
-
-  // Delete DB row.
-  db.prepare('DELETE FROM audio_tracks WHERE id=?').run(id);
+  const removeTx = db.transaction((targetId) => {
+    // Null out audio_id in any stream referencing this track.
+    db.prepare('UPDATE streams SET audio_id=NULL WHERE audio_id=?').run(targetId);
+    // Remove from any muxing playlists so no orphan references remain.
+    db.prepare('DELETE FROM playlist_audio_items WHERE audio_id=?').run(targetId);
+    // Delete DB row.
+    db.prepare('DELETE FROM audio_tracks WHERE id=?').run(targetId);
+  });
+  removeTx(id);
 
   // Delete file from disk.
   const filePath = path.join(audioDir, track.filename);
@@ -511,6 +529,10 @@ function cancel(id) {
     try {
       job.process.kill('SIGTERM');
     } catch (_) {}
+    const killTimer = setTimeout(() => {
+      try { if (job.process && !job.process.killed) job.process.kill('SIGKILL'); } catch (_) {}
+    }, 1000);
+    if (typeof killTimer.unref === 'function') killTimer.unref();
   }
   return true;
 }
@@ -521,6 +543,37 @@ function reconcileOnBoot() {
   try {
     db.prepare("UPDATE audio_tracks SET status='uploaded' WHERE status IN ('normalizing', 'analyzing')").run();
   } catch (_) {}
+}
+
+async function shutdown() {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+
+  const entries = Array.from(activeJobs.entries());
+  await Promise.allSettled(entries.map(async ([id, job]) => {
+    try {
+      job.cancelled = true;
+      if (job.process) {
+        await terminateProcess(job.process, { sigtermTimeout: 2000, sigkillTimeout: 1000 });
+      }
+      try {
+        const track = db.prepare('SELECT filename FROM audio_tracks WHERE id=?').get(id);
+        if (track) {
+          const filePath = path.join(audioDir, track.filename);
+          const tmpPath = filePath + '.norm-tmp.m4a';
+          if (fs.existsSync(tmpPath)) {
+            try { fs.unlinkSync(tmpPath); } catch (_) {}
+          }
+        }
+      } catch (_) {}
+      try {
+        db.prepare("UPDATE audio_tracks SET status='uploaded', last_error='job cancelled: server shutdown' WHERE id=?").run(id);
+      } catch (_) {}
+    } catch (_) {
+    } finally {
+      activeJobs.delete(id);
+    }
+  }));
 }
 
 module.exports = {
@@ -542,4 +595,5 @@ module.exports = {
   getActiveJob,
   cancel,
   assessStreamReadiness,
+  shutdown,
 };

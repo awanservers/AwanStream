@@ -41,13 +41,52 @@ router.get('/', (req, res) => {
     }
   } catch (_) {}
 
+  // Fetch AI Integration Settings
+  const aiSettings = {};
+  try {
+    const settingsRows = db.prepare('SELECT key, value FROM settings').all();
+    settingsRows.forEach(row => {
+      aiSettings[row.key] = row.value;
+    });
+  } catch (_) {}
+
   res.render('profile', {
     user,
     stats,
     youtube,
+    aiSettings,
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
+});
+
+// Save AI settings
+router.post('/ai-settings', (req, res) => {
+  const { ai_provider, ai_base_url, ai_api_key, ai_model } = req.body;
+  try {
+    const upsertSetting = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
+    upsertSetting.run('ai_provider', ai_provider || 'gemini');
+    upsertSetting.run('ai_base_url', ai_base_url || 'https://generativelanguage.googleapis.com');
+    upsertSetting.run('ai_api_key', ai_api_key || '');
+    upsertSetting.run('ai_model', ai_model || 'gemini-1.5-flash');
+    res.redirect('/profile?notice=Pengaturan+AI+berhasil+disimpan');
+  } catch (err) {
+    console.error('Error saving AI settings:', err);
+    res.redirect('/profile?error=Gagal+menyimpan+pengaturan+AI');
+  }
+});
+
+// Test AI settings connection
+router.post('/test-ai', async (req, res) => {
+  const { ai_provider, ai_base_url, ai_api_key, ai_model } = req.body;
+  try {
+    const aiService = require('../aiService');
+    await aiService.testConnection(ai_provider, ai_base_url, ai_api_key, ai_model);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Error testing AI settings:', err);
+    res.status(400).json({ ok: false, error: err.message || 'Koneksi gagal' });
+  }
 });
 
 // Backward-compat: any old form/link posting to /profile or

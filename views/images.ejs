@@ -1,0 +1,824 @@
+<%- include('partials/header', {
+  title: 'Manajer Aset',
+  activeNav: 'images',
+  pageTitle: 'Manajer Aset',
+  pageSubtitle: '',
+}) %>
+<%- include('partials/flash', { error, notice }) %>
+
+<%
+  const _totalCount = typeof totalCount !== 'undefined' ? totalCount : images.length;
+  const _totalImageCount = typeof totalImageCount !== 'undefined' ? totalImageCount : _totalCount;
+  const _videoCount = typeof videoCount !== 'undefined' ? videoCount : 0;
+  const _audioCount = typeof audioCount !== 'undefined' ? audioCount : 0;
+  const _folderFilter = typeof folderFilter !== 'undefined' ? folderFilter : '';
+%>
+
+<!-- ── Manajer Aset Header ── -->
+<div class="asset-header">
+  <div class="asset-title-group">
+    <div class="asset-title-icon">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="6" width="14" height="12" rx="2"/>
+        <path d="M22 8l-6 4 6 4V8z"/>
+      </svg>
+    </div>
+    <h1 class="asset-page-title">Manajer Aset</h1>
+  </div>
+
+  <div class="asset-view-switch">
+    <a href="/videos" class="asset-switch-btn active">File Media</a>
+    <a href="/playlists" class="asset-switch-btn">Koleksi / Playlist</a>
+  </div>
+</div>
+
+<!-- ── Media Category Tabs (Images Purple Accent Persis StreamHib) ── -->
+<div class="asset-type-tabs">
+  <a href="/videos" class="asset-tab-btn">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M22 8l-6 4 6 4V8z"/></svg>
+    <span>Video</span>
+    <span class="asset-tab-badge"><%= _videoCount %></span>
+  </a>
+  <a href="/audio" class="asset-tab-btn">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+    <span>Audio</span>
+    <span class="asset-tab-badge"><%= _audioCount %></span>
+  </a>
+  <a href="/images" class="asset-tab-btn active image-tab-active">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+    <span>Images</span>
+    <span class="asset-tab-badge badge-active-purple"><%= _totalImageCount %></span>
+  </a>
+</div>
+
+<!-- ── Action Toolbar Row ── -->
+<div class="asset-toolbar">
+  <div class="asset-toolbar-left">
+    <!-- Search: Cari file gambar... -->
+    <div class="asset-search-wrap">
+      <svg class="asset-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="text" id="image-search-input" class="asset-search-input" placeholder="Cari file gambar..." />
+    </div>
+
+    <!-- Sort Dropdown -->
+    <div class="asset-select-wrap">
+      <select id="image-sort-select" class="asset-select">
+        <option value="newest">Terbaru Ditambahkan</option>
+        <option value="oldest">Terlama</option>
+        <option value="az">Nama (A - Z)</option>
+        <option value="za">Nama (Z - A)</option>
+        <option value="size">Ukuran Terbesar</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="asset-toolbar-right">
+    <!-- View Switchers (⊞ ≡) -->
+    <div class="asset-view-icons">
+      <button type="button" class="view-btn active" id="btn-view-grid" title="Tampilan Grid">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+      </button>
+      <button type="button" class="view-btn" id="btn-view-list" title="Tampilan Tabel / List">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+      </button>
+    </div>
+
+    <!-- GDrive Import Button -->
+    <button type="button" class="btn-asset-action" data-open-modal="gdrive-image-modal" title="Google Drive Import">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a855f7" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span>GDrive</span>
+    </button>
+
+    <!-- Folder Baru Button -->
+    <button type="button" class="btn-asset-action" data-open-modal="new-image-folder" title="Folder Baru">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+      <span>Folder Baru</span>
+    </button>
+
+    <!-- Upload Button Purple Persis StreamHib -->
+    <button type="button" class="btn-upload-image-purple" data-open-modal="upload-image" title="Upload Gambar">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      <span>UPLOAD</span>
+    </button>
+  </div>
+</div>
+
+<!-- ── Breadcrumb Folder Bar / Folder Buttons ── -->
+<% if (_folderFilter) { %>
+  <!-- Breadcrumb saat di dalam Folder -->
+  <div class="asset-breadcrumb-bar" id="asset-breadcrumb-dropzone" title="Tarik gambar ke sini untuk mengeluarkan dari folder">
+    <div class="asset-breadcrumb-left">
+      <a href="/images" class="breadcrumb-back-btn">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+        <span>Kembali ke Beranda Gambar</span>
+      </a>
+      <span class="breadcrumb-separator">/</span>
+      <span class="breadcrumb-current-folder">
+        <% if (currentFolder) { %>
+          <%= currentFolder.name %>
+        <% } else { %>
+          Folder
+        <% } %>
+      </span>
+    </div>
+    <div class="asset-breadcrumb-right">
+      <span class="breadcrumb-hint">(Tarik file ke sini untuk mengeluarkan dari folder)</span>
+    </div>
+  </div>
+<% } else { %>
+  <!-- Folder Buttons saat di Beranda Gambar (Ukuran seragam 215px, borderless, hover delete) -->
+  <% if (typeof folders !== 'undefined' && folders && folders.length > 0) { %>
+    <div class="asset-folders-row">
+      <% folders.forEach(f => { %>
+        <a href="/images?folder=<%= f.id %>" class="asset-folder-card <%= _folderFilter === String(f.id) ? 'active' : '' %>" data-folder-id="<%= f.id %>" draggable="false" title="<%= f.name %>">
+          <svg class="folder-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span class="folder-name"><%= f.name %></span>
+          <span class="btn-delete-folder" data-folder-id="<%= f.id %>" data-folder-name="<%= f.name %>" title="Hapus folder <%= f.name %>">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              <line x1="10" y1="11" x2="10" y2="17"/>
+              <line x1="14" y1="11" x2="14" y2="17"/>
+            </svg>
+          </span>
+        </a>
+      <% }); %>
+    </div>
+  <% } %>
+<% } %>
+
+<!-- ── Images Content Area ── -->
+<% if (images.length === 0) { %>
+  <div class="asset-empty-dashed-box">
+    <span>Belum ada gambar.</span>
+  </div>
+<% } else { %>
+  <!-- Grid View: Persis 100% Sesuai Screenshot StreamHib -->
+  <div id="asset-grid-view" class="asset-image-grid">
+    <% images.forEach(img => { %>
+      <%
+        const sizeMb = img.size_bytes ? (img.size_bytes / (1024*1024)).toFixed(2) + ' MB' : '0.00 MB';
+        const dimStr = (img.width && img.height) ? (img.width + '×' + img.height) : '';
+      %>
+      <div class="streamhib-image-card" draggable="true" data-id="<%= img.id %>" data-title="<%= img.title %>" data-size="<%= img.size_bytes || 0 %>" data-time="<%= new Date(img.created_at || 0).getTime() %>">
+        <!-- 16:9 Thumbnail Area -->
+        <div class="sh-image-thumb-wrap">
+          <!-- Checkbox on Top-Left -->
+          <label class="sh-checkbox-wrap" title="Pilih gambar">
+            <input type="checkbox" class="sh-image-select" value="<%= img.id %>" />
+            <span class="sh-checkmark"></span>
+          </label>
+
+          <!-- Delete Button on Top-Right (Muncul Saat Hover) -->
+          <button type="button" class="sh-image-delete-btn" data-image-id="<%= img.id %>" data-image-title="<%= img.title %>" title="Hapus Gambar">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              <line x1="10" y1="11" x2="10" y2="17"/>
+              <line x1="14" y1="11" x2="14" y2="17"/>
+            </svg>
+          </button>
+
+          <!-- Real Image Thumbnail -->
+          <img src="/images/<%= img.id %>/file" alt="<%= img.title %>" class="sh-image-thumb" loading="lazy" draggable="false" />
+
+          <!-- Action Overlay on Hover -->
+          <div class="sh-image-overlay">
+            <!-- 1. Preview Full Image -->
+            <button type="button" class="sh-image-overlay-btn"
+                    data-open-modal="image-preview"
+                    data-image-src="/images/<%= img.id %>/file"
+                    data-image-title="<%= img.title %>"
+                    data-image-meta="<%= dimStr ? dimStr + ' · ' : '' %><%= sizeMb %>"
+                    title="Lihat Gambar Penuh">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+
+            <!-- 2. Download Image -->
+            <a href="/images/<%= img.id %>/file" download="<%= img.filename || img.title %>" class="sh-image-overlay-btn" title="Download Gambar">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+            </a>
+
+            <!-- 3. Edit / Rename Image -->
+            <button type="button" class="sh-image-overlay-btn"
+                    data-open-modal="rename-image"
+                    data-image-id="<%= img.id %>"
+                    data-image-title="<%= img.title %>"
+                    title="Ubah Nama Gambar">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Meta Area Under Thumbnail -->
+        <div class="sh-image-meta">
+          <div class="sh-image-title" title="<%= img.title %>"><%= img.title %></div>
+          <div class="sh-image-pill">
+            <%= dimStr ? dimStr + ' · ' : '' %><%= sizeMb %>
+          </div>
+        </div>
+      </div>
+    <% }); %>
+  </div>
+
+  <!-- Table View (List Alternative) -->
+  <div id="asset-list-view" class="table-wrap card card-flush" style="display:none;margin-top:0.5rem;">
+    <table class="table videos-table">
+      <thead>
+        <tr>
+          <th style="width:40px"></th>
+          <th style="width:70px">Gambar</th>
+          <th>Nama File</th>
+          <th>Dimensi</th>
+          <th>Ukuran</th>
+          <th>Tanggal</th>
+          <th style="width:120px;text-align:right">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% images.forEach(img => { %>
+          <%
+            const sizeMb = img.size_bytes ? (img.size_bytes / (1024*1024)).toFixed(2) + ' MB' : '0.00 MB';
+            const dimStr = (img.width && img.height) ? (img.width + '×' + img.height) : '—';
+          %>
+          <tr data-id="<%= img.id %>" data-title="<%= img.title %>" class="streamhib-image-row" draggable="true">
+            <td>
+              <input type="checkbox" class="sh-image-select" value="<%= img.id %>" />
+            </td>
+            <td>
+              <img src="/images/<%= img.id %>/file" alt="<%= img.title %>" style="width:48px;height:32px;object-fit:cover;border-radius:4px" draggable="false" />
+            </td>
+            <td>
+              <div style="font-weight:600;color:#fff"><%= img.title %></div>
+              <div style="font-size:0.75rem;color:#94a3b8"><%= img.filename %></div>
+            </td>
+            <td><span class="badge" style="background:#182438;border:1px solid #23344d"><%= dimStr %></span></td>
+            <td><%= sizeMb %></td>
+            <td><%= new Date(img.created_at).toLocaleDateString('id-ID') %></td>
+            <td style="text-align:right">
+              <button type="button" class="btn btn-sm btn-ghost" data-open-modal="image-preview" data-image-src="/images/<%= img.id %>/file" data-image-title="<%= img.title %>" data-image-meta="<%= dimStr %> · <%= sizeMb %>" title="Preview">👁</button>
+              <a href="/images/<%= img.id %>/file" download="<%= img.filename %>" class="btn btn-sm btn-ghost" title="Download">⭳</a>
+              <button type="button" class="btn btn-sm btn-ghost text-danger sh-image-delete-btn" data-image-id="<%= img.id %>" data-image-title="<%= img.title %>" title="Hapus">🗑</button>
+            </td>
+          </tr>
+        <% }); %>
+      </tbody>
+    </table>
+  </div>
+<% } %>
+
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: Folder Baru Gambar (Standard AwanStream Dialog)
+     ══════════════════════════════════════════════════════════ -->
+<dialog id="new-image-folder" class="modal modal-sm">
+  <div class="modal-card">
+    <header class="modal-header">
+      <h2>Folder Baru</h2>
+      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    </header>
+    <form method="POST" action="/images/folders/create">
+      <input type="hidden" name="type" value="image">
+      <input type="hidden" name="redirect" value="/images">
+      <div class="modal-body">
+        <label class="full">Nama Folder
+          <input name="name" required placeholder="Misal: Thumbnail Deep House, Banner, Cover" autofocus>
+        </label>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" class="btn" data-close-modal>Batal</button>
+        <button type="submit" class="btn btn-primary" style="background:#7c3aed; border-color:#7c3aed;">Buat Folder</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: Upload Gambar (Standard AwanStream Dialog)
+     ══════════════════════════════════════════════════════════ -->
+<dialog id="upload-image" class="modal">
+  <div class="modal-card">
+    <header class="modal-header">
+      <h2>Upload Gambar</h2>
+      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    </header>
+    <form method="POST" action="/images/upload" enctype="multipart/form-data" id="upload-image-form">
+      <% if (_folderFilter) { %>
+        <input type="hidden" name="folder_id" value="<%= _folderFilter %>">
+      <% } %>
+      <div class="modal-body">
+        <div class="grid-2">
+          <label class="full">File Gambar
+            <input type="file" name="files" id="image-files-input" accept=".jpg,.jpeg,.png,.webp,.gif,.svg,.bmp,image/*" multiple required>
+            <span class="small muted">Mendukung upload banyak file sekaligus. Format: JPG, PNG, WEBP, GIF, SVG, BMP. Maks 50 MB per file.</span>
+          </label>
+        </div>
+        <div id="upload-image-progress" style="display:none; margin-top:12px;">
+          <div class="progress"><div class="progress-bar" id="upload-image-bar" style="width:0%; background:#7c3aed;"></div></div>
+          <div class="small muted" id="upload-image-status" style="margin-top:4px;">0%</div>
+        </div>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" class="btn" data-close-modal id="upload-image-cancel">Batal</button>
+        <button type="submit" class="btn btn-primary" id="upload-image-submit" style="background:#7c3aed; border-color:#7c3aed;">Upload</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: Preview Gambar Full Resolution (Standard Dialog)
+     ══════════════════════════════════════════════════════════ -->
+<dialog id="image-preview" class="modal" style="max-width: 850px;">
+  <div class="modal-card">
+    <header class="modal-header">
+      <h2 id="preview-image-title">Pratinjau Gambar</h2>
+      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    </header>
+    <div class="modal-body" style="padding:1rem; text-align:center; background:#0b111e;">
+      <img id="preview-image-elem" src="" alt="Preview" style="max-width:100%; max-height:68vh; object-fit:contain; border-radius:6px; box-shadow:0 4px 20px rgba(0,0,0,0.5);" />
+      <div id="preview-image-meta" style="font-size:0.8rem; color:#94a3b8; margin-top:0.75rem;"></div>
+    </div>
+    <footer class="modal-footer" style="display:flex; justify-content:space-between;">
+      <a id="preview-image-download-btn" href="#" download="" class="btn btn-ghost" style="color:#a855f7;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>Download Full Res</span>
+      </a>
+      <button type="button" class="btn btn-primary" data-close-modal>Tutup</button>
+    </footer>
+  </div>
+</dialog>
+
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: Ubah Nama Gambar (Standard Dialog)
+     ══════════════════════════════════════════════════════════ -->
+<dialog id="rename-image" class="modal modal-sm">
+  <div class="modal-card">
+    <header class="modal-header">
+      <h2>Ubah Nama Gambar</h2>
+      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    </header>
+    <form method="POST" id="rename-image-form">
+      <div class="modal-body">
+        <label class="full">Judul Baru
+          <input type="text" name="title" id="rename-image-title" required autofocus>
+        </label>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" class="btn" data-close-modal>Batal</button>
+        <button type="submit" class="btn btn-primary" style="background:#7c3aed; border-color:#7c3aed;">Simpan</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
+
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: GDrive Import (Standard Dialog)
+     ══════════════════════════════════════════════════════════ -->
+<dialog id="gdrive-image-modal" class="modal modal-sm">
+  <div class="modal-card">
+    <header class="modal-header">
+      <h2>Google Drive Import</h2>
+      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    </header>
+    <div style="padding: 1.5rem; text-align: center;">
+      <div style="width: 52px; height: 52px; border-radius: 50%; background: rgba(168, 85, 247, 0.15); display: inline-flex; align-items: center; justify-content: center; margin-bottom: 0.85rem;">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#a855f7" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+      </div>
+      <h3 style="color:#f8fafc; font-size: 1.05rem; margin-bottom: 0.4rem; font-weight: 600;">Import dari Google Drive</h3>
+      <p class="muted small" style="margin-bottom: 1.25rem; line-height: 1.5;">Masukkan link Google Drive publik file gambar untuk diunduh langsung ke server AwanStream.</p>
+      <form method="POST" action="/images/import-url" style="text-align: left;">
+        <% if (_folderFilter) { %><input type="hidden" name="folder_id" value="<%= _folderFilter %>" /><% } %>
+        <label style="font-size: 0.85rem; color: #94a3b8; display: block; margin-bottom: 0.4rem; font-weight: 500;">Link Google Drive / URL Gambar</label>
+        <input type="url" name="url" placeholder="https://drive.google.com/file/d/..." required style="width: 100%; height: 40px; border-radius: 8px; background: #0b1322; border: 1px solid rgba(255,255,255,0.12); color: #fff; padding: 0 0.85rem; margin-bottom: 1rem; outline: none; font-size: 0.9rem;" />
+        <button type="submit" class="btn btn-primary" style="width: 100%; height: 40px; font-weight: 600; background:#7c3aed; border-color:#7c3aed;">Mulai Unduh ke Server</button>
+      </form>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(function () {
+  // Wire up dynamic data before dialog shows
+  document.addEventListener('modal:before-open', function (e) {
+    var id = e.detail.id;
+    var trigger = e.detail.trigger;
+    if (!trigger) return;
+
+    if (id === 'rename-image') {
+      var imgId = trigger.getAttribute('data-image-id');
+      var imgTitle = trigger.getAttribute('data-image-title') || '';
+      var form = document.getElementById('rename-image-form');
+      var input = document.getElementById('rename-image-title');
+      if (form) form.action = '/images/' + imgId + '/rename';
+      if (input) input.value = imgTitle;
+    }
+
+    if (id === 'image-preview') {
+      var src = trigger.getAttribute('data-image-src');
+      var title = trigger.getAttribute('data-image-title') || 'Gambar';
+      var meta = trigger.getAttribute('data-image-meta') || '';
+      var imgElem = document.getElementById('preview-image-elem');
+      var titleElem = document.getElementById('preview-image-title');
+      var metaElem = document.getElementById('preview-image-meta');
+      var dlBtn = document.getElementById('preview-image-download-btn');
+      if (imgElem) imgElem.src = src;
+      if (titleElem) titleElem.textContent = title;
+      if (metaElem) metaElem.textContent = meta;
+      if (dlBtn) { dlBtn.href = src; dlBtn.download = title; }
+    }
+  });
+
+  // Instant Search filter
+  var searchInput = document.getElementById('image-search-input');
+  if (searchInput) {
+    searchInput.addEventListener('input', function (e) {
+      var query = e.target.value.toLowerCase().trim();
+      document.querySelectorAll('.streamhib-image-card, .videos-table tbody tr').forEach(function (el) {
+        var text = (el.dataset.title || el.textContent || '').toLowerCase();
+        el.style.display = (!query || text.includes(query)) ? '' : 'none';
+      });
+    });
+  }
+
+  // Sort selector
+  var sortSelect = document.getElementById('image-sort-select');
+  if (sortSelect) {
+    sortSelect.addEventListener('change', function () {
+      var val = sortSelect.value;
+      var grid = document.getElementById('asset-grid-view');
+      if (!grid) return;
+      var cards = Array.from(grid.querySelectorAll('.streamhib-image-card'));
+      cards.sort(function (a, b) {
+        if (val === 'az') return (a.dataset.title || '').localeCompare(b.dataset.title || '');
+        if (val === 'za') return (b.dataset.title || '').localeCompare(a.dataset.title || '');
+        if (val === 'size') return (Number(b.dataset.size) || 0) - (Number(a.dataset.size) || 0);
+        if (val === 'oldest') return (Number(a.dataset.time) || 0) - (Number(b.dataset.time) || 0);
+        return (Number(b.dataset.time) || 0) - (Number(a.dataset.time) || 0);
+      });
+      cards.forEach(function (c) { grid.appendChild(c); });
+    });
+  }
+
+  // View switchers (Grid vs List)
+  var btnGrid = document.getElementById('btn-view-grid');
+  var btnList = document.getElementById('btn-view-list');
+  var gridView = document.getElementById('asset-grid-view');
+  var listView = document.getElementById('asset-list-view');
+
+  if (btnGrid && btnList) {
+    btnGrid.addEventListener('click', function () {
+      btnGrid.classList.add('active');
+      btnList.classList.remove('active');
+      if (gridView) gridView.style.display = 'grid';
+      if (listView) listView.style.display = 'none';
+    });
+    btnList.addEventListener('click', function () {
+      btnList.classList.add('active');
+      btnGrid.classList.remove('active');
+      if (gridView) gridView.style.display = 'none';
+      if (listView) listView.style.display = 'block';
+    });
+  }
+
+  // Upload progress handler
+  var uploadForm = document.getElementById('upload-image-form');
+  if (uploadForm) {
+    uploadForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var fileInput = document.getElementById('image-files-input');
+      if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
+        alert('Pilih gambar terlebih dahulu');
+        return;
+      }
+      var progressWrap = document.getElementById('upload-image-progress');
+      var progressBar = document.getElementById('upload-image-bar');
+      var statusText = document.getElementById('upload-image-status');
+      var submitBtn = document.getElementById('upload-image-submit');
+
+      if (progressWrap) progressWrap.style.display = 'block';
+      if (submitBtn) submitBtn.disabled = true;
+
+      var formData = new FormData(uploadForm);
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', '/images/upload', true);
+      xhr.setRequestHeader('Accept', 'application/json');
+
+      xhr.upload.onprogress = function (pe) {
+        if (pe.lengthComputable) {
+          var p = Math.round((pe.loaded / pe.total) * 100);
+          if (progressBar) progressBar.style.width = p + '%';
+          if (statusText) statusText.textContent = p + '%';
+        }
+      };
+
+      xhr.onload = function () {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (statusText) statusText.textContent = 'Upload Berhasil!';
+          if (progressBar) progressBar.style.width = '100%';
+          setTimeout(function () { window.location.reload(); }, 500);
+        } else {
+          alert('Upload gagal: ' + xhr.responseText);
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      };
+
+      xhr.onerror = function () {
+        alert('Gagal menghubungi server');
+        if (submitBtn) submitBtn.disabled = false;
+      };
+
+      xhr.send(formData);
+    });
+  }
+
+  // Delete Image button handler
+  document.querySelectorAll('.sh-image-delete-btn').forEach(function (btn) {
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var id = btn.getAttribute('data-image-id');
+      var title = btn.getAttribute('data-image-title') || 'Gambar';
+
+      var doDelete = function () {
+        fetch('/images/' + id + '/delete', {
+          method: 'POST',
+          headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ redirect: window.location.href })
+        }).then(function (res) {
+          if (res.ok) {
+            if (window.Swal) {
+              Swal.fire({
+                icon: 'success',
+                title: 'Berhasil',
+                text: 'Gambar "' + title + '" berhasil dihapus',
+                timer: 1000,
+                showConfirmButton: false,
+                background: '#182438',
+                color: '#ffffff'
+              }).then(function () {
+                window.location.reload();
+              });
+            } else {
+              window.location.reload();
+            }
+          } else {
+            var form = document.createElement('form');
+            form.method = 'POST';
+            form.action = '/images/' + id + '/delete';
+            document.body.appendChild(form);
+            form.submit();
+          }
+        }).catch(function () {
+          var form = document.createElement('form');
+          form.method = 'POST';
+          form.action = '/images/' + id + '/delete';
+          document.body.appendChild(form);
+          form.submit();
+        });
+      };
+
+      if (window.Swal) {
+        Swal.fire({
+          title: 'Hapus Gambar?',
+          html: 'Apakah Anda yakin ingin menghapus <b>"' + title + '"</b>?',
+          icon: 'warning',
+          showCancelButton: true,
+          confirmButtonColor: '#ef4444',
+          cancelButtonColor: '#334155',
+          confirmButtonText: 'Ya, Hapus',
+          cancelButtonText: 'Batal',
+          background: '#182438',
+          color: '#ffffff'
+        }).then(function (result) {
+          if (result.isConfirmed) {
+            doDelete();
+          }
+        });
+      } else {
+        if (confirm('Hapus gambar "' + title + '"?')) {
+          doDelete();
+        }
+      }
+    });
+  });
+
+  // Delete Folder button handler
+  document.querySelectorAll('.btn-delete-folder').forEach(function (btn) {
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var folderId = btn.getAttribute('data-folder-id');
+      var folderName = btn.getAttribute('data-folder-name') || 'Folder';
+      var postUrl = '/images/folders/' + folderId + '/delete';
+
+      var doDelete = function () {
+        fetch(postUrl, {
+          method: 'POST',
+          headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ redirect: window.location.pathname })
+        }).then(function (res) {
+          if (res.ok) {
+            if (window.Swal) {
+              Swal.fire({
+                icon: 'success',
+                title: 'Berhasil',
+                text: 'Folder ' + folderName + ' berhasil dihapus',
+                timer: 1000,
+                showConfirmButton: false,
+                background: '#182438',
+                color: '#ffffff'
+              }).then(function () {
+                window.location.href = window.location.pathname;
+              });
+            } else {
+              window.location.href = window.location.pathname;
+            }
+          } else {
+            var form = document.createElement('form');
+            form.method = 'POST';
+            form.action = postUrl;
+            document.body.appendChild(form);
+            form.submit();
+          }
+        }).catch(function () {
+          var form = document.createElement('form');
+          form.method = 'POST';
+          form.action = postUrl;
+          document.body.appendChild(form);
+          form.submit();
+        });
+      };
+
+      if (window.Swal) {
+        Swal.fire({
+          title: 'Hapus Folder?',
+          html: 'Folder <b>' + folderName + '</b> akan dihapus.<br><small style="color:#94a3b8">File di dalamnya akan dipindahkan keluar folder (tidak ikut terhapus).</small>',
+          icon: 'warning',
+          showCancelButton: true,
+          confirmButtonColor: '#ef4444',
+          cancelButtonColor: '#334155',
+          confirmButtonText: 'Ya, Hapus Folder',
+          cancelButtonText: 'Batal',
+          background: '#182438',
+          color: '#ffffff'
+        }).then(function (result) {
+          if (result.isConfirmed) {
+            doDelete();
+          }
+        });
+      } else {
+        if (confirm('Hapus folder "' + folderName + '"? File di dalamnya akan dipindahkan keluar folder.')) {
+          doDelete();
+        }
+      }
+    });
+  });
+
+  // ── Drag & Drop Support: Move Image into Folder or Out to Root ──
+  function moveImage(imageId, targetFolderId) {
+    if (!imageId) return;
+
+    if (window.Swal) {
+      Swal.fire({
+        title: 'Memindahkan gambar...',
+        text: 'Mohon tunggu sebentar',
+        allowOutsideClick: false,
+        didOpen: function () { Swal.showLoading(); },
+        background: '#182438',
+        color: '#ffffff'
+      });
+    }
+
+    var params = new URLSearchParams();
+    params.append('folder_id', (targetFolderId !== undefined && targetFolderId !== null) ? targetFolderId : '');
+    params.append('redirect', window.location.pathname + window.location.search);
+
+    fetch('/images/' + imageId + '/move-folder', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Accept': 'application/json'
+      },
+      body: params.toString()
+    })
+    .then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      window.location.reload();
+    })
+    .catch(function (err) {
+      console.warn('Fetch failed, executing standard POST fallback:', err);
+      var form = document.createElement('form');
+      form.method = 'POST';
+      form.action = '/images/' + imageId + '/move-folder';
+
+      var inpFolder = document.createElement('input');
+      inpFolder.type = 'hidden';
+      inpFolder.name = 'folder_id';
+      inpFolder.value = (targetFolderId !== undefined && targetFolderId !== null) ? targetFolderId : '';
+
+      var inpRedirect = document.createElement('input');
+      inpRedirect.type = 'hidden';
+      inpRedirect.name = 'redirect';
+      inpRedirect.value = window.location.pathname + window.location.search;
+
+      form.appendChild(inpFolder);
+      form.appendChild(inpRedirect);
+      document.body.appendChild(form);
+      form.submit();
+    });
+  }
+
+  // 1. Breadcrumb dropzone (mengeluarkan gambar dari folder ke luar)
+  var breadcrumbDropzone = document.getElementById('asset-breadcrumb-dropzone');
+  if (breadcrumbDropzone) {
+    breadcrumbDropzone.addEventListener('dragenter', function (e) {
+      e.preventDefault();
+      breadcrumbDropzone.classList.add('drag-over');
+    });
+    breadcrumbDropzone.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (!breadcrumbDropzone.classList.contains('drag-over')) {
+        breadcrumbDropzone.classList.add('drag-over');
+      }
+    });
+    breadcrumbDropzone.addEventListener('dragleave', function (e) {
+      if (!breadcrumbDropzone.contains(e.relatedTarget)) {
+        breadcrumbDropzone.classList.remove('drag-over');
+      }
+    });
+    breadcrumbDropzone.addEventListener('drop', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      breadcrumbDropzone.classList.remove('drag-over');
+      var imageId = e.dataTransfer.getData('text/plain');
+      if (imageId) {
+        moveImage(imageId, '');
+      }
+    });
+  }
+
+  // 2. Folder Cards dropzones (memasukkan gambar ke dalam folder)
+  document.querySelectorAll('.asset-folder-card').forEach(function (folderCard) {
+    var targetFolderId = folderCard.dataset.folderId;
+    folderCard.addEventListener('dragenter', function (e) {
+      e.preventDefault();
+      folderCard.classList.add('drag-over');
+    });
+    folderCard.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (!folderCard.classList.contains('drag-over')) {
+        folderCard.classList.add('drag-over');
+      }
+    });
+    folderCard.addEventListener('dragleave', function (e) {
+      if (!folderCard.contains(e.relatedTarget)) {
+        folderCard.classList.remove('drag-over');
+      }
+    });
+    folderCard.addEventListener('drop', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      folderCard.classList.remove('drag-over');
+      var imageId = e.dataTransfer.getData('text/plain');
+      if (imageId && targetFolderId) {
+        moveImage(imageId, targetFolderId);
+      }
+    });
+  });
+
+  // 3. Image cards & table rows draggable
+  document.querySelectorAll('.streamhib-image-card, .streamhib-image-row').forEach(function (card) {
+    card.setAttribute('draggable', 'true');
+    card.addEventListener('dragstart', function (e) {
+      if (e.target.closest('button, a, input, select')) {
+        e.preventDefault();
+        return;
+      }
+      var imageId = card.dataset.id;
+      if (!imageId) return;
+      e.dataTransfer.setData('text/plain', imageId);
+      e.dataTransfer.effectAllowed = 'move';
+      card.classList.add('is-dragging');
+    });
+    card.addEventListener('dragend', function () {
+      card.classList.remove('is-dragging');
+      document.querySelectorAll('.asset-folder-card, #asset-breadcrumb-dropzone').forEach(function (el) {
+        el.classList.remove('drag-over');
+      });
+    });
+  });
+})();
+</script>
+
+<%- include('partials/footer') %>

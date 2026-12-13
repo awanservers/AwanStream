@@ -1,0 +1,3687 @@
+/* ───────────────────────────────────────────────────────
+   Dashboard — StreamHib-inspired card layout
+   ─────────────────────────────────────────────────────── */
+
+/* Section wrapper */
+.dash-section {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 1.25rem 1.5rem;
+  margin-bottom: 1rem;
+}
+
+.dash-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+}
+
+.dash-section-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  color: var(--text);
+}
+
+/* Live/idle indicator dots */
+.dash-live-dot {
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  background: #30a46c;
+  box-shadow: 0 0 8px #30a46c88;
+  animation: pulse-live 2s ease-in-out infinite;
+}
+.dash-idle-dot {
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.5;
+}
+
+/* ── Stat Grid ── */
+.dash-stat-grid {
+  display: grid;
+  gap: 0.75rem;
+}
+.dash-stat-grid-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.dash-stat-card {
+  background: linear-gradient(135deg, rgba(20, 24, 35, 0.9), rgba(26, 31, 46, 0.7));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.1rem 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.4rem;
+  transition: border-color var(--transition), transform var(--transition), box-shadow var(--transition);
+}
+.dash-stat-card:hover {
+  border-color: rgba(79, 140, 255, 0.3);
+  transform: translateY(-2px);
+  box-shadow: 0 4px 20px rgba(0,0,0,0.2);
+}
+
+.dash-stat-icon {
+  width: 36px; height: 36px;
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  margin-bottom: 0.25rem;
+}
+.dash-stat-icon-green  { background: rgba(48, 164, 108, 0.15); color: #30a46c; }
+.dash-stat-icon-blue   { background: rgba(79, 140, 255, 0.15); color: #4f8cff; }
+.dash-stat-icon-purple { background: rgba(167, 139, 250, 0.15); color: #a78bfa; }
+.dash-stat-icon-orange { background: rgba(245, 165, 36, 0.15); color: #f5a524; }
+.dash-stat-icon-red    { background: rgba(229, 72, 77, 0.15); color: #e5484d; }
+
+.dash-stat-value {
+  font-size: 1.75rem;
+  font-weight: 800;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+.dash-stat-label {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+/* ── Bottom grid (Akses Cepat + Disk side by side) ── */
+.dash-bottom-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.5fr;
+  gap: 1rem;
+}
+
+/* ── Quick Access Buttons ── */
+.dash-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.dash-quick-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 1rem 0.75rem;
+  background: linear-gradient(135deg, rgba(20, 24, 35, 0.9), rgba(26, 31, 46, 0.7));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: all var(--transition);
+}
+.dash-quick-btn:hover {
+  border-color: var(--primary);
+  background: var(--panel-2);
+  transform: translateY(-2px);
+  box-shadow: 0 4px 16px rgba(79, 140, 255, 0.1);
+  text-decoration: none;
+}
+
+.dash-quick-icon {
+  width: 42px; height: 42px;
+  border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+}
+.dash-quick-icon-blue   { background: rgba(79, 140, 255, 0.15); color: #4f8cff; }
+.dash-quick-icon-red    { background: rgba(229, 72, 77, 0.15); color: #e5484d; }
+.dash-quick-icon-purple { background: rgba(167, 139, 250, 0.15); color: #a78bfa; }
+.dash-quick-icon-green  { background: rgba(48, 164, 108, 0.15); color: #30a46c; }
+
+/* ── Disk Usage ── */
+.dash-disk-subtitle {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.dash-disk-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 0.2rem 0.65rem;
+  border-radius: 999px;
+  text-transform: uppercase;
+}
+
+.dash-disk-bar-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+}
+
+.dash-disk-bar {
+  flex: 1;
+  height: 18px;
+  background: var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+  position: relative;
+}
+
+.dash-disk-bar-fill {
+  height: 100%;
+  border-radius: 9px;
+  background: repeating-linear-gradient(
+    -45deg,
+    #4f8cff,
+    #4f8cff 6px,
+    #3b79ef 6px,
+    #3b79ef 12px
+  );
+  background-size: 17px 17px;
+  animation: dash-stripe-move 1s linear infinite;
+  transition: width 0.5s ease;
+}
+@keyframes dash-stripe-move {
+  0% { background-position: 0 0; }
+  100% { background-position: 17px 0; }
+}
+
+.dash-disk-percent {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text);
+  min-width: 40px;
+  text-align: right;
+}
+
+.dash-disk-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.dash-disk-stat {
+  background: linear-gradient(135deg, rgba(20, 24, 35, 0.9), rgba(26, 31, 46, 0.7));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.75rem;
+  text-align: center;
+}
+
+.dash-disk-stat-label {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 0.25rem;
+}
+
+.dash-disk-stat-value {
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.dash-disk-used { color: #f5a524; }
+.dash-disk-free { color: #30a46c; }
+
+/* ── System Monitor ── */
+.dash-sys-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.dash-sys-item-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.dash-sys-val {
+  font-weight: 700;
+  color: var(--text);
+  transition: opacity 0.3s ease;
+}
+
+.dash-sys-bar {
+  height: 6px;
+  background: var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.dash-sys-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.5s ease;
+}
+.dash-bar-blue  { background: linear-gradient(90deg, #4f8cff, #7b5cff); }
+.dash-bar-green { background: linear-gradient(90deg, #30a46c, #38bdf8); }
+
+/* ── Network ── */
+.dash-net-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-top: 0.75rem;
+}
+
+.dash-net-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  background: linear-gradient(135deg, rgba(20, 24, 35, 0.9), rgba(26, 31, 46, 0.7));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.dash-net-arrow {
+  width: 32px; height: 32px;
+  border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 1rem; font-weight: 700;
+}
+.dash-net-up   { background: rgba(48, 164, 108, 0.15); color: #30a46c; }
+.dash-net-down { background: rgba(79, 140, 255, 0.15); color: #4f8cff; }
+.dash-net-bw   { background: rgba(167, 139, 250, 0.15); color: #a78bfa; }
+
+.dash-net-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.dash-net-speed {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+  transition: opacity 0.3s ease;
+}
+
+/* ── Responsive ── */
+@media (max-width: 960px) {
+  .dash-stat-grid-4 { grid-template-columns: repeat(2, 1fr); }
+  .dash-bottom-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  .dash-stat-grid-4 { grid-template-columns: 1fr 1fr; }
+  .dash-quick-grid { grid-template-columns: 1fr 1fr; }
+  .dash-disk-stats { grid-template-columns: 1fr; }
+  .dash-stat-value { font-size: 1.35rem; }
+  .dash-section { padding: 1rem; }
+}
+
+/* ───────────────────────────────────────────────────────
+   StreamHib-inspired Sidebar Styling
+   ─────────────────────────────────────────────────────── */
+:root {
+  --sidebar-w: 240px;
+  --sidebar-w-collapsed: 68px;
+}
+
+aside.sidebar {
+  position: fixed;
+  top: 0; left: 0; bottom: 0;
+  width: var(--sidebar-w);
+  background: #0d1522;
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  display: flex;
+  flex-direction: column;
+  z-index: 20;
+  transition: width 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  overflow-x: hidden;
+}
+
+/* Brand header */
+.sidebar-brand-block {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.15rem 1rem 1rem 1rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  flex-shrink: 0;
+}
+.brand-logo-wrap {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.brand-logo-svg {
+  filter: drop-shadow(0 2px 8px rgba(239, 68, 68, 0.25));
+}
+.sidebar-brand-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sidebar-brand-title {
+  font-size: 1.35rem;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+  line-height: 1.2;
+}
+.brand-title-blue {
+  color: #38bdf8;
+}
+.brand-title-red {
+  color: #ef4444;
+}
+.sidebar-brand-sub {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #94a3b8;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.2rem;
+  white-space: nowrap;
+}
+.sub-sep {
+  color: #475569;
+}
+.sub-badge {
+  color: #facc15;
+  font-weight: 700;
+}
+
+/* Kecilkan Row */
+.sidebar-collapse-row {
+  padding: 0.75rem 0.85rem 0.35rem;
+  flex-shrink: 0;
+}
+.sidebar-collapse-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 0.5rem 0.6rem;
+  color: #cbd5e1;
+  cursor: pointer;
+  border-radius: 6px;
+  font-size: 1.05rem;
+  font-weight: 500;
+  font-family: inherit;
+  transition: background 0.15s, color 0.15s;
+  text-align: left;
+}
+.sidebar-collapse-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+.collapse-icon {
+  flex-shrink: 0;
+  stroke: currentColor;
+}
+
+/* Nav list */
+.sidebar-nav {
+  flex: 1;
+  padding: 0.4rem 0.6rem;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.sidebar-nav::-webkit-scrollbar {
+  width: 5px;
+}
+.sidebar-nav::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+}
+
+/* Nav item (5 main items) */
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 6px;
+  color: #94a3b8;
+  font-size: 0.95rem;
+  font-weight: 500;
+  transition: all 0.15s ease;
+  cursor: pointer;
+  text-decoration: none;
+  user-select: none;
+  position: relative;
+}
+.nav-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #f8fafc;
+  text-decoration: none;
+}
+.nav-icon {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: currentColor;
+}
+
+/* Active item state (Dashboard active style like StreamHib screenshot) */
+.nav-item.active {
+  background: #1e293b;
+  color: #3b82f6;
+  font-weight: 600;
+  border-left: 3.5px solid #3b82f6;
+  border-top-left-radius: 2px;
+  border-bottom-left-radius: 2px;
+  padding-left: calc(0.85rem - 3.5px);
+}
+.nav-item.active .nav-icon {
+  color: #3b82f6;
+}
+
+/* Parent active (Asset or Live has active child) */
+.nav-item.parent-active {
+  color: #f1f5f9;
+  background: rgba(59, 130, 246, 0.08);
+}
+.nav-item.parent-active .nav-icon {
+  color: #38bdf8;
+}
+
+/* Accordion chevron */
+.nav-chevron {
+  margin-left: auto;
+  color: #64748b;
+  transition: transform 0.25s ease, color 0.15s ease;
+  flex-shrink: 0;
+}
+.nav-group.open .nav-chevron {
+  transform: rotate(180deg);
+  color: #38bdf8;
+}
+
+/* Submenu dropdown */
+.nav-submenu {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: max-height 0.28s ease, opacity 0.2s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nav-group.open .nav-submenu {
+  max-height: 420px;
+  opacity: 1;
+  margin: 3px 0 6px 0;
+}
+
+.nav-sub-item {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.45rem 0.85rem 0.45rem 2.5rem;
+  border-radius: 6px;
+  color: #94a3b8;
+  font-size: 0.86rem;
+  font-weight: 400;
+  text-decoration: none;
+  transition: all 0.15s ease;
+}
+.nav-sub-item:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: #ffffff;
+  text-decoration: none;
+}
+.sub-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #475569;
+  transition: background 0.15s, box-shadow 0.15s;
+  flex-shrink: 0;
+}
+.nav-sub-item:hover .sub-dot {
+  background: #94a3b8;
+}
+.nav-sub-item.active {
+  color: #38bdf8;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.08);
+}
+.nav-sub-item.active .sub-dot {
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);
+}
+
+/* Collapsed mode (Kecilkan) */
+body.sidebar-collapsed {
+  --sidebar-w: var(--sidebar-w-collapsed);
+}
+body.sidebar-collapsed .sidebar-brand-info,
+body.sidebar-collapsed .collapse-label,
+body.sidebar-collapsed .nav-label,
+body.sidebar-collapsed .nav-chevron,
+body.sidebar-collapsed .nav-submenu,
+body.sidebar-collapsed .user-meta,
+body.sidebar-collapsed .user-menu-chevron,
+body.sidebar-collapsed .sidebar-version {
+  display: none !important;
+}
+body.sidebar-collapsed .sidebar-brand-block {
+  justify-content: center;
+  padding: 1rem 0.5rem;
+}
+body.sidebar-collapsed .sidebar-collapse-row {
+  padding: 0.5rem 0.35rem;
+}
+body.sidebar-collapsed .sidebar-collapse-btn {
+  justify-content: center;
+  padding: 0.5rem 0;
+}
+body.sidebar-collapsed .nav-item {
+  justify-content: center;
+  padding: 0.7rem 0;
+}
+body.sidebar-collapsed .nav-item.active {
+  padding-left: 0;
+  border-left: none;
+  border-right: 3.5px solid #3b82f6;
+}
+body.sidebar-collapsed .avatar {
+  margin: 0 auto;
+}
+
+/* ───────────────────────────────────────────────────────
+   Manajer Aset (Asset Manager) Layout & Styling
+   ─────────────────────────────────────────────────────── */
+
+/* Active Green item for Asset in Sidebar */
+.nav-item.active-green {
+  background: #1e293b !important;
+  color: #22c55e !important;
+  font-weight: 600 !important;
+  border-left: 3.5px solid #22c55e !important;
+  border-top-left-radius: 2px !important;
+  border-bottom-left-radius: 2px !important;
+  padding-left: calc(0.85rem - 3.5px) !important;
+}
+.nav-item.active-green .nav-icon {
+  color: #22c55e !important;
+}
+body.sidebar-collapsed .nav-item.active-green {
+  border-left: none !important;
+  border-right: 3.5px solid #22c55e !important;
+  padding-left: 0 !important;
+}
+
+/* Topbar Status & Live Clock Widgets */
+.topbar-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  color: #34d399;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0.35rem 0.85rem;
+  border-radius: 20px;
+  white-space: nowrap;
+}
+.status-dot-green {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.8);
+  animation: pulse-dot 2s infinite;
+}
+.topbar-clock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-size: 0.82rem;
+  font-weight: 500;
+  padding: 0.35rem 0.85rem;
+  border-radius: 20px;
+  white-space: nowrap;
+}
+.topbar-badge-id {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #e2e8f0;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 0.35rem 0.65rem;
+  border-radius: 6px;
+}
+
+/* Manajer Aset Header */
+.asset-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1.25rem;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+.asset-title-group {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.asset-title-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: rgba(34, 197, 94, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #22c55e;
+  flex-shrink: 0;
+}
+.asset-page-title {
+  font-size: 1.65rem;
+  font-weight: 700;
+  color: #f8fafc;
+  margin: 0;
+  letter-spacing: -0.3px;
+}
+.asset-view-switch {
+  display: inline-flex;
+  background: #111a28;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 3px;
+}
+.asset-switch-btn {
+  padding: 0.5rem 1.25rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  border-radius: 6px;
+  color: #94a3b8;
+  text-decoration: none;
+  transition: all 0.15s ease;
+}
+.asset-switch-btn:hover {
+  color: #fff;
+  text-decoration: none;
+}
+.asset-switch-btn.active {
+  background: #10b981;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.35);
+}
+
+/* Media Category Tabs (Video, Audio, Images) */
+.asset-type-tabs {
+  display: flex;
+  align-items: center;
+  gap: 1.75rem;
+  margin-bottom: 1.25rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding-bottom: 0.75rem;
+}
+.asset-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: #94a3b8;
+  font-size: 0.95rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: all 0.15s ease;
+  cursor: pointer;
+  padding: 0.25rem 0.2rem;
+  border-bottom: 2px solid transparent;
+}
+.asset-tab-btn:hover {
+  color: #ffffff;
+  text-decoration: none;
+}
+.asset-tab-btn.active {
+  color: #22c55e;
+  font-weight: 600;
+  border-bottom-color: #22c55e;
+}
+.asset-tab-badge {
+  padding: 2px 8px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #94a3b8;
+}
+.asset-tab-badge.badge-active {
+  background: rgba(34, 197, 94, 0.18);
+  color: #22c55e;
+}
+
+/* Toolbar */
+.asset-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 1.25rem;
+}
+.asset-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex: 1;
+  max-width: 520px;
+}
+.asset-search-wrap {
+  position: relative;
+  flex: 1;
+}
+.asset-search-icon {
+  position: absolute;
+  left: 0.85rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #64748b;
+  pointer-events: none;
+}
+.asset-search-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 1rem 0 2.5rem;
+  background: #111a28;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  color: #f8fafc;
+  font-size: 0.9rem;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.asset-search-input:focus {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
+}
+.asset-select {
+  height: 40px;
+  padding: 0 2.2rem 0 0.95rem;
+  background: #111a28;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  color: #cbd5e1;
+  font-size: 0.88rem;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  background-image: url("data:image/svg+xml;utf8,<svg fill='%238f9aa8' height='20' viewBox='0 0 24 24' width='20' xmlns='http://www.w3.org/2000/svg'><path d='M7 10l5 5 5-5z'/></svg>");
+  background-repeat: no-repeat;
+  background-position-x: 92%;
+  background-position-y: 50%;
+}
+.asset-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+.btn-gdrive {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 40px;
+  padding: 0 1.25rem;
+  background: #3b82f6;
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.88rem;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.15s;
+  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.3);
+}
+.btn-gdrive:hover {
+  background: #2563eb;
+  transform: translateY(-1px);
+}
+.btn-asset-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 40px;
+  padding: 0 1rem;
+  background: #172233;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #e2e8f0;
+  font-weight: 500;
+  font-size: 0.88rem;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.15s;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.btn-asset-action:hover {
+  background: #1f2d44;
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.2);
+  text-decoration: none;
+}
+.asset-view-icons {
+  display: inline-flex;
+  background: #111a28;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 3px;
+  margin-left: 0.25rem;
+}
+.view-btn {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.view-btn:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.05);
+}
+.view-btn.active {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.15);
+}
+
+/* Horizontal Folder Cards Row */
+.asset-folders-row {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  overflow-x: auto;
+  padding-bottom: 0.85rem;
+  margin-bottom: 1.25rem;
+}
+.asset-folders-row::-webkit-scrollbar {
+  height: 6px;
+}
+.asset-folders-row::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+}
+.asset-folder-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  height: 50px;
+  padding: 0 1.25rem;
+  background: #151f30;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  color: #f1f5f9;
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: all 0.15s;
+  flex-shrink: 0;
+}
+.asset-folder-card:hover {
+  background: #1c2a42;
+  border-color: rgba(245, 158, 11, 0.4);
+  text-decoration: none;
+  color: #fff;
+}
+.asset-folder-card.active {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.1);
+  color: #fbbf24;
+}
+.folder-name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.folder-count {
+  font-size: 0.75rem;
+  padding: 2px 6px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #94a3b8;
+}
+
+/* Empty State Box (Dotted / Dashed as in screenshot) */
+.asset-empty-box {
+  border: 1.5px dashed rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  padding: 5rem 2rem;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 1.05rem;
+  margin-top: 0.5rem;
+  background: rgba(17, 26, 40, 0.35);
+}
+.asset-empty-box p {
+  margin: 0;
+}
+
+/* Video Grid View Cards */
+.asset-video-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 1.25rem;
+  margin-top: 0.5rem;
+}
+.video-card {
+  background: #131d2e;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
+  display: flex;
+  flex-direction: column;
+}
+.video-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  border-color: rgba(59, 130, 246, 0.4);
+}
+.video-card-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #090e17;
+  overflow: hidden;
+}
+.video-card-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.3s ease;
+}
+.video-card:hover .video-card-thumb {
+  transform: scale(1.04);
+}
+.video-card-duration {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  background: rgba(0, 0, 0, 0.75);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.video-card-specs {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  background: rgba(0, 0, 0, 0.7);
+  color: #38bdf8;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.video-card-body {
+  padding: 0.95rem;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+.video-card-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #f1f5f9;
+  line-height: 1.35;
+  margin-bottom: 0.4rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.video-card-meta {
+  font-size: 0.78rem;
+  color: #94a3b8;
+  margin-bottom: 0.75rem;
+}
+.video-card-footer {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 0.65rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* ───────────────────────────────────────────────────────
+   StreamHib Video Cards (Sesuai Referensi Gambar)
+   ─────────────────────────────────────────────────────── */
+.asset-video-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 1rem;
+  margin-top: 0.5rem;
+}
+
+.streamhib-video-card {
+  background: #111a28;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  position: relative;
+}
+.streamhib-video-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(59, 130, 246, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* Top Thumbnail Box */
+.sh-card-thumb-wrap {
+  position: relative;
+  width: 100%;
+  height: 135px;
+  background: #0b1320;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* JADWAL Badge Top-Left */
+.sh-badge-jadwal {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  z-index: 3;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.4);
+  pointer-events: none;
+}
+
+/* White Checkbox Top-Right */
+.sh-checkbox-wrap {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  z-index: 3;
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sh-checkbox-wrap input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.sh-checkmark {
+  width: 18px;
+  height: 18px;
+  background: #ffffff;
+  border-radius: 4px;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.35);
+  transition: all 0.15s;
+}
+.sh-checkbox-wrap input:checked ~ .sh-checkmark {
+  background-color: #3b82f6;
+  background-image: url("data:image/svg+xml;utf8,<svg fill='%23fff' height='12' viewBox='0 0 24 24' width='12' xmlns='http://www.w3.org/2000/svg'><path d='M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z'/></svg>");
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+/* Thumbnail Image */
+.sh-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.3s ease;
+}
+.streamhib-video-card:hover .sh-thumb-img {
+  transform: scale(1.05);
+}
+
+/* Play Button Overlay on Hover */
+.sh-play-overlay {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.7);
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s, transform 0.2s;
+  z-index: 2;
+}
+.streamhib-video-card:hover .sh-play-overlay {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1.05);
+}
+
+/* MP4 File Fallback (when no thumbnail generated) */
+.sh-no-thumb {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}
+.sh-file-icon {
+  opacity: 0.85;
+  filter: drop-shadow(0 2px 6px rgba(59, 130, 246, 0.2));
+  stroke: #3b82f6;
+}
+.sh-file-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #475569;
+  letter-spacing: 0.4px;
+}
+
+/* Bottom Card Body */
+.sh-card-body {
+  padding: 0.75rem 0.85rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  background: #111a28;
+}
+
+/* Card Title */
+.sh-card-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #ffffff;
+  margin-bottom: 0.5rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+/* Specs Pills Row (Size & 1080p) */
+.sh-specs-row {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+}
+.sh-spec-pill {
+  flex: 1;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-size: 0.76rem;
+  color: #cbd5e1;
+  text-align: center;
+  font-weight: 500;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* Bitrate Row */
+.sh-bitrate-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78rem;
+  padding: 2px 2px;
+}
+.sh-bitrate-label {
+  color: #64748b;
+  font-weight: 500;
+}
+.sh-bitrate-val {
+  color: #cbd5e1;
+  font-weight: 600;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* Action Bar */
+.sh-card-hover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-top: 0.45rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.sh-action-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
+  border: none;
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s;
+  text-decoration: none;
+}
+.sh-action-btn:hover {
+  background: rgba(59, 130, 246, 0.2);
+  color: #38bdf8;
+  text-decoration: none;
+}
+.sh-action-btn.sh-btn-danger:hover {
+  background: rgba(239, 68, 68, 0.2);
+  color: #ef4444;
+}
+
+/* ───────────────────────────────────────────────────────
+   Thumbnail Action Buttons Overlay (Sesuai Referensi Gambar)
+   ─────────────────────────────────────────────────────── */
+.sh-card-thumb-wrap {
+  position: relative;
+  width: 100%;
+  height: 135px;
+  background: #0b1320;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Actions Overlay Centered on Thumbnail */
+.sh-thumb-actions-overlay {
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(11, 19, 32, 0.45);
+  backdrop-filter: blur(2px);
+  opacity: 0;
+  transition: opacity 0.2s ease, background-color 0.2s ease;
+  z-index: 2;
+}
+
+/* Tampil saat mouse diarahkan ke kartu video */
+.streamhib-video-card:hover .sh-thumb-actions-overlay {
+  opacity: 1;
+}
+
+/* 4 Rounded Square Action Buttons */
+.sh-thumb-action-btn {
+  width: 35px;
+  height: 35px;
+  border-radius: 8px;
+  background: rgba(22, 33, 51, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  text-decoration: none;
+  padding: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.sh-thumb-action-btn svg {
+  flex-shrink: 0;
+  stroke: currentColor;
+  transition: transform 0.15s ease;
+}
+
+.sh-thumb-action-btn:hover {
+  background: rgba(59, 130, 246, 0.3);
+  border-color: #3b82f6;
+  color: #ffffff;
+  transform: translateY(-2px);
+  text-decoration: none;
+  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.35);
+}
+
+.sh-thumb-action-btn:hover svg {
+  transform: scale(1.1);
+}
+
+.sh-thumb-action-btn.sh-action-delete:hover {
+  background: rgba(239, 68, 68, 0.3);
+  border-color: #ef4444;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.35);
+}
+
+/* ───────────────────────────────────────────────────────
+   StreamHib Exact Cards (Tanpa Thumbnail Gambar - Persis Screenshot)
+   ─────────────────────────────────────────────────────── */
+.asset-video-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 0.85rem;
+  margin-top: 0.5rem;
+}
+
+@media (min-width: 1200px) {
+  .asset-video-grid {
+    grid-template-columns: repeat(5, 1fr);
+  }
+}
+
+.streamhib-video-card {
+  background: #111a28;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+  position: relative;
+  width: 100%;
+}
+
+.streamhib-video-card:hover {
+  border-color: #1d4ed8;
+  box-shadow: 0 4px 18px rgba(29, 78, 216, 0.3);
+}
+
+/* Top Area (File Icon + Overlay) */
+.sh-card-thumb-wrap {
+  position: relative;
+  width: 100%;
+  height: 128px;
+  background: #0c1421;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* Badge Top-Left */
+.sh-badge-jadwal {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 3;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  pointer-events: none;
+}
+
+/* Checkbox Top-Right */
+.sh-checkbox-wrap {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sh-checkbox-wrap input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.sh-checkmark {
+  width: 18px;
+  height: 18px;
+  background: #ffffff;
+  border-radius: 4px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+  transition: all 0.15s;
+}
+.sh-checkbox-wrap input:checked ~ .sh-checkmark {
+  background-color: #2563eb;
+  background-image: url("data:image/svg+xml;utf8,<svg fill='%23fff' height='12' viewBox='0 0 24 24' width='12' xmlns='http://www.w3.org/2000/svg'><path d='M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z'/></svg>");
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+/* Document File Icon */
+.sh-file-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  user-select: none;
+}
+.sh-file-icon {
+  stroke: #3c4e75;
+}
+.sh-file-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #3c4e75;
+  letter-spacing: 0.6px;
+}
+
+/* Actions Overlay (Tampil saat hover kartu video) */
+.sh-thumb-actions-overlay {
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: rgba(12, 20, 33, 0.8);
+  backdrop-filter: blur(2px);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  z-index: 2;
+}
+.streamhib-video-card:hover .sh-thumb-actions-overlay {
+  opacity: 1;
+}
+
+/* 4 Buttons: Eye, Download, Pencil, Trash */
+.sh-thumb-action-btn {
+  width: 35px;
+  height: 35px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  text-decoration: none;
+  padding: 0;
+}
+.sh-thumb-action-btn:hover {
+  background: rgba(37, 99, 235, 0.45);
+  border-color: #3b82f6;
+  color: #ffffff;
+  transform: translateY(-2px);
+  text-decoration: none;
+}
+.sh-thumb-action-btn.sh-action-delete:hover {
+  background: rgba(239, 68, 68, 0.45);
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+/* Card Body */
+.sh-card-body {
+  padding: 0.85rem 0.95rem 0.95rem;
+  display: flex;
+  flex-direction: column;
+  background: #111a28;
+}
+
+.sh-card-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #ffffff;
+  margin-bottom: 0.55rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.sh-specs-row {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.sh-spec-pill {
+  flex: 1;
+  background: #162234;
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  border-radius: 5px;
+  padding: 3.5px 6px;
+  font-size: 0.76rem;
+  color: #cbd5e1;
+  text-align: center;
+  font-weight: 500;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+
+.sh-bitrate-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78rem;
+  padding: 0 1px;
+}
+.sh-bitrate-label {
+  color: #64748b;
+  font-weight: 500;
+}
+.sh-bitrate-val {
+  color: #cbd5e1;
+  font-weight: 600;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* ───────────────────────────────────────────────────────
+   StreamHib Exact Theme Colors (Persis Screenshot 100%)
+   ─────────────────────────────────────────────────────── */
+:root {
+  --bg: #0b111e;
+  --panel: #0f1726;
+  --panel-2: #141f31;
+  --border: #1a273e;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --primary: #3b82f6;
+  --primary-hover: #2563eb;
+  --ok: #10b981;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+}
+
+/* Global Page Background & Shell */
+html, body {
+  background: #0b111e !important;
+  color: #f1f5f9 !important;
+}
+
+body.app, .main, .content {
+  background: #0b111e !important;
+}
+
+/* Sidebar Exact Navy Midnight */
+aside.sidebar {
+  background: #090e17 !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+}
+
+.sidebar-brand-block {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+}
+
+/* Active Asset Menu in Sidebar (Emerald Green Glow) */
+.nav-item.active-green, .nav-item.active {
+  background: #172337 !important;
+  color: #10b981 !important;
+  border-left: 3.5px solid #10b981 !important;
+}
+.nav-item.active-green .nav-icon, .nav-item.active .nav-icon {
+  color: #10b981 !important;
+}
+
+/* Topbar Seamless Blend */
+.topbar {
+  background: #0b111e !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+}
+
+/* Topbar Status Widgets */
+.topbar-status-pill {
+  background: #0e1f1c !important;
+  border: 1px solid rgba(16, 185, 129, 0.25) !important;
+  color: #10b981 !important;
+}
+.status-dot-green {
+  background: #10b981 !important;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.7) !important;
+}
+.topbar-clock-pill {
+  background: #293546 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  color: #cad4e0 !important;
+}
+.topbar-clock-pill svg {
+  color: #8b97a5 !important;
+  stroke: #8b97a5 !important;
+}
+.topbar-badge-id {
+  background: #182234 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  color: #cbd5e1 !important;
+}
+
+/* Header & Segment Switch */
+.asset-title-icon {
+  background: transparent !important;
+  color: #10b981 !important;
+}
+.asset-page-title {
+  color: #ffffff !important;
+}
+.asset-view-switch {
+  background: #131d2e !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+.asset-switch-btn.active {
+  background: #10b981 !important;
+  color: #ffffff !important;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.35) !important;
+}
+.asset-switch-btn {
+  color: #94a3b8 !important;
+}
+
+/* Tabs: Video, Audio, Images */
+.asset-type-tabs {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+}
+.asset-tab-btn.active {
+  color: #10b981 !important;
+  border-bottom-color: #10b981 !important;
+}
+.asset-tab-badge.badge-active {
+  background: rgba(16, 185, 129, 0.15) !important;
+  color: #10b981 !important;
+}
+.asset-tab-btn {
+  color: #94a3b8 !important;
+}
+.asset-tab-badge {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #94a3b8 !important;
+}
+
+/* Toolbar Controls */
+.asset-search-input {
+  background: #151e2e !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  color: #cbd5e1 !important;
+}
+.asset-search-input:focus {
+  border-color: #3b82f6 !important;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18) !important;
+}
+.asset-search-icon {
+  color: #64748b !important;
+}
+.asset-select {
+  background: #151e2e !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  color: #cbd5e1 !important;
+}
+.btn-gdrive {
+  background: #2563eb !important;
+  color: #ffffff !important;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35) !important;
+}
+.btn-asset-action {
+  background: #172233 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  color: #cbd5e1 !important;
+}
+.btn-asset-action:hover {
+  background: #1f2e46 !important;
+  color: #ffffff !important;
+}
+.asset-view-icons {
+  background: #131d2e !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+.view-btn.active {
+  color: #3b82f6 !important;
+  background: rgba(59, 130, 246, 0.15) !important;
+}
+.view-btn {
+  color: #64748b !important;
+}
+
+/* Breadcrumb Bar */
+.asset-breadcrumb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #141f31 !important;
+  border: 1px solid rgba(255, 255, 255, 0.07) !important;
+  border-radius: 10px;
+  padding: 0.65rem 1rem;
+  margin-bottom: 1.25rem;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.asset-breadcrumb-left {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.btn-breadcrumb-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: #1c2b44;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  padding: 0.35rem 0.85rem;
+  border-radius: 6px;
+  font-size: 0.84rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: all 0.15s;
+}
+.btn-breadcrumb-back:hover {
+  background: #25395a;
+  color: #fff;
+  text-decoration: none;
+}
+.breadcrumb-sep {
+  color: #64748b;
+  font-size: 0.9rem;
+}
+.breadcrumb-current {
+  color: #f59e0b;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.breadcrumb-hint {
+  color: #64748b;
+  font-size: 0.78rem;
+  font-style: italic;
+}
+
+/* Video Card Colors 100% Match */
+.streamhib-video-card {
+  background: #111a28 !important;
+  border: 1px solid #1a273e !important;
+  border-radius: 12px !important;
+}
+.streamhib-video-card:hover {
+  border-color: #1d4ed8 !important;
+  box-shadow: 0 4px 18px rgba(29, 78, 216, 0.3) !important;
+}
+.sh-card-thumb-wrap {
+  background: #0c1421 !important;
+  border-bottom: 1px solid #182438 !important;
+}
+.sh-file-icon {
+  stroke: #3c4e75 !important;
+}
+.sh-file-label {
+  color: #3c4e75 !important;
+}
+.sh-badge-jadwal {
+  background: #1d4ed8 !important;
+  color: #ffffff !important;
+}
+.sh-checkmark {
+  background: #ffffff !important;
+}
+.sh-card-body {
+  background: #111a28 !important;
+}
+.sh-card-title {
+  color: #ffffff !important;
+}
+.sh-spec-pill {
+  background: #172439 !important;
+  border: none !important;
+  color: #94a3b8 !important;
+}
+.sh-bitrate-label {
+  color: #64748b !important;
+}
+.sh-bitrate-val {
+  color: #94a3b8 !important;
+}
+.sh-thumb-action-btn {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  color: #cbd5e1 !important;
+}
+.sh-thumb-action-btn:hover {
+  background: rgba(37, 99, 235, 0.45) !important;
+  border-color: #3b82f6 !important;
+  color: #ffffff !important;
+}
+
+
+/* ───────────────────────────────────────────────────────
+   User Specified Sidebar Color: #1e293b (rgba(30, 41, 59))
+   ─────────────────────────────────────────────────────── */
+aside.sidebar {
+  background: #1e293b !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+.sidebar-brand-block {
+  background: #1e293b !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+.sidebar-collapse-row {
+  background: #1e293b !important;
+}
+
+.sidebar-collapse-btn {
+  color: #cbd5e1 !important;
+}
+.sidebar-collapse-btn:hover {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #ffffff !important;
+}
+
+.sidebar-nav {
+  background: #1e293b !important;
+}
+
+.nav-item {
+  color: #94a3b8 !important;
+}
+.nav-item:hover {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #ffffff !important;
+}
+
+/* Active Asset Item (Emerald Green on #1e293b) */
+.nav-item.active-green {
+  background: #0f172a !important;
+  color: #10b981 !important;
+  border-left: 3.5px solid #10b981 !important;
+}
+.nav-item.active-green .nav-icon {
+  color: #10b981 !important;
+}
+
+/* Active Dashboard / Other Items (Blue on #1e293b) */
+.nav-item.active:not(.active-green) {
+  background: #0f172a !important;
+  color: #3b82f6 !important;
+  border-left: 3.5px solid #3b82f6 !important;
+}
+.nav-item.active:not(.active-green) .nav-icon {
+  color: #3b82f6 !important;
+}
+
+.sidebar-user {
+  background: #1e293b !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+.sidebar-user-trigger:hover {
+  background: rgba(255, 255, 255, 0.05) !important;
+}
+
+.sidebar-version {
+  background: #1e293b !important;
+  color: #64748b !important;
+}
+
+
+/* ───────────────────────────────────────────────────────
+   User Specified Topbar Color: #1d2635 (rgba(29, 38, 53))
+   & Removal of Topbar Title
+   ─────────────────────────────────────────────────────── */
+.topbar {
+  background: #1d2635 !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  height: 56px !important;
+  padding: 0 1.5rem !important;
+}
+
+.topbar .hamburger {
+  margin-right: auto !important;
+}
+
+.topbar-title {
+  display: none !important;
+}
+
+.topbar-actions {
+  margin-left: auto !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.75rem !important;
+}
+
+
+/* ───────────────────────────────────────────────────────
+   User Specified Main Content Background Color:
+   #0f172a (rgba(15, 23, 42)) All the way down
+   ─────────────────────────────────────────────────────── */
+:root {
+  --bg: #0f172a !important;
+}
+
+html, body {
+  background-color: #0f172a !important;
+  color: #f1f5f9 !important;
+  min-height: 100vh !important;
+}
+
+body.app, .main, .content, main.content, main.container {
+  background-color: #0f172a !important;
+  min-height: calc(100vh - 56px) !important;
+}
+
+/* Ensure the main area stretches all the way down seamlessly */
+.main {
+  background-color: #0f172a !important;
+  display: flex !important;
+  flex-direction: column !important;
+  min-height: 100vh !important;
+}
+
+.content {
+  flex: 1 !important;
+  background-color: #0f172a !important;
+  padding: 1.5rem !important;
+}
+
+/* Drag & Drop Visual States for Cards & Folders */
+.streamhib-video-card {
+  cursor: grab;
+}
+.streamhib-video-card:active {
+  cursor: grabbing;
+}
+.streamhib-video-card.is-dragging {
+  opacity: 0.45 !important;
+  transform: scale(0.96) !important;
+  border-color: #3b82f6 !important;
+}
+.asset-folder-card {
+  transition: all 0.18s ease !important;
+}
+.asset-folder-card.drag-over {
+  border-color: #3b82f6 !important;
+  background: rgba(59, 130, 246, 0.25) !important;
+  transform: translateY(-3px) scale(1.04) !important;
+  box-shadow: 0 4px 16px rgba(59, 130, 246, 0.35) !important;
+}
+.asset-breadcrumb-bar.drag-over {
+  border-color: #f59e0b !important;
+  background: rgba(245, 158, 11, 0.15) !important;
+  box-shadow: 0 4px 16px rgba(245, 158, 11, 0.25) !important;
+}
+
+/* Pointer events optimization for seamless HTML5 Drag & Drop */
+.asset-folder-card * {
+  pointer-events: none !important;
+}
+#asset-breadcrumb-dropzone * {
+  pointer-events: none !important;
+}
+#asset-breadcrumb-dropzone a {
+  pointer-events: auto !important;
+}
+.sh-file-center,
+.sh-file-center * {
+  pointer-events: none !important;
+}
+.sh-badge-jadwal {
+  pointer-events: none !important;
+}
+.sh-card-meta,
+.sh-card-meta * {
+  pointer-events: none !important;
+}
+
+/* ── StreamHib Lighter Elements & Dashed Empty Box ── */
+.nav-item.active-green,
+.nav-item.active {
+  background: #202d42 !important;
+  color: #10b981 !important;
+  border-left: 3.5px solid #10b981 !important;
+  border-radius: 0 8px 8px 0 !important;
+}
+.nav-item.active-green .nav-icon,
+.nav-item.active .nav-icon {
+  color: #10b981 !important;
+}
+
+.asset-search-input {
+  background: #1c283c !important;
+  border: 1px solid #28374e !important;
+  border-radius: 8px !important;
+  color: #f8fafc !important;
+}
+.asset-search-input:focus {
+  background: #22324b !important;
+  border-color: #3b82f6 !important;
+}
+
+.asset-select {
+  background-color: #1c283c !important;
+  border: 1px solid #28374e !important;
+  border-radius: 8px !important;
+  color: #cbd5e1 !important;
+}
+
+.asset-folder-card {
+  background: #1c283c !important;
+  border: 1px solid #28374e !important;
+  border-radius: 10px !important;
+  color: #ffffff !important;
+  font-weight: 500 !important;
+  font-size: 0.94rem !important;
+  height: 48px !important;
+  padding: 0 1.25rem !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.75rem !important;
+}
+.asset-folder-card:hover {
+  background: #23334d !important;
+  border-color: #3b82f6 !important;
+  color: #ffffff !important;
+}
+.asset-folder-card.active {
+  background: #22344f !important;
+  border-color: #f59e0b !important;
+}
+
+/* Dashed Box Persis Screenshot StreamHib */
+.asset-empty-dashed-box {
+  border: 1px dashed rgba(255, 255, 255, 0.16) !important;
+  border-radius: 12px !important;
+  min-height: 180px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  color: #cbd5e1 !important;
+  font-size: 0.95rem !important;
+  margin-top: 1.25rem !important;
+  width: 100% !important;
+  background: rgba(17, 26, 40, 0.25) !important;
+}
+
+/* ── Uniform Folder Card Sizes (Persis StreamHib) ── */
+.asset-folders-row {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 0.85rem !important;
+  margin-bottom: 1.25rem !important;
+  padding-bottom: 0.25rem !important;
+}
+
+.asset-folder-card {
+  width: 205px !important;
+  min-width: 205px !important;
+  max-width: 205px !important;
+  flex: 0 0 205px !important;
+  height: 48px !important;
+  padding: 0 1rem !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.75rem !important;
+  box-sizing: border-box !important;
+  background: #1c283c !important;
+  border: 1px solid #28374e !important;
+  border-radius: 10px !important;
+  color: #ffffff !important;
+  font-weight: 500 !important;
+  font-size: 0.94rem !important;
+  transition: all 0.18s ease !important;
+}
+
+.asset-folder-card svg {
+  flex-shrink: 0 !important;
+}
+
+.asset-folder-card .folder-name {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  max-width: 148px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  font-weight: 500 !important;
+  color: #f8fafc !important;
+}
+
+/* ── Exact StreamHib Video Card Dimensions, Colors & Height ── */
+.streamhib-video-card {
+  background: #182438 !important;
+  border: 1px solid #23344d !important;
+  border-radius: 12px !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25) !important;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease !important;
+}
+
+.streamhib-video-card:hover {
+  border-color: #2563eb !important;
+  box-shadow: 0 6px 20px rgba(37, 99, 235, 0.25) !important;
+  transform: translateY(-2px) !important;
+}
+
+/* Compact Thumbnail Box with Blueprint Grid Dots */
+.sh-card-thumb-wrap {
+  position: relative !important;
+  width: 100% !important;
+  height: 98px !important;
+  background-color: #131f31 !important;
+  background-image: radial-gradient(rgba(79, 140, 255, 0.16) 1px, transparent 1px) !important;
+  background-size: 11px 11px !important;
+  border-bottom: 1px solid #1f2f47 !important;
+  overflow: hidden !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+/* Center Document Icon */
+.sh-file-center {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 0.25rem !important;
+}
+
+.sh-file-icon {
+  width: 30px !important;
+  height: 30px !important;
+  stroke: #4779ba !important;
+  opacity: 0.95 !important;
+  filter: drop-shadow(0 2px 5px rgba(37, 99, 235, 0.2)) !important;
+}
+
+.sh-file-label {
+  font-size: 0.65rem !important;
+  font-weight: 700 !important;
+  color: #5580bc !important;
+  letter-spacing: 0.4px !important;
+}
+
+/* JADWAL Badge Top-Left */
+.sh-badge-jadwal {
+  position: absolute !important;
+  top: 7px !important;
+  left: 7px !important;
+  z-index: 3 !important;
+  background: #1d4ed8 !important;
+  color: #ffffff !important;
+  font-size: 0.62rem !important;
+  font-weight: 700 !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.3px !important;
+  padding: 2.5px 7px !important;
+  border-radius: 4px !important;
+  box-shadow: 0 2px 6px rgba(29, 78, 216, 0.35) !important;
+}
+
+/* White Checkbox Top-Right */
+.sh-checkbox-wrap {
+  position: absolute !important;
+  top: 7px !important;
+  right: 7px !important;
+  z-index: 3 !important;
+  width: 15px !important;
+  height: 15px !important;
+}
+
+.sh-checkmark {
+  width: 15px !important;
+  height: 15px !important;
+  background: #ffffff !important;
+  border-radius: 3px !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3) !important;
+}
+
+/* Action Hover Buttons */
+.sh-thumb-actions-overlay {
+  position: absolute !important;
+  inset: 0 !important;
+  background: rgba(14, 23, 37, 0.82) !important;
+  backdrop-filter: blur(2px) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 0.45rem !important;
+  opacity: 0 !important;
+  transition: opacity 0.2s ease !important;
+  z-index: 4 !important;
+}
+
+.streamhib-video-card:hover .sh-thumb-actions-overlay {
+  opacity: 1 !important;
+}
+
+.sh-thumb-action-btn {
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: 6px !important;
+  background: #1e2c44 !important;
+  border: 1px solid rgba(255, 255, 255, 0.15) !important;
+  color: #f1f5f9 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+  padding: 0 !important;
+}
+
+.sh-thumb-action-btn svg {
+  width: 13px !important;
+  height: 13px !important;
+}
+
+.sh-thumb-action-btn:hover {
+  background: #2563eb !important;
+  border-color: #3b82f6 !important;
+  color: #ffffff !important;
+  transform: translateY(-1px) !important;
+}
+
+.sh-action-delete:hover {
+  background: #dc2626 !important;
+  border-color: #ef4444 !important;
+}
+
+/* Bottom Card Body & Details */
+.sh-card-body {
+  padding: 0.55rem 0.75rem 0.65rem !important;
+  display: flex !important;
+  flex-direction: column !important;
+  background: #182438 !important;
+}
+
+.sh-card-title {
+  font-size: 0.84rem !important;
+  font-weight: 600 !important;
+  color: #ffffff !important;
+  margin-bottom: 0.38rem !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  line-height: 1.25 !important;
+}
+
+/* Specs Pills Row */
+.sh-specs-row {
+  display: flex !important;
+  gap: 0.45rem !important;
+  margin-bottom: 0.35rem !important;
+}
+
+.sh-spec-pill {
+  flex: 1 !important;
+  background: #121c2c !important;
+  border: 1px solid #1f2e45 !important;
+  border-radius: 4px !important;
+  padding: 2.5px 6px !important;
+  font-size: 0.72rem !important;
+  color: #cbd5e1 !important;
+  text-align: center !important;
+  font-weight: 500 !important;
+  font-family: inherit !important;
+}
+
+/* Bitrate Row */
+.sh-bitrate-row {
+  display: flex !important;
+  justify-content: space-between !important;
+  align-items: center !important;
+  font-size: 0.72rem !important;
+  padding: 1px 2px !important;
+}
+
+.sh-bitrate-label {
+  color: #64748b !important;
+}
+
+.sh-bitrate-val {
+  color: #cbd5e1 !important;
+  font-weight: 600 !important;
+}
+
+/* ── StreamHib Audio Tab Exact Theme & Unique Card Styles ── */
+.asset-tab-btn.audio-tab-active {
+  color: #f43f5e !important;
+  border-bottom: 2.5px solid #f43f5e !important;
+}
+.badge-active-pink {
+  background: rgba(244, 63, 94, 0.18) !important;
+  color: #f43f5e !important;
+  border: 1px solid rgba(244, 63, 94, 0.35) !important;
+  font-weight: 700 !important;
+}
+
+/* Upload Button Magenta / Pink for Audio */
+.btn-upload-audio-pink {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.5rem !important;
+  height: 40px !important;
+  padding: 0 1.25rem !important;
+  background: #e11d48 !important;
+  color: #ffffff !important;
+  font-weight: 700 !important;
+  font-size: 0.85rem !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.5px !important;
+  border: none !important;
+  border-radius: 8px !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+  box-shadow: 0 2px 10px rgba(225, 29, 72, 0.35) !important;
+}
+.btn-upload-audio-pink:hover {
+  background: #be123c !important;
+  box-shadow: 0 4px 14px rgba(225, 29, 72, 0.5) !important;
+  transform: translateY(-1px) !important;
+}
+
+/* StreamHib Audio Card Layout (Persis Screenshot) */
+.streamhib-audio-card {
+  background: #182438 !important;
+  border: 1px solid #23344d !important;
+  border-radius: 12px !important;
+  padding: 0.85rem 0.85rem 0.75rem !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  text-align: center !important;
+  position: relative !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25) !important;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease !important;
+  cursor: grab !important;
+}
+.streamhib-audio-card:active {
+  cursor: grabbing !important;
+}
+.streamhib-audio-card:hover {
+  border-color: #f43f5e !important;
+  box-shadow: 0 6px 20px rgba(244, 63, 94, 0.25) !important;
+  transform: translateY(-2px) !important;
+}
+.streamhib-audio-card.is-dragging {
+  opacity: 0.45 !important;
+  transform: scale(0.96) !important;
+  border-color: #f43f5e !important;
+}
+
+.sh-audio-card-top {
+  width: 100% !important;
+  display: flex !important;
+  justify-content: flex-start !important;
+  margin-bottom: 0.15rem !important;
+}
+
+.sh-audio-circle-wrap {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  margin-bottom: 0.75rem !important;
+}
+
+.sh-audio-circle {
+  width: 52px !important;
+  height: 52px !important;
+  border-radius: 50% !important;
+  background: #2e1a2b !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  color: #f43f5e !important;
+  box-shadow: 0 2px 10px rgba(244, 63, 94, 0.2) !important;
+  cursor: pointer !important;
+  transition: transform 0.15s ease, background 0.15s ease !important;
+}
+.sh-audio-circle:hover {
+  transform: scale(1.08) !important;
+  background: #3d1f39 !important;
+}
+
+.sh-audio-title {
+  width: 100% !important;
+  font-size: 0.84rem !important;
+  font-weight: 600 !important;
+  color: #ffffff !important;
+  margin-bottom: 0.45rem !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  text-align: center !important;
+}
+
+.sh-audio-size-pill {
+  display: inline-block !important;
+  background: #121c2b !important;
+  border: 1px solid #1f2e45 !important;
+  border-radius: 4px !important;
+  padding: 2.5px 12px !important;
+  font-size: 0.72rem !important;
+  color: #cbd5e1 !important;
+  font-weight: 500 !important;
+  margin-bottom: 0.85rem !important;
+}
+
+.sh-audio-actions-row {
+  width: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 0.5rem !important;
+  margin-top: auto !important;
+}
+
+.sh-audio-action-btn {
+  flex: 1 !important;
+  height: 32px !important;
+  background: #141f30 !important;
+  border: 1px solid #203047 !important;
+  border-radius: 6px !important;
+  color: #94a3b8 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+  text-decoration: none !important;
+}
+.sh-audio-action-btn:hover {
+  background: #1c2b42 !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+  transform: translateY(-1px) !important;
+}
+
+
+/* ───────────────────────────────────────────────────────
+   StreamHib Folder Card with Delete Button (Persis Screenshot)
+   ─────────────────────────────────────────────────────── */
+.asset-folders-row {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 0.85rem !important;
+  margin-bottom: 1.25rem !important;
+}
+
+.asset-folder-card {
+  width: 215px !important;
+  min-width: 215px !important;
+  max-width: 215px !important;
+  flex: 0 0 215px !important;
+  height: 52px !important;
+  padding: 0 0.85rem 0 1rem !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 0.65rem !important;
+  box-sizing: border-box !important;
+  background: #141f32 !important;
+  border: 1.2px solid #d97706 !important;
+  border-radius: 12px !important;
+  color: #f59e0b !important;
+  font-weight: 600 !important;
+  font-size: 0.94rem !important;
+  text-decoration: none !important;
+  transition: all 0.18s ease !important;
+  position: relative !important;
+  cursor: pointer !important;
+}
+
+.asset-folder-card:hover {
+  background: #1a273e !important;
+  border-color: #f59e0b !important;
+  box-shadow: 0 4px 16px rgba(245, 158, 11, 0.25) !important;
+  transform: translateY(-1.5px) !important;
+  text-decoration: none !important;
+}
+
+.asset-folder-card.active {
+  border-color: #f59e0b !important;
+  background: rgba(245, 158, 11, 0.16) !important;
+  box-shadow: 0 0 0 1px #f59e0b !important;
+}
+
+.asset-folder-card .folder-icon {
+  flex-shrink: 0 !important;
+  color: #f59e0b !important;
+  stroke: #f59e0b !important;
+  pointer-events: none !important;
+}
+
+.asset-folder-card .folder-name {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  max-width: 120px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  font-weight: 600 !important;
+  color: #f59e0b !important;
+  text-align: left !important;
+  pointer-events: none !important;
+}
+
+.asset-folder-card .btn-delete-folder {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 28px !important;
+  height: 28px !important;
+  border-radius: 6px !important;
+  color: #ef4444 !important;
+  cursor: pointer !important;
+  flex-shrink: 0 !important;
+  transition: all 0.15s ease !important;
+  pointer-events: auto !important;
+  z-index: 5 !important;
+}
+
+.asset-folder-card .btn-delete-folder:hover {
+  background: rgba(239, 68, 68, 0.2) !important;
+  color: #f87171 !important;
+  transform: scale(1.15) !important;
+}
+
+.asset-folder-card .btn-delete-folder svg {
+  pointer-events: none !important;
+  stroke: #ef4444 !important;
+}
+.asset-folder-card .btn-delete-folder:hover svg {
+  stroke: #f87171 !important;
+}
+
+
+
+/* Audio Card Top row with Checkbox on Left & Delete Button on Right */
+.sh-audio-card-top {
+  width: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  margin-bottom: 0.15rem !important;
+  position: relative !important;
+  min-height: 28px !important;
+}
+
+.sh-audio-delete-btn {
+  width: 28px !important;
+  height: 28px !important;
+  background: #141f30 !important;
+  border: 1px solid #23344d !important;
+  border-radius: 6px !important;
+  color: #94a3b8 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.18s ease, transform 0.15s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;
+  padding: 0 !important;
+  z-index: 5 !important;
+}
+
+.streamhib-audio-card:hover .sh-audio-delete-btn {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.sh-audio-delete-btn:hover {
+  background: rgba(239, 68, 68, 0.2) !important;
+  border-color: #ef4444 !important;
+  color: #ef4444 !important;
+  transform: scale(1.08) !important;
+}
+
+.sh-audio-delete-btn svg {
+  pointer-events: none !important;
+}
+
+
+
+/* ───────────────────────────────────────────────────────
+   Responsive Audio Grid & Exact Card Positioning (Fix Non-Responsive)
+   ─────────────────────────────────────────────────────── */
+
+/* Grid container: fully responsive and never forced wide by long titles */
+.asset-audio-grid {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)) !important;
+  gap: 0.85rem !important;
+  width: 100% !important;
+  margin-top: 0.5rem !important;
+  box-sizing: border-box !important;
+}
+
+@media (min-width: 1200px) {
+  .asset-audio-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (min-width: 992px) and (max-width: 1199px) {
+  .asset-audio-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (min-width: 768px) and (max-width: 991px) {
+  .asset-audio-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (min-width: 480px) and (max-width: 767px) {
+  .asset-audio-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (max-width: 479px) {
+  .asset-audio-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+/* Audio Card: strictly bounded width, allows text ellipsis */
+.streamhib-audio-card {
+  position: relative !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  background: #182438 !important;
+  border: 1px solid #23344d !important;
+  border-radius: 12px !important;
+  padding: 0.85rem 0.85rem 0.75rem !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  text-align: center !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25) !important;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease !important;
+  cursor: grab !important;
+  overflow: hidden !important;
+}
+
+/* Top bar inside audio card */
+.streamhib-audio-card .sh-audio-card-top {
+  width: 100% !important;
+  height: 28px !important;
+  min-height: 28px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  margin-bottom: 0.2rem !important;
+  position: relative !important;
+}
+
+/* Checkbox ALWAYS in Top-Left for audio card */
+.streamhib-audio-card .sh-checkbox-wrap {
+  position: absolute !important;
+  top: 4px !important;
+  left: 4px !important;
+  right: auto !important;
+  bottom: auto !important;
+  width: 18px !important;
+  height: 18px !important;
+  z-index: 4 !important;
+  cursor: pointer !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+.streamhib-audio-card .sh-checkmark {
+  width: 18px !important;
+  height: 18px !important;
+  background: #ffffff !important;
+  border-radius: 4px !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4) !important;
+  display: block !important;
+}
+
+/* Delete Button ALWAYS in Top-Right for audio card, visible on hover */
+.streamhib-audio-card .sh-audio-delete-btn {
+  position: absolute !important;
+  top: 0px !important;
+  right: 0px !important;
+  left: auto !important;
+  bottom: auto !important;
+  width: 28px !important;
+  height: 28px !important;
+  background: #141f30 !important;
+  border: 1px solid #23344d !important;
+  border-radius: 6px !important;
+  color: #94a3b8 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.18s ease, transform 0.15s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;
+  padding: 0 !important;
+  z-index: 5 !important;
+}
+
+.streamhib-audio-card:hover .sh-audio-delete-btn {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.streamhib-audio-card .sh-audio-delete-btn:hover {
+  background: rgba(239, 68, 68, 0.2) !important;
+  border-color: #ef4444 !important;
+  color: #ef4444 !important;
+  transform: scale(1.08) !important;
+}
+
+.streamhib-audio-card .sh-audio-delete-btn svg {
+  pointer-events: none !important;
+}
+
+/* Truncate long audio titles cleanly with ellipsis */
+.streamhib-audio-card .sh-audio-title {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+  font-size: 0.84rem !important;
+  font-weight: 600 !important;
+  color: #ffffff !important;
+  margin-bottom: 0.45rem !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  text-align: center !important;
+  display: block !important;
+}
+
+/* Action buttons row */
+.streamhib-audio-card .sh-audio-actions-row {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 0.45rem !important;
+  margin-top: auto !important;
+  box-sizing: border-box !important;
+}
+
+.streamhib-audio-card .sh-audio-action-btn {
+  flex: 1 1 0 !important;
+  min-width: 0 !important;
+  height: 32px !important;
+  padding: 0 !important;
+  background: #141f30 !important;
+  border: 1px solid #203047 !important;
+  border-radius: 6px !important;
+  color: #94a3b8 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+  text-decoration: none !important;
+}
+
+.streamhib-audio-card .sh-audio-action-btn:hover {
+  background: #1c2b42 !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+  transform: translateY(-1px) !important;
+}
+
+
+
+/* ───────────────────────────────────────────────────────
+   Clean Borderless Folder Cards with Hover Delete & White Text
+   ─────────────────────────────────────────────────────── */
+.asset-folders-row {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 0.85rem !important;
+  margin-bottom: 1.25rem !important;
+}
+
+.asset-folder-card {
+  width: 215px !important;
+  min-width: 215px !important;
+  max-width: 215px !important;
+  flex: 0 0 215px !important;
+  height: 52px !important;
+  padding: 0 0.85rem 0 1rem !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 0.65rem !important;
+  box-sizing: border-box !important;
+  background: #182438 !important;
+  border: none !important;
+  border-radius: 12px !important;
+  color: #ffffff !important;
+  font-weight: 500 !important;
+  font-size: 0.94rem !important;
+  text-decoration: none !important;
+  transition: all 0.18s ease !important;
+  position: relative !important;
+  cursor: pointer !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2) !important;
+}
+
+.asset-folder-card:hover {
+  background: #202d44 !important;
+  border: none !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35) !important;
+  transform: translateY(-1.5px) !important;
+  text-decoration: none !important;
+  color: #ffffff !important;
+}
+
+.asset-folder-card.active {
+  border: none !important;
+  background: #22344f !important;
+  box-shadow: 0 0 0 2px #3b82f6 !important;
+  color: #ffffff !important;
+}
+
+.asset-folder-card .folder-icon {
+  flex-shrink: 0 !important;
+  color: #f59e0b !important;
+  stroke: #f59e0b !important;
+  pointer-events: none !important;
+}
+
+.asset-folder-card .folder-name {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  max-width: 120px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  font-weight: 500 !important;
+  color: #ffffff !important;
+  text-align: left !important;
+  pointer-events: none !important;
+}
+
+/* Delete button only appears on hover / cursor pointing to card */
+.asset-folder-card .btn-delete-folder {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 28px !important;
+  height: 28px !important;
+  border-radius: 6px !important;
+  color: #ef4444 !important;
+  cursor: pointer !important;
+  flex-shrink: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.18s ease, transform 0.15s ease, background 0.15s ease, color 0.15s ease !important;
+  z-index: 5 !important;
+}
+
+.asset-folder-card:hover .btn-delete-folder {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.asset-folder-card .btn-delete-folder:hover {
+  background: rgba(239, 68, 68, 0.2) !important;
+  color: #f87171 !important;
+  transform: scale(1.15) !important;
+}
+
+.asset-folder-card .btn-delete-folder svg {
+  pointer-events: none !important;
+  stroke: #ef4444 !important;
+}
+.asset-folder-card .btn-delete-folder:hover svg {
+  stroke: #f87171 !important;
+}
+
+
+
+/* ───────────────────────────────────────────────────────
+   StreamHib Images Tab & Cards (Purple Theme Persis Screenshot)
+   ─────────────────────────────────────────────────────── */
+
+/* Active Tab Purple */
+.asset-tab-btn.image-tab-active,
+.asset-tab-btn.active.image-tab-active {
+  color: #a855f7 !important;
+  border-bottom: 2px solid #a855f7 !important;
+}
+.asset-tab-btn.image-tab-active svg {
+  color: #a855f7 !important;
+}
+
+.badge-active-purple {
+  background: #a855f7 !important;
+  color: #ffffff !important;
+}
+
+/* Upload Button Purple */
+.btn-upload-image-purple {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.5rem !important;
+  height: 40px !important;
+  padding: 0 1.25rem !important;
+  background: #7c3aed !important;
+  color: #ffffff !important;
+  font-weight: 700 !important;
+  font-size: 0.85rem !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.5px !important;
+  border: none !important;
+  border-radius: 8px !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+  box-shadow: 0 2px 10px rgba(124, 58, 237, 0.35) !important;
+}
+.btn-upload-image-purple:hover {
+  background: #6d28d9 !important;
+  box-shadow: 0 4px 14px rgba(124, 58, 237, 0.5) !important;
+  transform: translateY(-1px) !important;
+}
+
+/* Image Card Grid */
+.asset-image-grid {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)) !important;
+  gap: 0.85rem !important;
+  width: 100% !important;
+  margin-top: 0.5rem !important;
+  box-sizing: border-box !important;
+}
+
+@media (min-width: 1200px) {
+  .asset-image-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+  }
+}
+@media (min-width: 992px) and (max-width: 1199px) {
+  .asset-image-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  }
+}
+@media (min-width: 768px) and (max-width: 991px) {
+  .asset-image-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  }
+}
+@media (min-width: 480px) and (max-width: 767px) {
+  .asset-image-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+@media (max-width: 479px) {
+  .asset-image-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+/* StreamHib Image Card */
+.streamhib-image-card {
+  position: relative !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  background: #182438 !important;
+  border: 1px solid #23344d !important;
+  border-radius: 12px !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25) !important;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease !important;
+  cursor: grab !important;
+}
+
+.streamhib-image-card:hover {
+  border-color: #a855f7 !important;
+  box-shadow: 0 6px 20px rgba(168, 85, 247, 0.25) !important;
+  transform: translateY(-2px) !important;
+}
+
+.streamhib-image-card.is-dragging {
+  opacity: 0.45 !important;
+  transform: scale(0.96) !important;
+  border-color: #a855f7 !important;
+}
+
+.sh-image-thumb-wrap {
+  position: relative !important;
+  width: 100% !important;
+  aspect-ratio: 16 / 9 !important;
+  background: #0f172a !important;
+  overflow: hidden !important;
+}
+
+.sh-image-thumb {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  display: block !important;
+  transition: transform 0.25s ease !important;
+  pointer-events: none !important;
+  user-select: none !important;
+  -webkit-user-drag: none !important;
+}
+
+.streamhib-image-card:hover .sh-image-thumb {
+  transform: scale(1.05) !important;
+}
+
+/* Checkbox Top-Left on Image Card */
+.streamhib-image-card .sh-checkbox-wrap {
+  position: absolute !important;
+  top: 8px !important;
+  left: 8px !important;
+  right: auto !important;
+  width: 18px !important;
+  height: 18px !important;
+  z-index: 6 !important;
+}
+
+/* Delete Button Top-Right on Image Card */
+.streamhib-image-card .sh-image-delete-btn {
+  position: absolute !important;
+  top: 6px !important;
+  right: 6px !important;
+  width: 28px !important;
+  height: 28px !important;
+  background: rgba(20, 31, 48, 0.85) !important;
+  backdrop-filter: blur(4px) !important;
+  border: 1px solid rgba(255, 255, 255, 0.15) !important;
+  border-radius: 6px !important;
+  color: #94a3b8 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.18s ease, transform 0.15s ease, background 0.15s ease, color 0.15s ease !important;
+  z-index: 6 !important;
+}
+
+.streamhib-image-card:hover .sh-image-delete-btn {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.streamhib-image-card .sh-image-delete-btn:hover {
+  background: rgba(239, 68, 68, 0.3) !important;
+  border-color: #ef4444 !important;
+  color: #ef4444 !important;
+  transform: scale(1.08) !important;
+}
+
+/* Hover Action Overlay for Image (Preview & Download & Rename) */
+.sh-image-overlay {
+  position: absolute !important;
+  inset: 0 !important;
+  background: rgba(15, 23, 42, 0.65) !important;
+  backdrop-filter: blur(2px) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 0.5rem !important;
+  opacity: 0 !important;
+  transition: opacity 0.2s ease !important;
+  z-index: 5 !important;
+}
+
+.streamhib-image-card:hover .sh-image-overlay {
+  opacity: 1 !important;
+}
+
+.sh-image-overlay-btn {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 8px !important;
+  background: #141f30 !important;
+  border: 1px solid #28374e !important;
+  color: #ffffff !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+  text-decoration: none !important;
+}
+
+.sh-image-overlay-btn:hover {
+  background: #a855f7 !important;
+  border-color: #a855f7 !important;
+  color: #ffffff !important;
+  transform: scale(1.1) !important;
+}
+
+/* Image Meta Under Thumbnail */
+.sh-image-meta {
+  padding: 0.65rem 0.75rem 0.6rem !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  text-align: center !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+.sh-image-title {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  font-size: 0.84rem !important;
+  font-weight: 600 !important;
+  color: #ffffff !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  margin-bottom: 0.35rem !important;
+  text-align: center !important;
+}
+
+.sh-image-pill {
+  display: inline-block !important;
+  background: #121c2b !important;
+  border: 1px solid #1f2e45 !important;
+  border-radius: 4px !important;
+  padding: 2px 10px !important;
+  font-size: 0.72rem !important;
+  color: #cbd5e1 !important;
+  font-weight: 500 !important;
+}
+
+
+
+/* ───────────────────────────────────────────────────────
+   Sidebar Width Expansion & Brand Header Precision (Kiri Atas)
+   ─────────────────────────────────────────────────────── */
+:root {
+  --sidebar-w: 268px !important;
+}
+
+aside.sidebar {
+  width: var(--sidebar-w) !important;
+}
+
+main.main {
+  margin-left: var(--sidebar-w) !important;
+}
+
+.topbar {
+  left: var(--sidebar-w) !important;
+}
+
+.sidebar-brand-block {
+  padding: 1.15rem 1.15rem 1.1rem !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.85rem !important;
+  box-sizing: border-box !important;
+}
+
+.brand-logo-wrap {
+  flex-shrink: 0 !important;
+}
+
+.sidebar-brand-info {
+  display: flex !important;
+  flex-direction: column !important;
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+  overflow: hidden !important;
+}
+
+.sidebar-brand-title {
+  font-size: 1.25rem !important;
+  font-weight: 800 !important;
+  letter-spacing: -0.3px !important;
+  line-height: 1.2 !important;
+  white-space: nowrap !important;
+}
+
+.sidebar-brand-sub {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.35rem !important;
+  font-size: 0.72rem !important;
+  color: #94a3b8 !important;
+  white-space: nowrap !important;
+  margin-top: 3px !important;
+}
+
+.sidebar-brand-sub .sub-sep {
+  color: #475569 !important;
+}
+
+.sidebar-brand-sub .sub-badge {
+  color: #eab308 !important;
+  font-weight: 600 !important;
+}
+
+/* ───────────────────────────────────────────────────────
+   StreamHib Playlist Layout & Pill Buttons
+   ─────────────────────────────────────────────────────── */
+
+/* Header switch active indigo */
+.asset-switch-btn.active-indigo {
+  background: #4f46e5 !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+}
+
+/* Playlist sub-tabs pills row with top and bottom dividers (StreamHib match) */
+.playlist-pills-row {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.65rem !important;
+  flex-wrap: wrap !important;
+  margin-top: 1.15rem !important;
+  margin-bottom: 0 !important;
+  padding: 0.75rem 0 !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+.playlist-pill-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.55rem !important;
+  height: 38px !important;
+  padding: 0 1rem !important;
+  border-radius: 9999px !important;
+  background: #1e293b !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  color: #cbd5e1 !important;
+  font-size: 0.88rem !important;
+  font-weight: 500 !important;
+  text-decoration: none !important;
+  transition: all 0.15s ease !important;
+  cursor: pointer !important;
+}
+
+.playlist-pill-btn:hover {
+  background: #28374e !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.15) !important;
+  text-decoration: none !important;
+}
+
+.playlist-pill-btn.active {
+  background: #4f46e5 !important;
+  border-color: #4f46e5 !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  box-shadow: 0 2px 10px rgba(79, 70, 229, 0.35) !important;
+}
+
+.playlist-pill-count {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  min-width: 20px !important;
+  height: 20px !important;
+  padding: 0 6px !important;
+  border-radius: 9999px !important;
+  background: #0f172a !important;
+  color: #94a3b8 !important;
+  font-size: 0.75rem !important;
+  font-weight: 600 !important;
+}
+
+.playlist-pill-btn.active .playlist-pill-count {
+  background: #3730a3 !important;
+  color: #ffffff !important;
+}
+
+/* + BUAT PLAYLIST button */
+.btn-buat-playlist {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.5rem !important;
+  height: 40px !important;
+  padding: 0 1.25rem !important;
+  background: #4f46e5 !important;
+  color: #ffffff !important;
+  font-weight: 700 !important;
+  font-size: 0.85rem !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.5px !important;
+  border: none !important;
+  border-radius: 8px !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+  box-shadow: 0 2px 10px rgba(79, 70, 229, 0.35) !important;
+}
+
+.btn-buat-playlist:hover {
+  background: #4338ca !important;
+  box-shadow: 0 4px 14px rgba(79, 70, 229, 0.5) !important;
+  transform: translateY(-1px) !important;
+}
+
+/* Playlist Card Responsive Grid */
+.asset-playlist-grid {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)) !important;
+  gap: 0.85rem !important;
+  width: 100% !important;
+  margin-top: 0.5rem !important;
+  box-sizing: border-box !important;
+}
+
+@media (min-width: 1200px) {
+  .asset-playlist-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+  }
+}
+@media (min-width: 992px) and (max-width: 1199px) {
+  .asset-playlist-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  }
+}
+@media (min-width: 768px) and (max-width: 991px) {
+  .asset-playlist-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  }
+}
+@media (min-width: 480px) and (max-width: 767px) {
+  .asset-playlist-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+@media (max-width: 479px) {
+  .asset-playlist-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+/* StreamHib Playlist Card */
+.streamhib-playlist-card {
+  position: relative !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  background: #182438 !important;
+  border: 1px solid #23344d !important;
+  border-radius: 12px !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25) !important;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease !important;
+  cursor: pointer !important;
+}
+
+.streamhib-playlist-card:hover {
+  border-color: #4f46e5 !important;
+  box-shadow: 0 6px 20px rgba(79, 70, 229, 0.25) !important;
+  transform: translateY(-2px) !important;
+}
+
+.sh-playlist-thumb-wrap {
+  position: relative !important;
+  width: 100% !important;
+  aspect-ratio: 16 / 9 !important;
+  background: #0f172a !important;
+  overflow: hidden !important;
+}
+
+.sh-playlist-thumb {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  display: block !important;
+}
+
+.sh-playlist-empty-thumb {
+  width: 100% !important;
+  height: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  background: #111a28 !important;
+}
+
+.sh-playlist-count-badge {
+  position: absolute !important;
+  bottom: 8px !important;
+  right: 8px !important;
+  background: rgba(15, 23, 42, 0.85) !important;
+  backdrop-filter: blur(4px) !important;
+  border-radius: 4px !important;
+  padding: 2px 7px !important;
+  font-size: 0.72rem !important;
+  color: #f1f5f9 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 3px !important;
+  z-index: 4 !important;
+  font-weight: 600 !important;
+}
+
+/* Delete Button on Hover Top-Right */
+.streamhib-playlist-card .sh-playlist-delete-btn {
+  position: absolute !important;
+  top: 6px !important;
+  right: 6px !important;
+  width: 28px !important;
+  height: 28px !important;
+  background: rgba(20, 31, 48, 0.85) !important;
+  backdrop-filter: blur(4px) !important;
+  border: 1px solid rgba(255, 255, 255, 0.15) !important;
+  border-radius: 6px !important;
+  color: #94a3b8 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.18s ease, transform 0.15s ease, background 0.15s ease, color 0.15s ease !important;
+  z-index: 6 !important;
+}
+
+.streamhib-playlist-card:hover .sh-playlist-delete-btn {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.streamhib-playlist-card .sh-playlist-delete-btn:hover {
+  background: rgba(239, 68, 68, 0.3) !important;
+  border-color: #ef4444 !important;
+  color: #ef4444 !important;
+  transform: scale(1.08) !important;
+}
+
+/* Hover Action Overlay */
+.sh-playlist-overlay {
+  position: absolute !important;
+  inset: 0 !important;
+  background: rgba(15, 23, 42, 0.65) !important;
+  backdrop-filter: blur(2px) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 0.5rem !important;
+  opacity: 0 !important;
+  transition: opacity 0.2s ease !important;
+  z-index: 5 !important;
+}
+
+.streamhib-playlist-card:hover .sh-playlist-overlay {
+  opacity: 1 !important;
+}
+
+.sh-playlist-overlay-btn {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 8px !important;
+  background: #141f30 !important;
+  border: 1px solid #28374e !important;
+  color: #ffffff !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+  text-decoration: none !important;
+}
+
+.sh-playlist-overlay-btn:hover {
+  background: #4f46e5 !important;
+  border-color: #4f46e5 !important;
+  color: #ffffff !important;
+  transform: scale(1.1) !important;
+}
+
+/* Playlist Meta */
+.sh-playlist-meta {
+  padding: 0.65rem 0.75rem 0.6rem !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  text-align: center !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+.sh-playlist-title {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  font-size: 0.88rem !important;
+  font-weight: 600 !important;
+  color: #ffffff !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  margin-bottom: 0.35rem !important;
+  text-align: center !important;
+  text-decoration: none !important;
+}
+.sh-playlist-title:hover {
+  color: #818cf8 !important;
+  text-decoration: none !important;
+}
+
+.sh-playlist-info-row {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 0.5rem !important;
+  font-size: 0.75rem !important;
+  color: #94a3b8 !important;
+}
+
+
+
+/* ───────────────────────────────────────────────────────
+   Perfect Horizontal Alignment: Topbar & Sidebar Brand Block
+   ─────────────────────────────────────────────────────── */
+:root {
+  --topbar-h: 70px !important;
+}
+
+aside.sidebar .sidebar-brand-block {
+  height: 70px !important;
+  min-height: 70px !important;
+  max-height: 70px !important;
+  padding: 0 1.25rem !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.85rem !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-sizing: border-box !important;
+}
+
+.topbar {
+  height: 70px !important;
+  min-height: 70px !important;
+  max-height: 70px !important;
+  padding: 0 1.75rem !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-sizing: border-box !important;
+}
+
+body.app, .main, .content, main.content, main.container {
+  min-height: calc(100vh - 70px) !important;
+}
+
+.content {
+  padding: 1.75rem 2rem 3rem !important;
+}
+
+.asset-header {
+  margin-top: 0.35rem !important;
+  margin-bottom: 1.35rem !important;
+}
+
+
+

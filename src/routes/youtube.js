@@ -1,18 +1,29 @@
 const express = require('express');
 const youtubeManager = require('../youtubeManager');
 const youtubeUploader = require('../youtubeUploader');
+const { db } = require('../db');
 
 const router = express.Router();
 
 router.get('/', (req, res) => {
   const configured = youtubeManager.isConfigured();
   const status = youtubeManager.getStatus();
+  const accounts = youtubeManager.getAccounts();
+  let templates = [];
+  try {
+    templates = db.prepare('SELECT * FROM youtube_templates ORDER BY id DESC').all();
+  } catch (_) {
+    templates = [];
+  }
 
   res.render('youtube', {
-    title: 'YouTube',
+    title: 'YouTube API',
     activeNav: 'youtube',
+    activePath: 'youtube',
     configured,
     status,
+    accounts,
+    templates,
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
@@ -22,7 +33,7 @@ router.get('/', (req, res) => {
 router.get('/connect', (req, res) => {
   if (!youtubeManager.isConfigured()) {
     return res.redirect('/youtube?error=' + encodeURIComponent(
-      'YouTube credentials not configured. See docs/youtube-setup.md.'
+      'YouTube credentials belum diset di .env. Silakan set YOUTUBE_CLIENT_ID dan YOUTUBE_CLIENT_SECRET.'
     ));
   }
   try {
@@ -34,8 +45,6 @@ router.get('/connect', (req, res) => {
 });
 
 // Step 2 of OAuth: callback from Google with the auth code.
-// The redirect URI registered in Google Cloud Console must be:
-//   <YOUR_APP_URL>/youtube/callback
 router.get('/callback', async (req, res) => {
   const { code, error: oauthError, error_description } = req.query;
 
@@ -45,29 +54,61 @@ router.get('/callback', async (req, res) => {
     ));
   }
   if (!code) {
-    return res.redirect('/youtube?error=' + encodeURIComponent('No authorization code received'));
+    return res.redirect('/youtube?error=' + encodeURIComponent('Tidak ada authorization code yang diterima'));
   }
 
   try {
     const { channelTitle } = await youtubeManager.exchangeCodeAndStore(String(code));
-    const label = channelTitle ? ` as "${channelTitle}"` : '';
-    res.redirect('/youtube?notice=' + encodeURIComponent('Connected to YouTube' + label));
+    const label = channelTitle ? ` sebagai "${channelTitle}"` : '';
+    res.redirect('/youtube?notice=' + encodeURIComponent('Berhasil terhubung ke YouTube' + label));
   } catch (e) {
     res.redirect('/youtube?error=' + encodeURIComponent(
-      'OAuth exchange failed: ' + (e.message || 'unknown error')
+      'OAuth exchange gagal: ' + (e.message || 'unknown error')
     ));
   }
 });
 
-router.post('/disconnect', async (req, res) => {
+router.post('/disconnect/:id?', async (req, res) => {
   try {
-    const result = await youtubeManager.disconnect();
+    const targetId = req.params.id || req.body.id || null;
+    const result = await youtubeManager.disconnect(targetId);
     const note = result.alreadyDisconnected
-      ? 'Already disconnected'
+      ? 'Sudah terputus'
       : (result.revokeError
-          ? 'Disconnected locally (token revocation warning: ' + result.revokeError + ')'
-          : 'YouTube disconnected');
+          ? 'Koneksi lokal diputus (peringatan token: ' + result.revokeError + ')'
+          : 'Koneksi channel YouTube berhasil diputuskan');
     res.redirect('/youtube?notice=' + encodeURIComponent(note));
+  } catch (e) {
+    res.redirect('/youtube?error=' + encodeURIComponent(e.message));
+  }
+});
+
+// Template management
+router.post('/templates', (req, res) => {
+  try {
+    const { title, description, tags, category_id, privacy, is_ai_content } = req.body;
+    if (!title || !title.trim()) {
+      return res.redirect('/youtube?error=' + encodeURIComponent('Judul template wajib diisi'));
+    }
+    db.prepare(`INSERT INTO youtube_templates (title, description, tags, category_id, privacy, is_ai_content)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(
+      title.trim(),
+      description || null,
+      tags || null,
+      category_id || '10',
+      privacy || 'public',
+      is_ai_content === '1' ? 1 : 0
+    );
+    res.redirect('/youtube?notice=' + encodeURIComponent('Template YouTube berhasil disimpan'));
+  } catch (e) {
+    res.redirect('/youtube?error=' + encodeURIComponent(e.message));
+  }
+});
+
+router.post('/templates/:id/delete', (req, res) => {
+  try {
+    db.prepare('DELETE FROM youtube_templates WHERE id=?').run(req.params.id);
+    res.redirect('/youtube?notice=' + encodeURIComponent('Template berhasil dihapus'));
   } catch (e) {
     res.redirect('/youtube?error=' + encodeURIComponent(e.message));
   }
@@ -75,7 +116,6 @@ router.post('/disconnect', async (req, res) => {
 
 // -- Upload routes --------------------------------------------------------
 
-// Start an upload for a video.
 router.post('/upload/:videoId', (req, res) => {
   const videoId = Number(req.params.videoId);
   const { title, privacy, category_id } = req.body;
@@ -86,7 +126,6 @@ router.post('/upload/:videoId', (req, res) => {
       privacy,
       categoryId: category_id,
     });
-    // AJAX form? Return JSON.
     if (req.xhr || (req.headers.accept || '').includes('application/json')) {
       return res.json({ ok: true, jobId: result.jobId, uploadId: result.uploadId });
     }
@@ -101,14 +140,12 @@ router.post('/upload/:videoId', (req, res) => {
   }
 });
 
-// Poll progress for a specific job.
 router.get('/upload/:jobId/progress', (req, res) => {
   const p = youtubeUploader.getProgress(req.params.jobId);
   if (!p) return res.status(404).json({ ok: false, error: 'Job not found or expired' });
   res.json({ ok: true, ...p });
 });
 
-// Cancel an in-flight upload.
 router.post('/upload/:jobId/cancel', (req, res) => {
   const ok = youtubeUploader.cancel(req.params.jobId);
   if (req.xhr || (req.headers.accept || '').includes('application/json')) {
@@ -117,7 +154,6 @@ router.post('/upload/:jobId/cancel', (req, res) => {
   return res.redirect('/videos?' + (ok ? 'notice=Upload+cancelled' : 'error=Job+not+found+or+already+finished'));
 });
 
-// List active jobs (used for video library badges).
 router.get('/uploads/active', (req, res) => {
   res.json({ jobs: youtubeUploader.listJobs() });
 });

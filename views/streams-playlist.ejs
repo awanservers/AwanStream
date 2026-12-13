@@ -71,6 +71,8 @@
                       data-stream-audio-id="<%= s.audio_id || '' %>"
                       data-stream-audio-volume="<%= s.audio_volume || '0.3' %>"
                       data-stream-audio-mode="<%= s.audio_mode || 'mix' %>"
+                      data-stream-title-playlist-id="<%= s.title_playlist_id || '' %>"
+                      data-stream-thumbnail-playlist-id="<%= s.thumbnail_playlist_id || '' %>"
                       data-stream-scheduled="<%= s.next_start_at ? '1' : '0' %>"
                       data-stream-start-at="<%= s.next_start_at ? formatUTCToLocalInput(s.next_start_at) : '' %>"
                       data-stream-stop-at="<%= s.next_stop_at ? formatUTCToLocalInput(s.next_stop_at) : '' %>"
@@ -152,6 +154,22 @@
                   </button>
                 </div>
               </label>
+              <label>Playlist Judul <span class="muted small">(opsional)</span>
+                <select name="title_playlist_id">
+                  <option value="">Tanpa playlist judul</option>
+                  <% (typeof titlePlaylists !== 'undefined' ? titlePlaylists : []).forEach(tp => { %>
+                    <option value="<%= tp.id %>"><%= tp.name %></option>
+                  <% }) %>
+                </select>
+              </label>
+              <label>Playlist Thumbnail <span class="muted small">(opsional)</span>
+                <select name="thumbnail_playlist_id">
+                  <option value="">Tanpa playlist thumbnail</option>
+                  <% (typeof thumbnailPlaylists !== 'undefined' ? thumbnailPlaylists : []).forEach(thp => { %>
+                    <option value="<%= thp.id %>"><%= thp.name %></option>
+                  <% }) %>
+                </select>
+              </label>
               <label class="full inline-check">
                 <input type="checkbox" name="loop_video" value="1" checked>
                 Loop playlist (setelah video terakhir, mulai dari awal)
@@ -196,38 +214,6 @@
           <button type="submit" class="btn btn-primary">Simpan</button>
         </footer>
       </form>
-      <script>
-        (function(){
-          const sel = document.getElementById('platform-select-pl');
-          const url = document.getElementById('rtmp-url-pl');
-          if (sel && url) sel.addEventListener('change', () => { const u = sel.options[sel.selectedIndex].dataset.url; if (u) url.value = u; });
-          const modal = document.getElementById('new-stream-pl');
-          if (modal) {
-            modal.querySelectorAll('.modal-tabs .tab').forEach((tab) => {
-              tab.addEventListener('click', () => {
-                const target = tab.dataset.tab;
-                modal.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-                modal.querySelectorAll('.modal-tabs .tab').forEach(t => t.classList.remove('active'));
-                tab.classList.add('active');
-                const panel = document.getElementById(target);
-                if (panel) panel.classList.add('active');
-              });
-            });
-          }
-          const scheduleToggle = document.querySelector('[data-schedule-toggle="new-playlist"]');
-          const scheduleFields = document.querySelectorAll('[data-schedule-field="new-playlist"]');
-          function syncScheduleFields() {
-            scheduleFields.forEach((field) => {
-              field.disabled = !scheduleToggle.checked;
-              if (!scheduleToggle.checked) field.value = '';
-            });
-          }
-          if (scheduleToggle) {
-            scheduleToggle.addEventListener('change', syncScheduleFields);
-            syncScheduleFields();
-          }
-        })();
-      </script>
     <% } %>
   </div>
 </dialog>
@@ -275,6 +261,22 @@
               </button>
             </div>
           </label>
+          <label>Playlist Judul <span class="muted small">(opsional)</span>
+            <select name="title_playlist_id" id="edit-pl-title-playlist">
+              <option value="">Tanpa playlist judul</option>
+              <% (typeof titlePlaylists !== 'undefined' ? titlePlaylists : []).forEach(tp => { %>
+                <option value="<%= tp.id %>"><%= tp.name %></option>
+              <% }) %>
+            </select>
+          </label>
+          <label>Playlist Thumbnail <span class="muted small">(opsional)</span>
+            <select name="thumbnail_playlist_id" id="edit-pl-thumbnail-playlist">
+              <option value="">Tanpa playlist thumbnail</option>
+              <% (typeof thumbnailPlaylists !== 'undefined' ? thumbnailPlaylists : []).forEach(thp => { %>
+                <option value="<%= thp.id %>"><%= thp.name %></option>
+              <% }) %>
+            </select>
+          </label>
           <label class="full inline-check">
             <input type="checkbox" name="loop_video" value="1" id="edit-pl-stream-loop">
             Loop playlist (setelah video terakhir, mulai dari awal)
@@ -321,83 +323,6 @@
     </form>
   </div>
 </dialog>
-<script>
-(function() {
-  const platSel = document.getElementById('edit-pl-stream-platform');
-  const rtmpInput = document.getElementById('edit-pl-stream-rtmp');
-  if (platSel && rtmpInput) {
-    platSel.addEventListener('change', () => {
-      const u = platSel.options[platSel.selectedIndex].dataset.url;
-      if (u) rtmpInput.value = u;
-    });
-  }
-
-  const plModal = document.getElementById('edit-stream-pl');
-  if (plModal) {
-    plModal.querySelectorAll('.modal-tabs .tab').forEach((tab) => {
-      tab.addEventListener('click', () => {
-        const target = tab.dataset.tab;
-        plModal.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-        plModal.querySelectorAll('.modal-tabs .tab').forEach(t => t.classList.remove('active'));
-        tab.classList.add('active');
-        const panel = document.getElementById(target);
-        if (panel) panel.classList.add('active');
-      });
-    });
-  }
-
-  const plScheduleToggle = document.getElementById('edit-pl-stream-schedule-enabled');
-  const plScheduleFields = document.querySelectorAll('[data-schedule-field="edit-playlist"]');
-  function syncPlScheduleFields() {
-    plScheduleFields.forEach((field) => {
-      field.disabled = !plScheduleToggle.checked;
-      if (!plScheduleToggle.checked) field.value = '';
-    });
-  }
-  if (plScheduleToggle) {
-    plScheduleToggle.addEventListener('change', syncPlScheduleFields);
-  }
-  document.addEventListener('modal:before-open', (e) => {
-    if (e.detail.id !== 'edit-stream-pl') return;
-    const btn = e.detail.trigger;
-    if (!btn) return;
-    document.getElementById('edit-stream-pl-form').action = '/streams/' + btn.dataset.streamId + '/edit';
-    document.getElementById('edit-pl-stream-name').value = btn.dataset.streamName || '';
-    document.getElementById('edit-pl-stream-playlist').value = btn.dataset.streamPlaylistId || '';
-    document.getElementById('edit-pl-stream-platform').value = btn.dataset.streamPlatform || 'custom';
-    document.getElementById('edit-pl-stream-rtmp').value = btn.dataset.streamRtmpUrl || '';
-    const keyInput = document.getElementById('edit-pl-stream-key');
-    keyInput.value = '';
-    keyInput.type = 'password';
-    const keyToggle = document.querySelector('[data-toggle-input="edit-pl-stream-key"]');
-    if (keyToggle) {
-      const showIcon = keyToggle.querySelector('.eye-show');
-      const hideIcon = keyToggle.querySelector('.eye-hide');
-      if (showIcon) showIcon.style.display = '';
-      if (hideIcon) hideIcon.style.display = 'none';
-    }
-    document.getElementById('edit-pl-stream-loop').checked = btn.dataset.streamLoop === '1';
-    document.getElementById('edit-pl-re-encode').value = btn.dataset.streamReEncode || '0';
-    document.getElementById('edit-pl-stream-audio-id').value = btn.dataset.streamAudioId || '';
-    document.getElementById('edit-pl-stream-audio-volume').value = btn.dataset.streamAudioVolume || '0.3';
-    document.getElementById('edit-pl-stream-audio-mode').value = btn.dataset.streamAudioMode || 'mix';
-    const isScheduled = btn.dataset.streamScheduled === '1';
-    plScheduleToggle.checked = isScheduled;
-    document.getElementById('edit-pl-stream-start-at').value = btn.dataset.streamStartAt || '';
-    document.getElementById('edit-pl-stream-stop-at').value = btn.dataset.streamStopAt || '';
-    syncPlScheduleFields();
-
-    if (plModal) {
-      plModal.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-      plModal.querySelectorAll('.modal-tabs .tab').forEach(t => t.classList.remove('active'));
-      const defaultTab = plModal.querySelector('.modal-tabs .tab[data-tab="edit-playlist-stream-tab"]');
-      if (defaultTab) defaultTab.classList.add('active');
-      const defaultPanel = document.getElementById('edit-playlist-stream-tab');
-      if (defaultPanel) defaultPanel.classList.add('active');
-    }
-  });
-})();
-</script>
 <% } %>
 
 <!-- Stream log modal -->
@@ -427,118 +352,5 @@
     </footer>
   </div>
 </dialog>
-<script>
-(function() {
-  const dlg = document.getElementById('stream-log');
-  if (!dlg) return;
-  const nameEl = document.getElementById('stream-log-name');
-  const statusEl = document.getElementById('stream-log-status');
-  const linesEl = document.getElementById('stream-log-lines');
-  const contentEl = document.getElementById('stream-log-content');
-  const autoscrollEl = document.getElementById('stream-log-autoscroll');
-  const refreshBtn = document.getElementById('stream-log-refresh');
-  const copyBtn = document.getElementById('stream-log-copy');
-  const TAIL_LINES = 80;
-  let currentStreamId = null;
-  let pollTimer = null;
-  let isRunning = false;
-
-  async function fetchLog() {
-    if (!currentStreamId) return;
-    try {
-      const r = await fetch('/streams/' + currentStreamId + '/log?lines=' + TAIL_LINES, { cache: 'no-store' });
-      if (!r.ok) {
-        statusEl.textContent = 'Failed to load log (' + r.status + ')';
-        return;
-      }
-      const text = await r.text();
-      const wasAtBottom = contentEl.scrollHeight - contentEl.scrollTop - contentEl.clientHeight < 20;
-      contentEl.textContent = text || '(log empty)';
-      const lineCount = text ? text.split('\n').filter(Boolean).length : 0;
-      linesEl.textContent = 'Showing last ' + lineCount + ' line' + (lineCount === 1 ? '' : 's');
-      if (autoscrollEl.checked && (wasAtBottom || contentEl.textContent === '(log empty)')) {
-        contentEl.scrollTop = contentEl.scrollHeight;
-      }
-      statusEl.textContent = isRunning
-        ? '🔴 Live · auto-refresh 3s'
-        : 'Last log (stream idle)';
-    } catch (err) {
-      statusEl.textContent = 'Network error';
-    }
-  }
-
-  document.addEventListener('modal:before-open', (e) => {
-    if (e.detail.id !== 'stream-log') return;
-    const btn = e.detail.trigger;
-    if (!btn) return;
-    currentStreamId = btn.dataset.streamId;
-    nameEl.textContent = btn.dataset.streamName || '';
-    isRunning = btn.dataset.streamStatus === 'running';
-    statusEl.textContent = 'Loading…';
-    contentEl.textContent = 'Loading…';
-    linesEl.textContent = '—';
-    fetchLog();
-    if (pollTimer) clearInterval(pollTimer);
-    if (isRunning) pollTimer = setInterval(fetchLog, 3000);
-  });
-
-  dlg.addEventListener('close', () => {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-    currentStreamId = null;
-  });
-
-  refreshBtn.addEventListener('click', fetchLog);
-
-  copyBtn.addEventListener('click', () => {
-    const text = contentEl.textContent || '';
-    if (!text || text === '(log empty)' || text === 'Loading…') return;
-    const original = copyBtn.textContent;
-    // Select text inside <pre> element and copy via Selection API (works on HTTP).
-    const range = document.createRange();
-    range.selectNodeContents(contentEl);
-    const sel = window.getSelection();
-    sel.removeAllRanges();
-    sel.addRange(range);
-    let ok = false;
-    try { ok = document.execCommand('copy'); } catch (_) {}
-    sel.removeAllRanges();
-    if (!ok) {
-      // Last resort: try Clipboard API (only works on HTTPS/localhost).
-      try { navigator.clipboard.writeText(text); ok = true; } catch (_) {}
-    }
-    copyBtn.textContent = ok ? '✓ Copied' : '✗ Failed';
-    setTimeout(() => { copyBtn.textContent = original; }, 1500);
-  });
-})();
-</script>
-
-<script>
-// Live duration timer for running streams.
-(function () {
-  function fmtDuration(sec) {
-    const d = Math.floor(sec / 86400);
-    const h = Math.floor((sec % 86400) / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    const s = Math.floor(sec % 60);
-    if (d > 0) return d + 'd ' + h + 'h ' + m + 'm';
-    if (h > 0) return h + 'h ' + m + 'm ' + s + 's';
-    return m + 'm ' + s + 's';
-  }
-  function update() {
-    document.querySelectorAll('.stream-timer[data-started-at]').forEach(el => {
-      const raw = el.dataset.startedAt;
-      if (!raw) return;
-      const iso = raw.includes('T') ? raw : raw.replace(' ', 'T') + 'Z';
-      const startMs = new Date(iso).getTime();
-      if (Number.isNaN(startMs)) return;
-      const elapsed = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
-      el.innerHTML = '🔴 <strong>' + fmtDuration(elapsed) + '</strong>';
-    });
-  }
-  if (document.querySelectorAll('.stream-timer').length > 0) {
-    update();
-    setInterval(update, 1000);
-  }
-})();
-</script>
+<script src="/js/streams.js"></script>
 <%- include('partials/footer') %>
