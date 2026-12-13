@@ -15,6 +15,7 @@ GitHub Release dari entri changelog versi tersebut.
 - **Fitur Loop Video dan Cut Audio dihapus** (permintaan pemilik, sudah ada app khusus): route/service/view/menu dibuang, +-5.100 baris. Hasil loop/cut lama tetap tampil sebagai video/audio biasa.
 
 ### Fixed - Performa panel
+- Alert/dialog kini **lokal** (`public/js/alert.js`, kompatibel Swal.fire) menggantikan SweetAlert2 CDN yang memblokir render tiap halaman.
 - CSS kini **satu bundle** digabung server saat boot (gzip +-40 KB, satu request) menggantikan @import 7 modul berurutan; link CSS memakai versi rilis (bukan timestamp) sehingga ter-cache immutable setahun — pindah menu tidak lagi mengunduh ulang CSS. JS per halaman juga berversi + cache 7 hari immutable, preconnect CDN SweetAlert.
 
 ## [0.2.3] - 2026-12-14

@@ -4,10 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title><%= typeof title !== 'undefined' ? title + ' · AwanStream' : 'AwanStream' %></title>
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="stylesheet" href="/css/app.css?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %><%= typeof appCommit !== 'undefined' && appCommit ? '-' + appCommit : '' %>" />
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@sweetalert2/theme-dark@4/dark.css" />
-  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <script src="/js/alert.js?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>"></script>
 </head>
 <body class="<%= typeof currentUser !== 'undefined' && currentUser ? 'app' : 'auth' %>">
 <% if (typeof currentUser !== 'undefined' && currentUser) {
