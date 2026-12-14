@@ -10,6 +10,8 @@ GitHub Release dari entri changelog versi tersebut.
 ## [Unreleased]
 
 ## [0.2.13] - 2026-12-14
+### Changed
+- Tombol logout di topbar kanan atas (dobel dengan menu user di sidebar) diganti lonceng notifikasi: stream sedang live, jadwal terdekat, dan riwayat stream selesai/gagal terakhir, dengan badge hanya untuk kegagalan 24 jam terakhir.
 
 ### Changed
 - Modal Buat/Edit Playlist Muxing: pilihan Mode Urutan Audio dihapus (pengaturan urutan di menu Live; playlist baru default loop urut, edit mempertahankan nilai lama), nama playlist full width, kolom Pilih Video/Audio tanpa kartu bertumpuk, filter status dibuang, area terpilih ringkas tanpa kotak kosong kedua.

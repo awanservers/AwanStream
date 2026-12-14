@@ -1,4 +1,5 @@
 const { db } = require('./db');
+const { getNotifications } = require('./notifications');
 
 function hasAnyUser() {
   const row = db.prepare('SELECT COUNT(*) AS n FROM users').get();
@@ -50,6 +51,12 @@ function injectUser(req, res, next) {
   res.locals.currentUser = user
     ? { id: user.id, username: user.username }
     : null;
+  // Lonceng notifikasi topbar; gagal query tidak boleh menjatuhkan halaman.
+  try {
+    res.locals.notifications = user ? getNotifications() : { items: [], badge: 0 };
+  } catch (_) {
+    res.locals.notifications = { items: [], badge: 0 };
+  }
   next();
 }
 

@@ -2986,3 +2986,50 @@ dialog#new-playlist-muxing .bp-label {
   text-transform: none !important; letter-spacing: 0 !important;
   font-size: 0.82rem !important; color: #cbd5e1 !important;
 }
+
+/* Lonceng notifikasi topbar (pengganti logout dobel) */
+.notif-wrap { position: relative; display: inline-flex; }
+.notif-btn {
+  width: 34px; height: 34px; border-radius: 50%;
+  background: rgba(20, 184, 166, 0.08);
+  border: 1px solid rgba(20, 184, 166, 0.28);
+  color: #5eead4;
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer; position: relative; padding: 0;
+}
+.notif-btn:hover { background: rgba(20, 184, 166, 0.16); }
+.notif-btn:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 2px; }
+.notif-badge {
+  position: absolute; top: -4px; right: -4px;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 8px; background: #dc2626; color: #fff;
+  font-size: 0.65rem; font-weight: 700; line-height: 16px;
+  text-align: center; pointer-events: none;
+}
+.notif-dropdown {
+  position: absolute; top: calc(100% + 10px); right: 0;
+  width: min(320px, calc(100vw - 24px));
+  background: #101a2c; border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  padding: 6px; z-index: 120;
+}
+.notif-head {
+  font-size: 0.82rem; font-weight: 700; color: #f1f5f9;
+  padding: 8px 10px 6px;
+}
+.notif-empty { font-size: 0.85rem; color: #94a3b8; padding: 6px 10px 10px; }
+.notif-item {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 8px 10px; border-radius: 8px; text-decoration: none;
+}
+.notif-item:hover { background: rgba(20, 184, 166, 0.08); }
+.notif-item:focus-visible { outline: 2px solid #2dd4bf; outline-offset: -2px; }
+.notif-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  margin-top: 6px; flex: none; background: #64748b;
+}
+.notif-dot-live, .notif-dot-done { background: #14b8a6; }
+.notif-dot-error { background: #ef4444; }
+.notif-text { display: flex; flex-direction: column; min-width: 0; }
+.notif-title { font-size: 0.87rem; color: #e2e8f0; overflow-wrap: anywhere; }
+.notif-time { font-size: 0.76rem; color: #8b97a5; }
