@@ -4331,3 +4331,202 @@ dialog#new-playlist-muxing .bpm-btn-submit { border-radius: 10px !important; }
   .streamhib-muxing-card,
   .streamhib-muxing-card .muxing-action-btn { transition: none; }
 }
+
+/* UI CLEANUP 13: muxing gaya A pilihan user (berkotak teal).
+   Palet persis contoh A yang dipilih user dari tiga mockup:
+   permukaan #101a2e, panel #16233c, inset #0c1626, aksen teal
+   #14b8a6/#2dd4bf. Tanpa ungu, tanpa glow/neon. */
+dialog#new-playlist-muxing .modal-card {
+  background: #101a2e;
+  border: 1px solid #24365a;
+  border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+dialog#new-playlist-muxing .bp-modal-header {
+  background: #101a2e !important;
+  border-bottom: 1px solid #24365a !important;
+}
+dialog#new-playlist-muxing .bp-modal-footer {
+  background: #101a2e !important;
+  border-top: 1px solid #24365a !important;
+}
+dialog#new-playlist-muxing .bp-label { color: #94a3b8 !important; }
+dialog#new-playlist-muxing .bp-input-text,
+dialog#new-playlist-muxing .mux-search,
+dialog#new-playlist-muxing .mux-folder-filter {
+  background: #0c1626 !important;
+  border: 1px solid #2b4470 !important;
+  border-radius: 10px !important; color: #f8fafc !important;
+}
+dialog#new-playlist-muxing .bp-input-text::placeholder,
+dialog#new-playlist-muxing .mux-search::placeholder { color: #64748b !important; }
+dialog#new-playlist-muxing .bp-input-text:focus,
+dialog#new-playlist-muxing .mux-search:focus,
+dialog#new-playlist-muxing .mux-folder-filter:focus {
+  border-color: #14b8a6 !important;
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.2) !important;
+}
+/* Panel kolom berkotak */
+dialog#new-playlist-muxing .mux-columns { gap: 12px; }
+dialog#new-playlist-muxing .mux-col {
+  background: #16233c;
+  border: 1px solid #2b4470;
+  border-radius: 12px;
+  padding: 14px !important;
+}
+dialog#new-playlist-muxing .mux-col + .mux-col {
+  border-left: 1px solid #2b4470;
+  padding: 14px !important;
+}
+@media (max-width: 720px) {
+  dialog#new-playlist-muxing .mux-col,
+  dialog#new-playlist-muxing .mux-col + .mux-col {
+    padding: 12px !important; margin-top: 0;
+    border-top: 1px solid #2b4470;
+  }
+}
+dialog#new-playlist-muxing .mux-col-head h3 { color: #ffffff; font-weight: 650; }
+dialog#new-playlist-muxing .mux-count {
+  background: #0e3a3a;
+  border: 1px solid transparent; color: #2dd4bf;
+}
+/* Pilih Semua satu baris rata kiri */
+dialog#new-playlist-muxing .mux-select-all {
+  display: flex !important; flex-direction: row !important;
+  align-items: center; justify-content: flex-start; gap: 8px;
+  color: #cbd5e1; font-weight: 600; text-align: left;
+}
+dialog#new-playlist-muxing .mux-select-all:hover { color: #ffffff; }
+/* Baris checklist berkotak, terpilih teal */
+dialog#new-playlist-muxing .mux-list { gap: 6px; }
+dialog#new-playlist-muxing .mux-row {
+  background: #101a2e;
+  border: 1px solid #24365a;
+  border-radius: 10px; padding: 9px 11px;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+dialog#new-playlist-muxing .mux-row:hover {
+  background: #1a2a47;
+  border-color: #2b4470;
+}
+dialog#new-playlist-muxing .mux-row.active {
+  background: #0d2f33;
+  border-color: #14b8a6;
+}
+dialog#new-playlist-muxing .mux-row-name { color: #e8eef7; font-weight: 550; }
+dialog#new-playlist-muxing .mux-row.active .mux-row-name { color: #ffffff; }
+dialog#new-playlist-muxing .mux-row-dur { color: #94a3b8; }
+dialog#new-playlist-muxing .mux-thumb-icon {
+  background: #0e3a3a;
+  color: #2dd4bf;
+}
+dialog#new-playlist-muxing .mux-row.active .mux-thumb-icon { color: #5eead4; }
+dialog#new-playlist-muxing .mux-filter-empty { color: #94a3b8; }
+/* Urutan: polos transparan, tidak dikotakkan, tidak ganti warna.
+   Label kecil abu, nomor teks biasa, judul teks normal, ikon abu. */
+dialog#new-playlist-muxing .mux-order-panel {
+  margin-top: 12px; padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+}
+dialog#new-playlist-muxing .mux-order-panel h4 {
+  color: #94a3b8; font-size: 0.68rem; font-weight: 650;
+  letter-spacing: 0.12em; text-transform: uppercase;
+}
+dialog#new-playlist-muxing .mux-order-empty { color: #94a3b8; }
+dialog#new-playlist-muxing .mux-order-list { gap: 2px; }
+dialog#new-playlist-muxing .mux-order-row {
+  background: transparent;
+  border: none;
+  border-radius: 0; padding: 5px 2px;
+}
+dialog#new-playlist-muxing .mux-order-row:hover { background: transparent; }
+dialog#new-playlist-muxing .mux-order-num {
+  min-width: 0; height: auto; padding: 0;
+  background: transparent; border-radius: 0;
+  color: #94a3b8; font-size: 0.87rem; font-weight: 600;
+  line-height: normal; text-align: left;
+}
+dialog#new-playlist-muxing .mux-order-name { color: #e8eef7; }
+dialog#new-playlist-muxing .mux-order-row .mux-move-btn {
+  background: transparent; color: #94a3b8;
+}
+dialog#new-playlist-muxing .mux-order-row .mux-move-btn:hover:not(:disabled) {
+  background: transparent; color: #e8eef7;
+}
+dialog#new-playlist-muxing .mux-order-row .mux-move-btn:focus-visible {
+  outline: 2px solid #94a3b8; outline-offset: 1px;
+}
+/* Tombol modal */
+dialog#new-playlist-muxing .bp-btn-cancel {
+  background: transparent !important; color: #e8eef7 !important;
+  border: 1px solid #3b4d70 !important; border-radius: 9px !important;
+}
+dialog#new-playlist-muxing .bp-btn-cancel:hover {
+  background: #16233c !important; color: #ffffff !important;
+}
+dialog#new-playlist-muxing .bpm-btn-submit {
+  background: linear-gradient(90deg, #0d9488, #0891b2) !important;
+  border: none !important; color: #ffffff !important; border-radius: 9px !important;
+}
+dialog#new-playlist-muxing .bpm-btn-submit:hover {
+  background: linear-gradient(90deg, #14b8a6, #06b6d4) !important;
+}
+
+/* Kartu hasil muxing, palet sama */
+.streamhib-muxing-card {
+  background: #101a2e !important;
+  border: 1px solid #24365a !important;
+  border-radius: 16px !important; padding: 16px !important; gap: 12px !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32) !important;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.streamhib-muxing-card:hover {
+  border-color: #2b4470 !important;
+  background: #121e34 !important;
+  transform: none !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32) !important;
+}
+.muxing-card-head .muxing-card-icon {
+  background: #0e3a3a !important;
+  border: 1px solid #14b8a6 !important; color: #2dd4bf !important; border-radius: 11px !important;
+}
+.muxing-card-head .muxing-card-title { color: #ffffff; font-weight: 650; }
+.muxing-date-chip {
+  background: #0c1626;
+  border: 1px solid #24365a; color: #94a3b8;
+}
+.muxing-card-boxes { gap: 12px; }
+.muxing-inset-box {
+  background: #0c1626;
+  border: 1px solid #24365a;
+  border-radius: 12px; padding: 12px 14px; gap: 4px;
+}
+.muxing-inset-label { color: #2dd4bf; }
+.muxing-inset-count { color: #94a3b8; }
+.muxing-inset-count strong { color: #ffffff; font-size: 1.5rem; font-weight: 750; }
+.streamhib-muxing-card .muxing-card-actions {
+  gap: 10px !important; padding-top: 0 !important; border-top: none !important;
+}
+.streamhib-muxing-card .muxing-action-btn { min-height: 40px; border-radius: 10px !important; font-weight: 600; }
+.streamhib-muxing-card .muxing-edit-btn {
+  background: rgba(20, 184, 166, 0.16) !important;
+  border: 1px solid #14b8a6 !important; color: #2dd4bf !important;
+}
+.streamhib-muxing-card .muxing-edit-btn:hover {
+  background: rgba(20, 184, 166, 0.28) !important;
+  border-color: #2dd4bf !important; color: #ffffff !important;
+}
+.streamhib-muxing-card .muxing-delete-btn {
+  background: rgba(239, 68, 68, 0.14) !important;
+  border: 1px solid rgba(248, 113, 113, 0.55) !important; color: #fca5a5 !important;
+}
+.streamhib-muxing-card .muxing-delete-btn:hover {
+  background: rgba(239, 68, 68, 0.26) !important;
+  border-color: #f87171 !important; color: #ffffff !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog#new-playlist-muxing .mux-row,
+  .streamhib-muxing-card { transition: none; }
+}

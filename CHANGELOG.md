@@ -9,6 +9,11 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.21] - 2026-12-14
+
+### Changed
+- Tampilan muxing memakai gaya A pilihan user (berkotak teal): permukaan modal #101a2e, panel kolom #16233c, baris terpilih #0d2f33 bertepi #14b8a6, pill jumlah dipilih #0e3a3a/#2dd4bf, bagian Urutan Video/Audio polos transparan tanpa kotak (nomor teks biasa, ikon abu), tombol utama gradasi #0d9488 ke #0891b2. Kartu hasil muxing memakai palet yang sama dengan kotak Video Loop/Audio Track inset, tombol Edit teal lembut dan Hapus merah lembut, tanpa ungu dan tanpa glow.
+
 ## [0.2.20] - 2026-12-14
 
 ### Changed
