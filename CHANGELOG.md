@@ -9,6 +9,11 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.22] - 2026-12-14
+
+### Changed
+- Warna muxing memakai tangga warna StreamHib persis: modal dan kartu hasil #1E293B bertepi #303A4B/#4B5563, panel kolom #222D40 dengan strip header #334155, input nama #334155 dan input cari/filter #1E293B, baris checklist transparan dengan keadaan terpilih #2B374B bertepi hijau tipis #286250, judul Video Loop hijau #4ADE80 dan Audio Track pink #F472B6, tombol utama pink #DB2777 dan Batal #334155. Kartu hasil memakai kotak inset #243143 bertepi #2C3849 dengan aksen label hijau/pink serta chip tanggal, ikon, Edit, dan Hapus #334155 teks putih. Bagian Urutan Video/Audio tetap polos transparan tanpa kotak dan tanpa ganti warna.
+
 ## [0.2.21] - 2026-12-14
 
 ### Changed

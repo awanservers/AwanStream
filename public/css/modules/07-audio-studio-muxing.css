@@ -4530,3 +4530,199 @@ dialog#new-playlist-muxing .bpm-btn-submit:hover {
   dialog#new-playlist-muxing .mux-row,
   .streamhib-muxing-card { transition: none; }
 }
+
+/* UI CLEANUP 14: tangga warna StreamHib persis untuk muxing.
+   Palet terukur dari panel user: permukaan slate terang bertingkat
+   (#1E293B modal/kartu, #222D40 panel kolom, #334155 strip/input,
+   #243143 inset), aksen hijau Video Loop dan pink Audio Track,
+   tombol utama pink. Urutan tetap polos tanpa kotak/warna. */
+dialog#new-playlist-muxing .modal-card {
+  background: #1E293B;
+  border: 1px solid #4B5563;
+  color: #FFFFFF;
+}
+dialog#new-playlist-muxing .bp-modal-header,
+dialog#new-playlist-muxing .bp-modal-footer {
+  background: #1E293B !important;
+  border-color: #303A4B !important;
+}
+dialog#new-playlist-muxing .bp-modal-title { color: #FFFFFF !important; }
+dialog#new-playlist-muxing .bpm-header-sub { color: #CBD5E1 !important; }
+dialog#new-playlist-muxing .bp-label { color: #CBD5E1 !important; }
+dialog#new-playlist-muxing .bp-close-btn { color: #CBD5E1; }
+dialog#new-playlist-muxing .bp-close-btn:hover { color: #FFFFFF; }
+/* Input nama di permukaan modal */
+dialog#new-playlist-muxing .bp-input-text {
+  background: #334155 !important;
+  border: 1px solid #4B5563 !important;
+  color: #FFFFFF !important;
+}
+/* Panel kolom + strip header kolom */
+dialog#new-playlist-muxing .mux-col {
+  background: #222D40;
+  border: 1px solid #303A4B;
+  border-radius: 12px;
+  padding: 14px !important;
+  overflow: hidden;
+}
+dialog#new-playlist-muxing .mux-col + .mux-col {
+  border-left: 1px solid #303A4B;
+  padding: 14px !important;
+}
+dialog#new-playlist-muxing .mux-col-head {
+  background: #334155;
+  margin: -14px -14px 12px;
+  padding: 10px 14px;
+}
+dialog#new-playlist-muxing .mux-col:has(#bpm-video-heading) .mux-col-head h3 { color: #4ADE80; }
+dialog#new-playlist-muxing .mux-col:has(#bpm-audio-heading) .mux-col-head h3 { color: #F472B6; }
+dialog#new-playlist-muxing .mux-col:has(#bpm-video-heading) .mux-count {
+  background: #1E293B; border: 1px solid #286250; color: #4ADE80;
+}
+dialog#new-playlist-muxing .mux-col:has(#bpm-audio-heading) .mux-count {
+  background: #1E293B; border: 1px solid #DB2777; color: #F472B6;
+}
+/* Input cari/filter di dalam panel */
+dialog#new-playlist-muxing .mux-search,
+dialog#new-playlist-muxing .mux-folder-filter {
+  background: #1E293B !important;
+  border: 1px solid #4B5563 !important;
+  color: #FFFFFF !important;
+}
+dialog#new-playlist-muxing .bp-input-text::placeholder,
+dialog#new-playlist-muxing .mux-search::placeholder { color: #9CA3AF !important; }
+dialog#new-playlist-muxing .bp-input-text:focus,
+dialog#new-playlist-muxing .mux-search:focus,
+dialog#new-playlist-muxing .mux-folder-filter:focus {
+  border-color: #94A3B8 !important;
+  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.25) !important;
+}
+dialog#new-playlist-muxing .mux-select-all { color: #CBD5E1; }
+dialog#new-playlist-muxing .mux-select-all:hover { color: #FFFFFF; }
+dialog#new-playlist-muxing .mux-col:has(#bpm-video-heading) .mux-checkbox { accent-color: #4ADE80; }
+dialog#new-playlist-muxing .mux-col:has(#bpm-audio-heading) .mux-checkbox { accent-color: #F472B6; }
+/* Baris checklist: biasa transparan, terpilih slate + tepi hijau tipis */
+dialog#new-playlist-muxing .mux-row {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px; padding: 9px 11px;
+}
+dialog#new-playlist-muxing .mux-row:hover {
+  background: #2B374B;
+  border-color: transparent;
+}
+dialog#new-playlist-muxing .mux-row.active {
+  background: #2B374B;
+  border: 1px solid #286250;
+}
+dialog#new-playlist-muxing .mux-row-name { color: #CBD5E1; }
+dialog#new-playlist-muxing .mux-row.active .mux-row-name { color: #FFFFFF; }
+dialog#new-playlist-muxing .mux-row-dur { color: #94A3B8; }
+dialog#new-playlist-muxing .mux-thumb-icon {
+  background: #334155;
+  color: #CBD5E1;
+}
+dialog#new-playlist-muxing .mux-col:has(#bpm-video-heading) .mux-row.active .mux-thumb-icon { color: #4ADE80; }
+dialog#new-playlist-muxing .mux-col:has(#bpm-audio-heading) .mux-row.active .mux-thumb-icon { color: #F472B6; }
+dialog#new-playlist-muxing .mux-filter-empty { color: #94A3B8; }
+/* Urutan: POLOS tanpa kotak/warna, teks putih/abu */
+dialog#new-playlist-muxing .mux-order-panel {
+  margin-top: 12px; padding: 0;
+  background: transparent; border: none; border-radius: 0;
+}
+dialog#new-playlist-muxing .mux-order-panel h4 {
+  color: #94A3B8; font-size: 0.68rem; font-weight: 650;
+  letter-spacing: 0.12em; text-transform: uppercase;
+}
+dialog#new-playlist-muxing .mux-order-empty { color: #94A3B8; }
+dialog#new-playlist-muxing .mux-order-row {
+  background: transparent; border: none; border-radius: 0; padding: 5px 2px;
+}
+dialog#new-playlist-muxing .mux-order-row:hover { background: transparent; }
+dialog#new-playlist-muxing .mux-order-num {
+  min-width: 0; height: auto; padding: 0;
+  background: transparent; border-radius: 0;
+  color: #94A3B8; font-size: 0.87rem; font-weight: 600;
+  line-height: normal; text-align: left;
+}
+dialog#new-playlist-muxing .mux-order-name { color: #FFFFFF; }
+dialog#new-playlist-muxing .mux-order-row .mux-move-btn {
+  background: transparent; color: #94A3B8;
+}
+dialog#new-playlist-muxing .mux-order-row .mux-move-btn:hover:not(:disabled) {
+  background: transparent; color: #FFFFFF;
+}
+dialog#new-playlist-muxing .mux-order-row .mux-move-btn:focus-visible {
+  outline: 2px solid #94A3B8; outline-offset: 1px;
+}
+/* Tombol modal */
+dialog#new-playlist-muxing .bp-btn-cancel {
+  background: #334155 !important; color: #FFFFFF !important;
+  border: 1px solid #4B5563 !important; border-radius: 9px !important;
+}
+dialog#new-playlist-muxing .bp-btn-cancel:hover {
+  background: #334155 !important; color: #FFFFFF !important;
+}
+dialog#new-playlist-muxing .bpm-btn-submit {
+  background: #DB2777 !important;
+  border: 1px solid #DB2777 !important; color: #FFFFFF !important; border-radius: 9px !important;
+}
+dialog#new-playlist-muxing .bpm-btn-submit:hover {
+  background: #DB2777 !important; border-color: #F472B6 !important;
+}
+dialog#new-playlist-muxing .bp-btn-cancel:focus-visible,
+dialog#new-playlist-muxing .bpm-btn-submit:focus-visible,
+dialog#new-playlist-muxing .bp-close-btn:focus-visible {
+  outline: 2px solid #94A3B8; outline-offset: 2px;
+}
+
+/* Kartu hasil muxing: tangga warna yang sama */
+.streamhib-muxing-card {
+  background: #1E293B !important;
+  border: 1px solid #303A4B !important;
+  border-radius: 12px !important; padding: 16px !important; gap: 12px !important;
+  box-shadow: none !important; color: #FFFFFF;
+}
+.streamhib-muxing-card:hover {
+  border-color: #4B5563 !important;
+  background: #1E293B !important;
+  transform: none !important; box-shadow: none !important;
+}
+.muxing-card-head .muxing-card-icon {
+  background: #334155 !important;
+  border: 1px solid #4B5563 !important; color: #FFFFFF !important; border-radius: 10px !important;
+}
+.muxing-card-head .muxing-card-title { color: #FFFFFF; font-weight: 650; }
+.muxing-card-meta { color: #94A3B8; }
+.muxing-date-chip {
+  background: #334155;
+  border: 1px solid #4B5563; color: #FFFFFF;
+}
+.muxing-used-badge {
+  background: #334155 !important;
+  border: 1px solid #4B5563 !important; color: #FFFFFF !important;
+}
+.muxing-card-boxes { gap: 12px; }
+.muxing-inset-box {
+  background: #243143;
+  border: 1px solid #2C3849;
+  border-radius: 10px; padding: 12px 14px; gap: 4px;
+}
+.muxing-card-boxes .muxing-inset-box:first-child .muxing-inset-label { color: #4ADE80; }
+.muxing-card-boxes .muxing-inset-box:last-child .muxing-inset-label { color: #F472B6; }
+.muxing-inset-count { color: #94A3B8; }
+.muxing-inset-count strong { color: #FFFFFF; font-size: 1.5rem; font-weight: 750; }
+.streamhib-muxing-card .muxing-card-actions {
+  gap: 10px !important; padding-top: 0 !important; border-top: none !important;
+}
+.streamhib-muxing-card .muxing-action-btn {
+  min-height: 40px; border-radius: 9px !important; font-weight: 600;
+  background: #334155 !important;
+  border: 1px solid #4B5563 !important; color: #FFFFFF !important;
+}
+.streamhib-muxing-card .muxing-action-btn:hover {
+  background: #334155 !important; border-color: #94A3B8 !important; color: #FFFFFF !important;
+}
+.streamhib-muxing-card .muxing-action-btn:focus-visible {
+  outline: 2px solid #94A3B8; outline-offset: 2px;
+}
