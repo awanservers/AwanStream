@@ -9,6 +9,11 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.19] - 2026-12-14
+
+### Changed
+- Poles kerapian dan warna muxing: Pilih Semua satu baris rata kiri sejajar checkbox item, baris checklist modal berkotak rapat dengan keadaan terpilih teal, tiap kolom modal jadi panel dan panel Urutan berkotak inset, kartu muxing header ikon+nama+chip tanggal sejajar kanan dengan angka file besar, tombol Edit aksen teal dan Hapus merah lembut, permukaan lebih terang berkontras tanpa glow.
+
 ## [0.2.18] - 2026-12-14
 
 ### Changed

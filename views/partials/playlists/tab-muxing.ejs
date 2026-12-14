@@ -38,16 +38,16 @@
           </div>
           <h3 class="muxing-card-title" title="<%= p.name %>"><%= p.name %></h3>
           <% if (p.is_used) { %><span class="title-badge-status muxing-used-badge">DIGUNAKAN</span><% } %>
+          <% if (formattedDate) { %><span class="muxing-date-chip"><%= formattedDate %></span><% } %>
         </div>
-        <% if (formattedDate) { %><div class="muxing-card-date"><span class="muxing-date-chip"><%= formattedDate %></span></div><% } %>
         <div class="muxing-card-boxes">
           <div class="muxing-inset-box">
             <span class="muxing-inset-label">VIDEO LOOP</span>
-            <span class="muxing-inset-count"><%= p.video_count || p.item_count || 0 %> file</span>
+            <span class="muxing-inset-count"><strong><%= p.video_count || p.item_count || 0 %></strong> file</span>
           </div>
           <div class="muxing-inset-box">
             <span class="muxing-inset-label">AUDIO TRACK</span>
-            <span class="muxing-inset-count"><%= p.audio_count || 0 %> file</span>
+            <span class="muxing-inset-count"><strong><%= p.audio_count || 0 %></strong> file</span>
           </div>
         </div>
         <div class="muxing-card-actions">
