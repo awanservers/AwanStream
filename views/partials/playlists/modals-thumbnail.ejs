@@ -17,7 +17,7 @@
         </svg>
       </button>
     </header>
-    <form method="POST" action="/playlists">
+    <form method="POST" action="/playlists"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <input type="hidden" name="type" value="thumbnail" />
       <div class="modal-body title-modal-body">
         <div class="title-form-field">
@@ -59,7 +59,7 @@
         </svg>
       </button>
     </header>
-    <form method="POST" action="" id="form-edit-thumbnail-group">
+    <form method="POST" action="" id="form-edit-thumbnail-group"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body title-modal-body">
         <div class="title-form-field">
           <div class="title-field-header">
@@ -95,7 +95,7 @@
         </svg>
       </button>
     </header>
-    <form method="POST" action="<%= typeof selectedGroup !== 'undefined' && selectedGroup ? '/playlists/' + selectedGroup.id + '/thumbnails/upload' : '' %>" enctype="multipart/form-data">
+    <form method="POST" action="<%= typeof selectedGroup !== 'undefined' && selectedGroup ? '/playlists/' + selectedGroup.id + '/thumbnails/upload' : '' %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>" enctype="multipart/form-data">
       <div class="modal-body title-modal-body">
         <div class="title-form-field">
           <div class="title-field-header">

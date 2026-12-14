@@ -295,7 +295,7 @@
               <a href="/audio/<%= t.id %>/download" class="btn-icon" title="Download" download>
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               </a>
-              <form method="POST" action="/audio/<%= t.id %>/delete" class="inline" data-confirm="Hapus audio '<%= t.title %>'?">
+              <form method="POST" action="/audio/<%= t.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/delete" class="inline" data-confirm="Hapus audio '<%= t.title %>'?">
                 <button type="submit" class="btn-icon btn-icon-danger" title="Delete">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                 </button>
@@ -360,7 +360,7 @@
       </div>
       <h3 style="color:#f8fafc; font-size: 1.05rem; margin-bottom: 0.4rem; font-weight: 600;">Import dari Google Drive</h3>
       <p class="muted small" style="margin-bottom: 1.25rem; line-height: 1.5;">Masukkan link Google Drive publik atau direct download audio untuk diunduh langsung ke server AwanStream.</p>
-      <form method="POST" action="/audio/import-url" style="text-align: left;">
+      <form method="POST" action="/audio/import-url" style="text-align: left;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
         <% if (_folderFilter) { %><input type="hidden" name="folder_id" value="<%= _folderFilter %>" /><% } %>
         <label style="font-size: 0.85rem; color: #94a3b8; display: block; margin-bottom: 0.4rem; font-weight: 500;">Link Google Drive / URL Audio</label>
         <input type="url" name="url" placeholder="https://drive.google.com/file/d/..." required style="width: 100%; height: 40px; border-radius: 8px; background: #0b1322; border: 1px solid rgba(255,255,255,0.12); color: #fff; padding: 0 0.85rem; margin-bottom: 1rem; outline: none; font-size: 0.9rem;" />
@@ -377,7 +377,7 @@
       <h2>Folder Baru</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" action="/audio/folders/create">
+    <form method="POST" action="/audio/folders/create"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <input type="hidden" name="type" value="audio">
       <input type="hidden" name="redirect" value="/audio">
       <div class="modal-body">
@@ -400,7 +400,7 @@
       <h2>Upload audio</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" action="/audio/upload" enctype="multipart/form-data" id="upload-audio-form">
+    <form method="POST" action="/audio/upload" enctype="multipart/form-data" id="upload-audio-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <% if (_folderFilter) { %>
         <input type="hidden" name="folder_id" value="<%= _folderFilter %>">
       <% } %>
@@ -434,7 +434,7 @@
       <h2>Rename audio</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" id="rename-audio-form">
+    <form method="POST" id="rename-audio-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body">
         <label class="full">Title
           <input type="text" name="title" id="rename-audio-title" required>
@@ -483,7 +483,7 @@
       <form id="job-cancel-form" method="POST" action="" style="display: none; margin: 0;"
             data-confirm="Batalkan normalisasi audio?"
             data-confirm-title="Batalkan Normalisasi"
-            data-confirm-action="Batalkan">
+            data-confirm-action="Batalkan"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
         <button type="submit" class="btn btn-danger" style="background-color: #ef4444; border-color: #ef4444; color: #ffffff;">Cancel Normalization</button>
       </form>
       <button type="button" data-close-modal class="btn btn-primary">Close</button>
@@ -543,7 +543,7 @@
       </div>
     </div>
     <footer class="modal-footer" style="display: flex; gap: 0.5rem; justify-content: flex-end;">
-      <form id="form-analyze-audio" method="POST" action="" style="margin: 0;">
+      <form id="form-analyze-audio" method="POST" action="" style="margin: 0;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
         <button type="submit" class="btn btn-secondary" id="btn-detect-loudness">Deteksi Loudness</button>
       </form>
       <button type="button" data-close-modal class="btn btn-primary">Tutup</button>
@@ -552,6 +552,7 @@
 </dialog>
 
 <script>
+function escapeHtml(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 (function() {
   // Grid / List View Toggle
   var gridBtn = document.getElementById('btn-view-grid');
@@ -1113,7 +1114,7 @@
       if (window.Swal) {
         Swal.fire({
           title: 'Hapus Folder?',
-          html: 'Folder <b>' + folderName + '</b> akan dihapus.<br><small style="color:#94a3b8">File di dalamnya akan dipindahkan keluar folder (tidak ikut terhapus).</small>',
+          html: 'Folder <b>' + escapeHtml(folderName) + '</b> akan dihapus.<br><small style="color:#94a3b8">File di dalamnya akan dipindahkan keluar folder (tidak ikut terhapus).</small>',
           icon: 'warning',
           showCancelButton: true,
           confirmButtonColor: '#ef4444',
@@ -1190,7 +1191,7 @@
       if (window.Swal) {
         Swal.fire({
           title: 'Hapus Audio?',
-          html: 'Apakah Anda yakin ingin menghapus <b>"' + title + '"</b>?',
+          html: 'Apakah Anda yakin ingin menghapus <b>"' + escapeHtml(title) + '"</b>?',
           icon: 'warning',
           showCancelButton: true,
           confirmButtonColor: '#ef4444',

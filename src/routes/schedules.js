@@ -6,13 +6,24 @@ const audioManager = require('../audioManager');
 const youtubeManager = require('../youtubeManager');
 const { scalar, toIntOrNull } = require('../inputUtils');
 const { toClientStream } = require('../streamKeyMask');
+const { encryptSecret } = require('../secretBox');
 
 const router = express.Router();
 
+// Playlist ownership: a playlist owned by another admin must not be
+// attachable to this admin's stream/schedule (legacy NULL owner = shared).
+function playlistAccessible(req, id) {
+  if (!id) return true;
+  const row = db.prepare('SELECT user_id FROM playlists WHERE id=?').get(id);
+  if (!row) return false;
+  const uid = req.session && req.session.userId ? Number(req.session.userId) : null;
+  return row.user_id === null || row.user_id === undefined || Number(row.user_id) === uid;
+}
+
 const PRESETS = {
-  youtube:  { label: 'YouTube',  url: 'rtmp://x.rtmp.youtube.com/live2' },
+  youtube:  { label: 'YouTube',  url: 'rtmps://a.rtmps.youtube.com/live2' },
   facebook: { label: 'Facebook', url: 'rtmps://live-api-s.facebook.com:443/rtmp' },
-  twitch:   { label: 'Twitch',   url: 'rtmp://live.twitch.tv/app' },
+  twitch:   { label: 'Twitch',   url: 'rtmps://live.twitch.tv/app' },
   custom:   { label: 'Custom',   url: '' },
 };
 
@@ -165,8 +176,8 @@ router.post('/', (req, res) => {
 
     let effectiveVideoId = vid;
     if (plid) {
-      const plRow = db.prepare('SELECT id, type FROM playlists WHERE id=?').get(plid);
-      if (!plRow || (plRow.type !== 'video' && plRow.type !== 'muxing')) {
+      const plRow = db.prepare('SELECT id, type, user_id FROM playlists WHERE id=?').get(plid);
+      if (!plRow || (plRow.type !== 'video' && plRow.type !== 'muxing') || !playlistAccessible(req, plid)) {
         return fail('Playlist+tidak+ditemukan');
       }
     }
@@ -183,11 +194,11 @@ router.post('/', (req, res) => {
       return fail('Audio+tidak+ditemukan');
     }
     if (titlePlaylistInput &&
-        !db.prepare("SELECT id FROM playlists WHERE id=? AND type='title'").get(titlePlaylistInput)) {
+        (!db.prepare("SELECT id FROM playlists WHERE id=? AND type='title'").get(titlePlaylistInput) || !playlistAccessible(req, titlePlaylistInput))) {
       return fail('Title+playlist+tidak+ditemukan');
     }
     if (thumbPlaylistInput &&
-        !db.prepare("SELECT id FROM playlists WHERE id=? AND type='thumbnail'").get(thumbPlaylistInput)) {
+        (!db.prepare("SELECT id FROM playlists WHERE id=? AND type='thumbnail'").get(thumbPlaylistInput) || !playlistAccessible(req, thumbPlaylistInput))) {
       return fail('Thumbnail+playlist+tidak+ditemukan');
     }
 
@@ -209,7 +220,7 @@ router.post('/', (req, res) => {
         categoryValue,
         safePlatform,
         effectiveRtmpUrl,
-        effectiveKey,
+        encryptSecret(effectiveKey),
         plid ? 0 : (loopVideoInput ? 1 : 0),
         0, // re_encode = 0 (copy mode)
         '4500k',

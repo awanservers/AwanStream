@@ -50,13 +50,13 @@
             </td>
             <td class="actions">
               <% if (s.status === 'running') { %>
-                <form method="POST" action="/streams/<%= s.id %>/stop" class="inline">
+                <form method="POST" action="/streams/<%= s.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/stop" class="inline">
                   <button class="btn-icon btn-icon-warn" type="submit" title="Stop stream">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
                   </button>
                 </form>
               <% } else { %>
-                <form method="POST" action="/streams/<%= s.id %>/start" class="inline">
+                <form method="POST" action="/streams/<%= s.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/start" class="inline">
                   <button class="btn-icon btn-icon-primary" type="submit" title="Start stream">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                   </button>
@@ -93,7 +93,7 @@
                       title="View log">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
               </button>
-              <form method="POST" action="/streams/<%= s.id %>/delete" class="inline"
+              <form method="POST" action="/streams/<%= s.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/delete" class="inline"
                     data-confirm="Hapus stream '<%= s.name %>'?"
                     data-confirm-title="Hapus stream"
                     data-confirm-action="Hapus">
@@ -124,7 +124,7 @@
         <button type="button" class="btn" data-close-modal>Tutup</button>
       </footer>
     <% } else { %>
-      <form method="POST" action="/streams">
+      <form method="POST" action="/streams"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
         <input type="hidden" name="re_encode" value="0">
         <div class="modal-tabs">
           <button type="button" class="tab active" data-tab="new-single-stream-tab">Stream</button>
@@ -240,7 +240,7 @@
       <h2>Edit stream — Single Video</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" id="edit-stream-form">
+    <form method="POST" id="edit-stream-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <input type="hidden" name="re_encode" id="edit-re-encode" value="0">
       <div class="modal-tabs">
         <button type="button" class="tab active" data-tab="edit-single-stream-tab">Stream</button>

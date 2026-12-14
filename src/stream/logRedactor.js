@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { decryptSecret } = require('../secretBox');
 
 function redact(text, secret) {
   if (!secret) return text;
@@ -46,7 +47,7 @@ function createLogRedactor({ db, logsDir }) {
     try {
       const s = db.prepare('SELECT stream_key FROM streams WHERE id=?').get(streamId);
       if (s && s.stream_key) {
-        text = redact(text, s.stream_key);
+        text = redact(text, decryptSecret(s.stream_key));
       }
     } catch (_) {}
     return text;

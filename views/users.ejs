@@ -80,7 +80,7 @@
       <h2>Add user</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" action="/users">
+    <form method="POST" action="/users"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body form-stack">
         <label>Username
           <input name="username" minlength="3" maxlength="32" pattern="[a-zA-Z0-9_.\-]+" required autocomplete="off">
@@ -107,7 +107,7 @@
       <h2>Reset password</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" id="reset-pw-form">
+    <form method="POST" id="reset-pw-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body form-stack">
         <p class="muted small">Reset password untuk <strong id="reset-pw-target"></strong>.</p>
         <label>Password baru
@@ -134,7 +134,7 @@
       <h2>Delete user</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" id="delete-user-form">
+    <form method="POST" id="delete-user-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body form-stack">
         <p>Hapus user <strong id="delete-user-target"></strong>?</p>
         <p class="muted small">Aksi ini tidak bisa di-undo. User akan kehilangan akses, tapi semua video / stream / playlist yang sudah ada tetap utuh (shared resource).</p>
@@ -156,7 +156,7 @@
       <h2>Edit username</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" action="/users/me">
+    <form method="POST" action="/users/me"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body form-stack">
         <label>Username baru
           <input name="username" id="edit-me-username"
@@ -178,7 +178,7 @@
       <h2>Change my password</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" action="/users/me/password">
+    <form method="POST" action="/users/me/password"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body form-stack">
         <label>Password sekarang
           <input type="password" name="current_password" autocomplete="current-password" required>

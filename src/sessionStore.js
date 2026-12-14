@@ -9,6 +9,7 @@
  * expired = epoch milidetik; sess = JSON sesi express-session.
  */
 const path = require('path');
+const fs = require('fs');
 const Database = require('better-sqlite3');
 
 const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -23,6 +24,7 @@ function createSessionStore(session, options = {}) {
       const dir = opts.dir || path.join(__dirname, '..', 'db');
       const file = opts.db || 'sessions.db';
       this.db = new Database(path.join(dir, file));
+      try { fs.chmodSync(path.join(dir, file), 0o600); } catch (_) {}
       this.db.pragma('journal_mode = WAL');
       this.db.exec(
         'CREATE TABLE IF NOT EXISTS sessions (' +

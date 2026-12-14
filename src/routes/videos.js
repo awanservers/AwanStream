@@ -213,6 +213,9 @@ router.post('/chunked/init', express.json(), (req, res) => {
   if (!/\.(mp4|mkv|mov|flv|ts|webm)$/i.test(filename)) {
     return res.status(400).json({ error: 'Unsupported video format' });
   }
+  if (!Number.isFinite(Number(fileSize)) || Number(fileSize) <= 0 || Number(fileSize) > 5 * 1024 * 1024 * 1024) {
+    return res.status(400).json({ error: 'Ukuran file melebihi batas 5 GB' });
+  }
   // Disk check: chunks accumulate to fileSize, then merge briefly doubles it
   // until cleanup. Reserve 1.1× for safety.
   try { diskCheck.ensureSpace(Number(fileSize) * 1.1, 'Upload'); }
@@ -563,7 +566,7 @@ router.get('/:id/metadata', (req, res) => {
 
   const { spawnSync } = require('child_process');
   const r = spawnSync('ffprobe', [
-    '-v', 'error',
+    '-v', 'error', '-protocol_whitelist', 'file',
     '-show_format',
     '-show_streams',
     '-of', 'json',

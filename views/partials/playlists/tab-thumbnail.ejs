@@ -12,7 +12,7 @@
 
       <div class="title-detail-header-actions">
         <!-- Dropdown 1: + Tarik dari Folder -->
-        <form method="POST" action="/playlists/<%= selectedGroup.id %>/thumbnails/pull-folder" class="sh-dropdown-form">
+        <form method="POST" action="/playlists/<%= selectedGroup.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/thumbnails/pull-folder" class="sh-dropdown-form">
           <div class="sh-dropdown-wrap">
             <select name="folder_id" class="sh-dropdown-select" onchange="if(this.value) this.form.submit()">
               <option value="" disabled selected>+ Tarik dari Folder</option>
@@ -29,7 +29,7 @@
         </form>
 
         <!-- Dropdown 2: + Tarik dari File -->
-        <form method="POST" action="/playlists/<%= selectedGroup.id %>/thumbnails/pull-file" class="sh-dropdown-form">
+        <form method="POST" action="/playlists/<%= selectedGroup.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/thumbnails/pull-file" class="sh-dropdown-form">
           <div class="sh-dropdown-wrap">
             <select name="image_id" class="sh-dropdown-select" onchange="if(this.value) this.form.submit()">
               <option value="" disabled selected>+ Tarik dari File</option>

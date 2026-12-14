@@ -1,6 +1,7 @@
 // YouTube account manager — OAuth2 flow + token storage.
 const { google } = require('googleapis');
 const { db } = require('./db');
+const { encryptSecret, decryptSecret } = require('./secretBox');
 
 // OAuth2 scopes — minimum needed for upload & live streaming.
 const SCOPES = [
@@ -107,8 +108,8 @@ async function exchangeCodeAndStore(code) {
       video_count=?, view_count=?, custom_url=?, updated_at=CURRENT_TIMESTAMP
       WHERE id=?`).run(
       channelTitle,
-      tokens.access_token || null,
-      tokens.refresh_token || null,
+      encryptSecret(tokens.access_token) || null,
+      encryptSecret(tokens.refresh_token) || null,
       tokens.token_type || 'Bearer',
       Array.isArray(tokens.scope) ? tokens.scope.join(' ') : (tokens.scope || SCOPES.join(' ')),
       tokens.expiry_date || null,
@@ -125,8 +126,8 @@ async function exchangeCodeAndStore(code) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       channelId,
       channelTitle,
-      tokens.access_token || null,
-      tokens.refresh_token || null,
+      encryptSecret(tokens.access_token) || null,
+      encryptSecret(tokens.refresh_token) || null,
       tokens.token_type || 'Bearer',
       Array.isArray(tokens.scope) ? tokens.scope.join(' ') : (tokens.scope || SCOPES.join(' ')),
       tokens.expiry_date || null,
@@ -146,7 +147,7 @@ async function exchangeCodeAndStore(code) {
  */
 function getAccounts() {
   try {
-    return db.prepare('SELECT * FROM youtube_accounts ORDER BY id DESC').all();
+    return db.prepare('SELECT id, channel_id, channel_title, token_type, scope, expiry_date, thumbnail_url, subscriber_count, video_count, view_count, custom_url, created_at, updated_at FROM youtube_accounts ORDER BY id DESC').all();
   } catch (e) {
     return [];
   }
@@ -171,8 +172,8 @@ function getAuthedClient(id) {
 
   const oauth2 = buildOAuthClient();
   oauth2.setCredentials({
-    access_token: acc.access_token,
-    refresh_token: acc.refresh_token,
+    access_token: decryptSecret(acc.access_token),
+    refresh_token: decryptSecret(acc.refresh_token),
     token_type: acc.token_type || 'Bearer',
     scope: acc.scope,
     expiry_date: acc.expiry_date,
@@ -187,8 +188,8 @@ function getAuthedClient(id) {
         scope = COALESCE(?, scope),
         updated_at = CURRENT_TIMESTAMP
         WHERE id = ?`).run(
-        newTokens.access_token || null,
-        newTokens.refresh_token || null,
+        encryptSecret(newTokens.access_token) || null,
+        encryptSecret(newTokens.refresh_token) || null,
         newTokens.expiry_date || null,
         Array.isArray(newTokens.scope) ? newTokens.scope.join(' ') : (newTokens.scope || null),
         acc.id
@@ -227,8 +228,8 @@ async function disconnect(id) {
   if (acc.refresh_token) {
     try {
       const oauth2 = buildOAuthClient();
-      oauth2.setCredentials({ refresh_token: acc.refresh_token });
-      await oauth2.revokeToken(acc.refresh_token);
+      oauth2.setCredentials({ refresh_token: decryptSecret(acc.refresh_token) });
+      await oauth2.revokeToken(decryptSecret(acc.refresh_token));
     } catch (e) {
       revokeError = e.message;
     }

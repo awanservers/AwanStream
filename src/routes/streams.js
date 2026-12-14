@@ -6,8 +6,9 @@ const streamManager = require('../streamManager');
 const videoProbe = require('../videoProbe');
 const audioManager = require('../audioManager');
 const { parseLocalToUTC } = require('../timezone');
-const { scalar, toIntOrNull } = require('../inputUtils');
+const { scalar, toIntOrNull, refererPath } = require('../inputUtils');
 const { toClientStream } = require('../streamKeyMask');
+const { encryptSecret } = require('../secretBox');
 
 const youtubeManager = require('../youtubeManager');
 const { tzLabel } = require('../timezone');
@@ -15,11 +16,22 @@ const router = express.Router();
 const uploadDir = path.join(__dirname, '..', '..', 'public', 'uploads');
 
 const PRESETS = {
-  youtube:  { label: 'YouTube',  url: 'rtmp://x.rtmp.youtube.com/live2' },
+  youtube:  { label: 'YouTube',  url: 'rtmps://a.rtmps.youtube.com/live2' },
   facebook: { label: 'Facebook', url: 'rtmps://live-api-s.facebook.com:443/rtmp' },
-  twitch:   { label: 'Twitch',   url: 'rtmp://live.twitch.tv/app' },
+  twitch:   { label: 'Twitch',   url: 'rtmps://live.twitch.tv/app' },
   custom:   { label: 'Custom',   url: '' },
 };
+
+
+// Playlist ownership: a playlist owned by another admin must not be
+// attachable to this admin's stream/schedule (legacy NULL owner = shared).
+function playlistAccessible(req, id) {
+  if (!id) return true;
+  const row = db.prepare('SELECT user_id FROM playlists WHERE id=?').get(id);
+  if (!row) return false;
+  const uid = req.session && req.session.userId ? Number(req.session.userId) : null;
+  return row.user_id === null || row.user_id === undefined || Number(row.user_id) === uid;
+}
 
 function parseScheduleInput(body) {
   if (body.schedule_enabled !== '1') {
@@ -141,8 +153,9 @@ router.get('/single', (req, res) => {
   `).all().map(toClientStream);
   const videos = db.prepare("SELECT id, title, thumbnail FROM videos WHERE status='ready' ORDER BY title").all();
   const audioFiles = audioManager.listReady();
-  const titlePlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'title' ORDER BY name ASC").all();
-  const thumbnailPlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'thumbnail' ORDER BY name ASC").all();
+  const uid = req.session && req.session.userId ? Number(req.session.userId) : null;
+  const titlePlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'title' AND (user_id IS NULL OR user_id = ?) ORDER BY name ASC").all(uid);
+  const thumbnailPlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'thumbnail' AND (user_id IS NULL OR user_id = ?) ORDER BY name ASC").all(uid);
   res.render('streams-single', {
     streams, videos, audioFiles, presets: PRESETS,
     titlePlaylists, thumbnailPlaylists,
@@ -175,8 +188,9 @@ router.get('/playlist', (req, res) => {
     ORDER BY p.name
   `).all();
   const audioFiles = audioManager.listReady();
-  const titlePlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'title' ORDER BY name ASC").all();
-  const thumbnailPlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'thumbnail' ORDER BY name ASC").all();
+  const uid = req.session && req.session.userId ? Number(req.session.userId) : null;
+  const titlePlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'title' AND (user_id IS NULL OR user_id = ?) ORDER BY name ASC").all(uid);
+  const thumbnailPlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'thumbnail' AND (user_id IS NULL OR user_id = ?) ORDER BY name ASC").all(uid);
   res.render('streams-playlist', {
     streams, playlists, audioFiles, presets: PRESETS,
     titlePlaylists, thumbnailPlaylists,
@@ -260,6 +274,9 @@ router.post('/', (req, res) => {
   }
   const titlePlid = Number(title_playlist_id) || null;
   const thumbPlid = Number(thumbnail_playlist_id) || null;
+  if (!playlistAccessible(req, titlePlid) || !playlistAccessible(req, thumbPlid)) {
+    return res.redirect(back + '?error=Playlist+not+found');
+  }
   const channelName = (channel_name || '').trim() || null;
   const streamCategory = (category || 'Music').trim() || 'Music';
 
@@ -276,12 +293,12 @@ router.post('/', (req, res) => {
     streamCategory,
     safePlatform,
     effectiveRtmpUrl,
-    effectiveStreamKey,
+    encryptSecret(effectiveStreamKey),
     plid ? 0 : (loop_video ? 1 : 0),
     re_encode === '1' ? 1 : 0,
-    (video_bitrate || '4500k').trim(),
+    /^\d{3,6}[kM]$/.test((video_bitrate || '').trim()) ? video_bitrate.trim() : '4500k',
     Math.max(1, Math.min(10, Number(keyframe_interval) || 2)),
-    (preset || 'veryfast').trim(),
+    ['ultrafast','superfast','veryfast','faster','fast','medium','slow'].includes((preset || '').trim()) ? preset.trim() : 'veryfast',
     audioId,
     safeVol,
     safeMode,
@@ -321,7 +338,7 @@ router.post('/', (req, res) => {
 
 router.post('/:id/start', (req, res) => {
   const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(req.params.id);
-  const back = req.headers.referer || (stream && stream.playlist_id ? '/streams/playlist' : '/streams');
+  const back = refererPath(req, stream && stream.playlist_id ? '/streams/playlist' : '/streams');
   if (!stream) return res.redirect(back + '?error=Stream+not+found');
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(stream.video_id);
   if (!video) return res.redirect(back + '?error=Video+missing');
@@ -349,7 +366,7 @@ router.post('/:id/start', (req, res) => {
 
 router.post('/:id/stop', (req, res) => {
   const stream = db.prepare('SELECT name, playlist_id FROM streams WHERE id=?').get(req.params.id);
-  const back = req.headers.referer || (stream && stream.playlist_id ? '/streams/playlist' : '/streams');
+  const back = refererPath(req, stream && stream.playlist_id ? '/streams/playlist' : '/streams');
   streamManager.stopStream(Number(req.params.id));
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('application/json'))) {
     return res.json({ ok: true });
@@ -430,6 +447,9 @@ router.post('/:id/edit', (req, res) => {
   const safeMode = (audio_mode === 'replace') ? 'replace' : 'mix';
   const titlePlid = Number(title_playlist_id) || null;
   const thumbPlid = Number(thumbnail_playlist_id) || null;
+  if (!playlistAccessible(req, plid) || !playlistAccessible(req, titlePlid) || !playlistAccessible(req, thumbPlid)) {
+    return res.redirect(back + '?error=Playlist+not+found');
+  }
   db.prepare(`UPDATE streams SET
     name=?, video_id=?, playlist_id=?, title_playlist_id=?, thumbnail_playlist_id=?, platform=?, rtmp_url=?, stream_key=?,
     loop_video=?, re_encode=?, video_bitrate=?, keyframe_interval=?, preset=?,
@@ -442,12 +462,12 @@ router.post('/:id/edit', (req, res) => {
     thumbPlid,
     (platform || 'custom').trim(),
     rtmp_url.trim(),
-    nextStreamKey,
+    encryptSecret(nextStreamKey),
     loop_video ? 1 : 0,
     re_encode === '1' ? 1 : 0,
-    (video_bitrate || '4500k').trim(),
+    /^\d{3,6}[kM]$/.test((video_bitrate || '').trim()) ? video_bitrate.trim() : '4500k',
     Math.max(1, Math.min(10, Number(keyframe_interval) || 2)),
-    (preset || 'veryfast').trim(),
+    ['ultrafast','superfast','veryfast','faster','fast','medium','slow'].includes((preset || '').trim()) ? preset.trim() : 'veryfast',
     audioId,
     safeVol,
     safeMode,

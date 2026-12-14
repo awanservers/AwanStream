@@ -1,6 +1,7 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const { decryptSecret } = require('../secretBox');
 
 // Same scheme whitelist as streamManager.assertValidRtmpUrl — repeated
 // here so the muxing path validates right before spawn even if the
@@ -155,7 +156,7 @@ function createMuxingEngine({
 
     let concatFilePath = null;
     if (validVideos.length === 1) {
-      args.push('-stream_loop', '-1', '-i', firstVideo.filePath);
+      args.push('-protocol_whitelist', 'file', '-stream_loop', '-1', '-i', firstVideo.filePath);
     } else {
       concatFilePath = path.join(logsDir, `stream-${stream.id}-mux-videos.txt`);
       const lines = ['ffconcat version 1.0'];
@@ -164,7 +165,7 @@ function createMuxingEngine({
         lines.push(`file '${escaped}'`);
       }
       fs.writeFileSync(concatFilePath, lines.join('\n') + '\n', 'utf8');
-      args.push('-f', 'concat', '-safe', '0', '-stream_loop', '-1', '-i', concatFilePath);
+      args.push('-protocol_whitelist', 'file', '-f', 'concat', '-safe', '0', '-stream_loop', '-1', '-i', concatFilePath);
     }
 
     // Input 1: Continuous s16le 44.1kHz stereo PCM stream fed sequentially by audio track decoders.
@@ -172,6 +173,7 @@ function createMuxingEngine({
       '-f', 's16le',
       '-ar', '44100',
       '-ac', '2',
+      '-protocol_whitelist', 'file,pipe',
       '-i', 'pipe:0',
       '-filter_complex', '[1:a]volume=1.0[aout]',
       '-map', '0:v:0',
@@ -222,9 +224,9 @@ function createMuxingEngine({
       target
     );
 
-    const { safeLog } = openStreamLog(stream.id, stream.stream_key);
+    const { safeLog } = openStreamLog(stream.id, decryptSecret(stream.stream_key));
 
-    const safeArgs = args.map((a) => redact(a, stream.stream_key));
+    const safeArgs = args.map((a) => redact(a, decryptSecret(stream.stream_key)));
     safeLog.write(`\n=== ${new Date().toISOString()} starting muxing ffmpeg (${validVideos.length} videos, ${validAudios.length} audios) ${safeArgs.join(' ')}\n`);
 
     const mainProc = spawn('ffmpeg', args, { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -338,6 +340,7 @@ function createMuxingEngine({
         '-hide_banner',
         '-loglevel', 'error',
         '-re',
+        '-protocol_whitelist', 'file',
         '-i', trackPath,
         '-f', 's16le',
         '-ar', '44100',

@@ -3,6 +3,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { db } = require('../db');
+const { audit } = require('../audit');
 
 const router = express.Router();
 
@@ -55,6 +56,7 @@ router.post('/me', (req, res) => {
 
 // Change own password (must verify current).
 router.post('/me/password', (req, res) => {
+  audit(req, 'user.change-own-password');
   const current = req.body.current_password || '';
   const next = req.body.new_password || '';
   const confirm = req.body.confirm_password || '';
@@ -90,6 +92,7 @@ router.post('/me/password', (req, res) => {
 
 // Create a new admin user.
 router.post('/', (req, res) => {
+  audit(req, 'user.create', req.body && req.body.username);
   const username = (req.body.username || '').trim();
   const password = req.body.password || '';
   const confirm  = req.body.confirm_password || '';
@@ -114,6 +117,7 @@ router.post('/', (req, res) => {
 // Reset another user's password. We require the acting user to confirm
 // their OWN current password — same trust check as changing your own pw.
 router.post('/:id/reset-password', (req, res) => {
+  audit(req, 'user.reset-password', 'id=' + req.params.id);
   const targetId = Number(req.params.id);
   const newPassword = req.body.new_password || '';
   const confirm     = req.body.confirm_password || '';
@@ -147,6 +151,7 @@ router.post('/:id/reset-password', (req, res) => {
 
 // Delete user. Cannot delete yourself or the last remaining user.
 router.post('/:id/delete', (req, res) => {
+  audit(req, 'user.delete', 'id=' + req.params.id);
   const targetId = Number(req.params.id);
   const myPassword = req.body.my_password || '';
 

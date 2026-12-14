@@ -9,6 +9,7 @@ const { createRetryPolicy } = require('./stream/retryPolicy');
 const { createHealthMonitor } = require('./stream/healthMonitor');
 const { cleanupStreamEntry, createMuxingEngine } = require('./stream/muxingEngine');
 const { terminateProcess } = require('./processUtils');
+const { decryptSecret } = require('./secretBox');
 
 const logsDir = path.join(__dirname, '..', 'logs');
 const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
@@ -49,7 +50,9 @@ function assertValidRtmpUrl(rtmpUrl) {
 function buildRtmpTarget(rtmpUrl, key) {
   assertValidRtmpUrl(rtmpUrl);
   const trimmed = String(rtmpUrl).trim().replace(/\/+$/, '');
-  return `${trimmed}/${key}`;
+  const plainKey = decryptSecret(key);
+  if (!plainKey) throw new Error('Stream key tidak bisa didekripsi (SESSION_SECRET berubah?). Masukkan ulang stream key.');
+  return `${trimmed}/${plainKey}`;
 }
 
 const logRedactor = createLogRedactor({ db, logsDir });
@@ -136,12 +139,12 @@ function startStream(stream, videoPath, audioPath) {
     '-re',
   ];
   if (stream.loop_video) args.push('-stream_loop', '-1');
-  args.push('-i', videoPath);
+  args.push('-protocol_whitelist', 'file', '-i', videoPath);
 
   // Audio overlay: add second input (looped independently) and mix with video's audio.
   const hasAudioOverlay = !!audioPath;
   if (hasAudioOverlay) {
-    args.push('-stream_loop', '-1', '-i', audioPath);
+    args.push('-protocol_whitelist', 'file', '-stream_loop', '-1', '-i', audioPath);
   }
 
   if (hasAudioOverlay) {
@@ -239,9 +242,9 @@ function startStream(stream, videoPath, audioPath) {
     target,
   );
 
-  const { safeLog } = openStreamLog(stream.id, stream.stream_key);
+  const { safeLog } = openStreamLog(stream.id, decryptSecret(stream.stream_key));
 
-  const safeArgs = args.map((a) => redact(a, stream.stream_key));
+  const safeArgs = args.map((a) => redact(a, decryptSecret(stream.stream_key)));
   safeLog.write(`\n=== ${new Date().toISOString()} starting ffmpeg ${safeArgs.join(' ')}\n`);
 
   const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });

@@ -161,4 +161,65 @@ ok('ffmpeg stream target only accepts rtmp/rtmps', () => {
   }
 });
 
+// --- 8. CSRF token ------------------------------------------------------------
+ok('CSRF middleware rejects POST without/with wrong token, accepts valid', () => {
+  const { csrfProtection } = require('../src/csrf');
+  function run(req) {
+    let status = null; let nexted = false;
+    const res = {
+      locals: {},
+      status(c) { status = c; return this; },
+      type() { return this; },
+      json() { return this; },
+      send() { return this; },
+    };
+    csrfProtection(req, res, () => { nexted = true; });
+    return { status, nexted, locals: res.locals };
+  }
+  const session = {};
+  // GET issues a token
+  const get = run({ method: 'GET', session, headers: {}, query: {}, accepts: () => true });
+  assert.strictEqual(get.nexted, true);
+  assert.ok(session.csrfToken && get.locals.csrfField.includes(session.csrfToken));
+  // POST without token -> 403
+  const noTok = run({ method: 'POST', session, headers: {}, body: {}, query: {}, accepts: () => true });
+  assert.strictEqual(noTok.status, 403);
+  assert.strictEqual(noTok.nexted, false);
+  // POST wrong token -> 403
+  const bad = run({ method: 'POST', session, headers: { 'x-csrf-token': 'x'.repeat(64) }, body: {}, query: {}, accepts: () => true });
+  assert.strictEqual(bad.status, 403);
+  // POST valid via body, header, and query (multipart) -> next
+  for (const req of [
+    { method: 'POST', session, headers: {}, body: { _csrf: session.csrfToken }, query: {} },
+    { method: 'POST', session, headers: { 'x-csrf-token': session.csrfToken }, body: {}, query: {} },
+    { method: 'PUT', session, headers: {}, body: {}, query: { _csrf: session.csrfToken } },
+    { method: 'DELETE', session, headers: { 'x-csrf-token': session.csrfToken }, body: {}, query: {} },
+  ]) {
+    req.accepts = () => true;
+    assert.strictEqual(run(req).nexted, true, req.method);
+  }
+  // Token is per-session: another session's token must not validate
+  const other = {};
+  run({ method: 'GET', session: other, headers: {}, query: {}, accepts: () => true });
+  const cross = run({ method: 'POST', session, headers: { 'x-csrf-token': other.csrfToken }, body: {}, query: {}, accepts: () => true });
+  assert.strictEqual(cross.status, 403);
+});
+
+// --- 9. Secret encryption at rest ---------------------------------------------
+ok('secretBox encrypts, decrypts, passes legacy plaintext, fails closed', () => {
+  process.env.SESSION_SECRET = process.env.SESSION_SECRET || 'test-secret-for-secretbox';
+  const { encryptSecret, decryptSecret, isEncrypted } = require('../src/secretBox');
+  const enc = encryptSecret('live_abc123_streamkey');
+  assert.ok(isEncrypted(enc));
+  assert.ok(!enc.includes('live_abc123'), 'ciphertext must not contain plaintext');
+  assert.strictEqual(decryptSecret(enc), 'live_abc123_streamkey');
+  assert.strictEqual(encryptSecret(enc), enc, 'never double-encrypt');
+  assert.strictEqual(decryptSecret('legacy-plaintext'), 'legacy-plaintext');
+  assert.strictEqual(encryptSecret(''), '');
+  assert.strictEqual(decryptSecret(null), null);
+  // Tampered ciphertext -> null, not crash, not garbage
+  const tampered = enc.slice(0, -4) + 'AAAA';
+  assert.strictEqual(decryptSecret(tampered), null);
+});
+
 console.log(`test-security: ${passed} passed`);

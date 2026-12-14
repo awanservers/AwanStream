@@ -9,7 +9,7 @@ const fs = require('fs');
 function probeDuration(filePath) {
   const { spawnSync } = require('child_process');
   const r = spawnSync('ffprobe', [
-    '-v', 'error',
+    '-v', 'error', '-protocol_whitelist', 'file',
     '-show_entries', 'format=duration',
     '-of', 'default=noprint_wrappers=1:nokey=1',
     filePath,
@@ -24,7 +24,7 @@ function probeDuration(filePath) {
 function probeVideoInfo(filePath) {
   const { spawnSync } = require('child_process');
   const r = spawnSync('ffprobe', [
-    '-v', 'error',
+    '-v', 'error', '-protocol_whitelist', 'file',
     '-select_streams', 'v:0',
     '-show_entries', 'stream=width,height,r_frame_rate,codec_name,bit_rate',
     '-show_entries', 'format=duration,bit_rate',
@@ -71,7 +71,7 @@ function probeVideoInfo(filePath) {
 
   // Probe audio codec separately (select_streams a:0).
   const ra = spawnSync('ffprobe', [
-    '-v', 'error',
+    '-v', 'error', '-protocol_whitelist', 'file',
     '-select_streams', 'a:0',
     '-show_entries', 'stream=codec_name',
     '-of', 'default=noprint_wrappers=1:nokey=1',
@@ -98,7 +98,7 @@ function probeVideoInfo(filePath) {
 function measureGopSeconds(filePath) {
   const { spawnSync } = require('child_process');
   const r = spawnSync('ffprobe', [
-    '-v', 'error',
+    '-v', 'error', '-protocol_whitelist', 'file',
     '-read_intervals', '%+30',  // first 30 seconds only
     '-select_streams', 'v:0',
     '-show_entries', 'packet=pts_time,flags',
@@ -259,7 +259,7 @@ function generateThumbnail(videoPath, videoId, opts = {}) {
   const r = spawnSync('ffmpeg', [
     '-v', 'error',
     '-ss', String(seekSec),
-    '-i', videoPath,
+    '-protocol_whitelist', 'file', '-i', videoPath,
     '-frames:v', '1',
     '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:black',
     '-q:v', '3',
@@ -274,7 +274,7 @@ function generateThumbnail(videoPath, videoId, opts = {}) {
   // Fallback: try at 0s if seeking failed (very short video).
   const r2 = spawnSync('ffmpeg', [
     '-v', 'error',
-    '-i', videoPath,
+    '-protocol_whitelist', 'file', '-i', videoPath,
     '-frames:v', '1',
     '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:black',
     '-q:v', '3',

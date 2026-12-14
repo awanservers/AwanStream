@@ -3,7 +3,7 @@
   <h1>AwanStream</h1>
   <p class="muted">First-time setup — bikin admin user</p>
   <% if (error) { %><div class="alert alert-error"><%= error %></div><% } %>
-  <form method="POST" action="/setup" autocomplete="off">
+  <form method="POST" action="/setup" autocomplete="off"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
     <label>
       Username
       <input name="username" value="<%= username %>" minlength="3" pattern="[a-zA-Z0-9_.\-]+" required autofocus />

@@ -94,5 +94,15 @@ function safeRedirectPath(target, fallback = '/') {
   }
 }
 
-module.exports = { scalar, toIntOrNull, safeRedirectPath };
+/** Same-origin path from a Referer header, or fallback. */
+function refererPath(req, fallback = '/') {
+  const ref = req && req.headers && req.headers.referer;
+  if (!ref) return fallback;
+  try {
+    const u = new URL(ref);
+    return safeRedirectPath(u.pathname + u.search, fallback);
+  } catch (_) { return fallback; }
+}
+
+module.exports = { scalar, toIntOrNull, safeRedirectPath, refererPath };
 

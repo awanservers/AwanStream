@@ -6,6 +6,8 @@ const dbDir = path.join(__dirname, '..', 'db');
 if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
 
 const db = new Database(path.join(dbDir, 'awanstream.db'));
+// DB holds (encrypted) secrets + password hashes: owner-only.
+try { fs.chmodSync(dbDir, 0o700); fs.chmodSync(path.join(dbDir, 'awanstream.db'), 0o600); } catch (_) {}
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 db.pragma('busy_timeout = 5000');

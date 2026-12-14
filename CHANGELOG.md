@@ -9,6 +9,14 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.14] - 2026-12-14
+
+### Changed
+- Modal Buat/Edit Playlist Muxing dirombak jadi daftar baris sederhana: tanpa kotak kosong, badge hitungan dobel, bagian terpilih terpisah, filter folder, dan tombol pilih-semua; urutan tampil sebagai nomor di baris terpilih dengan naik/turun di baris yang sama, cari hanya muncul bila daftar lebih dari 8. Bila library video atau audio kosong, modal ringkas berisi pesan yang kurang dan tombol Upload ke tab terkait.
+
+### Security
+- Audit OWASP Top 10 2021 (`docs/security-audit-owasp.md`): CSRF token per sesi untuk semua form/fetch/upload, enkripsi AES-256-GCM secret di DB (stream key, token YouTube, API key AI; migrasi otomatis, kunci dari `ENCRYPTION_KEY`/`SESSION_SECRET`), security header global (CSP, anti-clickjacking, nosniff, HSTS saat HTTPS), compose bind `127.0.0.1` default (`BIND=0.0.0.0` untuk LAN), log akses tanpa query string, audit log aksi admin, perbaikan stored XSS halaman Audio, ffmpeg/ffprobe `-protocol_whitelist file`, ownership playlist ditegakkan di streams/schedules, open redirect ditutup, preset YouTube/Twitch `rtmps://`.
+
 ## [0.2.13] - 2026-12-14
 ### Changed
 - Tombol logout di topbar kanan atas (dobel dengan menu user di sidebar) diganti lonceng notifikasi: stream sedang live, jadwal terdekat, dan riwayat stream selesai/gagal terakhir, dengan badge hanya untuk kegagalan 24 jam terakhir.

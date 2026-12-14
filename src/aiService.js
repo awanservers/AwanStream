@@ -3,6 +3,7 @@ const path = require('path');
 const axios = require('axios');
 const { db } = require('./db');
 const { parsePublicHttpsUrl, safeHttpsAgent } = require('./urlGuard');
+const { decryptSecret } = require('./secretBox');
 
 function getAISettings() {
   const settings = {};
@@ -17,7 +18,7 @@ function getAISettings() {
   return {
     provider: settings.ai_provider || 'gemini',
     baseUrl: settings.ai_base_url || 'https://generativelanguage.googleapis.com',
-    apiKey: settings.ai_api_key || '',
+    apiKey: decryptSecret(settings.ai_api_key) || '',
     model: settings.ai_model || 'gemini-1.5-flash'
   };
 }

@@ -91,7 +91,7 @@ function analyzeLoudness(filePath, onProgress, onSpawn) {
     const args = [
       '-hide_banner', '-nostats',
       '-progress', 'pipe:1',
-      '-i', filePath,
+      '-protocol_whitelist', 'file', '-i', filePath,
       '-af', `loudnorm=I=${LOUDNESS_TARGET.I}:TP=${LOUDNESS_TARGET.TP}:LRA=${LOUDNESS_TARGET.LRA}:print_format=json`,
       '-f', 'null', '-',
     ];
@@ -201,7 +201,7 @@ function applyLoudnessNormalization(filePath, measured, onProgress, onSpawn) {
     const args = [
       '-hide_banner', '-nostats', '-y',
       '-progress', 'pipe:1',
-      '-i', filePath,
+      '-protocol_whitelist', 'file', '-i', filePath,
       '-vn',           // drop any video stream (MP3 album art etc.) — audio only
       '-map', '0:a',   // explicitly map only audio stream
       '-af', afStr,
@@ -301,7 +301,7 @@ async function normalize(filePath) {
 function probe(filePath) {
   const out = { duration: null, codec: null, bitrate: null, sampleRate: null, channels: null };
   const r = spawnSync('ffprobe', [
-    '-v', 'error',
+    '-v', 'error', '-protocol_whitelist', 'file',
     '-select_streams', 'a:0',
     '-show_entries', 'stream=codec_name,bit_rate,sample_rate,channels',
     '-show_entries', 'format=duration,bit_rate',

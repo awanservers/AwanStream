@@ -16,7 +16,7 @@
         </svg>
       </button>
     </header>
-    <form method="POST" action="" id="form-edit-title-group">
+    <form method="POST" action="" id="form-edit-title-group"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body title-modal-body">
         <div class="title-form-field">
           <div class="title-field-header">
@@ -51,7 +51,7 @@
         </svg>
       </button>
     </header>
-    <form method="POST" action="/playlists">
+    <form method="POST" action="/playlists"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <input type="hidden" name="type" value="title">
       <div class="modal-body title-modal-body">
         <div class="title-form-field">
@@ -93,7 +93,7 @@
         </svg>
       </button>
     </header>
-    <form method="POST" action="<%= typeof selectedGroup !== 'undefined' && selectedGroup ? '/playlists/' + selectedGroup.id + '/titles' : '' %>" id="form-title-manual">
+    <form method="POST" action="<%= typeof selectedGroup !== 'undefined' && selectedGroup ? '/playlists/' + selectedGroup.id + '/titles' : '' %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>" id="form-title-manual">
       <div class="modal-body title-modal-body">
         <!-- Judul Video -->
         <div class="title-form-field">
@@ -149,7 +149,7 @@
         </svg>
       </button>
     </header>
-    <form method="POST" action="<%= typeof selectedGroup !== 'undefined' && selectedGroup ? '/playlists/' + selectedGroup.id + '/titles/import' : '' %>" enctype="multipart/form-data">
+    <form method="POST" action="<%= typeof selectedGroup !== 'undefined' && selectedGroup ? '/playlists/' + selectedGroup.id + '/titles/import' : '' %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>" enctype="multipart/form-data">
       <div class="modal-body title-modal-body">
         <div class="title-form-field">
           <div class="title-field-header">

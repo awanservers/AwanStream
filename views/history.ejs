@@ -35,7 +35,7 @@
     <form method="POST" action="/history/clear"
           data-confirm="Hapus semua riwayat streaming?"
           data-confirm-title="Clear History"
-          data-confirm-action="Hapus Semua">
+          data-confirm-action="Hapus Semua"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <button type="submit" class="btn btn-sm btn-danger">Clear All</button>
     </form>
   </div>
@@ -70,7 +70,7 @@
             </td>
             <td class="col-date small muted"><%= formatTime(h.stopped_at) %></td>
             <td class="col-actions">
-              <form method="POST" action="/history/<%= h.id %>/delete"
+              <form method="POST" action="/history/<%= h.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/delete"
                     data-confirm="Hapus entry ini dari riwayat?"
                     data-confirm-title="Delete"
                     data-confirm-action="Hapus">

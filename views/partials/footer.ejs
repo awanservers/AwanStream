@@ -69,7 +69,7 @@
     })();
 
     // Custom confirm via SweetAlert2 — replaces native window.confirm() on forms that opt-in via
-    //   <form data-confirm="message" data-confirm-action="Delete">.
+    //   <form data-confirm="message" data-confirm-action="Delete"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>.
     (function () {
       document.addEventListener('submit', (e) => {
         const form = e.target.closest('form[data-confirm]');

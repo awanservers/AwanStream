@@ -5,6 +5,8 @@ const express = require('express');
 const { db } = require('../db');
 const youtubeManager = require('../youtubeManager');
 const aiService = require('../aiService');
+const { encryptSecret, decryptSecret } = require('../secretBox');
+const { audit } = require('../audit');
 
 const router = express.Router();
 
@@ -67,6 +69,7 @@ router.get('/', (req, res) => {
 
 // Save AI settings
 router.post('/ai-settings', (req, res) => {
+  audit(req, 'settings.ai-save');
   const { ai_provider, ai_base_url, ai_api_key, ai_model } = req.body;
   try {
     // https + public host only: requests to this URL carry the API key.
@@ -78,7 +81,7 @@ router.post('/ai-settings', (req, res) => {
     upsertSetting.run('ai_base_url', baseUrl);
     // Empty field = keep the stored key (it is never sent to the browser).
     if (ai_api_key && String(ai_api_key).trim()) {
-      upsertSetting.run('ai_api_key', String(ai_api_key).trim());
+      upsertSetting.run('ai_api_key', encryptSecret(String(ai_api_key).trim()));
     }
     upsertSetting.run('ai_model', ai_model || 'gemini-1.5-flash');
     res.redirect('/profile?notice=Pengaturan+AI+berhasil+disimpan');
@@ -98,7 +101,7 @@ router.post('/test-ai', async (req, res) => {
     let apiKey = ai_api_key && String(ai_api_key).trim();
     if (!apiKey) {
       const row = db.prepare("SELECT value FROM settings WHERE key='ai_api_key'").get();
-      apiKey = row ? row.value : '';
+      apiKey = row ? (decryptSecret(row.value) || '') : '';
     }
     await aiService.testConnection(ai_provider, ai_base_url, apiKey, ai_model);
     res.json({ ok: true });

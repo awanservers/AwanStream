@@ -23,5 +23,6 @@ if (fs.existsSync(envPath)) {
   content = `SESSION_SECRET=${secret}\n`;
 }
 
-fs.writeFileSync(envPath, content);
+fs.writeFileSync(envPath, content, { mode: 0o600 });
+try { fs.chmodSync(envPath, 0o600); } catch (_) {}
 console.log('✓ .env written with a fresh SESSION_SECRET.');

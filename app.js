@@ -17,6 +17,8 @@ const youtubeUploader = require('./src/youtubeUploader');
 const chunkUpload = require('./src/chunkUpload');
 const bandwidthManager = require('./src/bandwidthManager');
 const { requireAuth, injectUser } = require('./src/auth');
+const { csrfProtection } = require('./src/csrf');
+const { migrateSecrets } = require('./src/secretBox');
 const { toClientStream } = require('./src/streamKeyMask');
 
 const authRoutes = require('./src/routes/auth');
@@ -32,6 +34,7 @@ const profileRoutes = require('./src/routes/profile');
 const userRoutes = require('./src/routes/users');
 
 ensureSchema();
+migrateSecrets(db); // encrypt legacy plaintext stream keys/tokens/API key at rest
 streamManager.reconcileOnBoot();
 downloader.reconcileOnBoot();
 scheduler.reconcileOnBoot();
@@ -70,7 +73,40 @@ if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET === 'insecure-dev-
 
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
-app.use(express.urlencoded({ extended: true }));
+app.disable('x-powered-by');
+
+// Security headers. CSP compromise: the panel uses inline <script>
+// blocks and inline styles throughout the EJS views, so script-src /
+// style-src must allow 'unsafe-inline' until those are extracted;
+// everything else is locked to same-origin (no external CDNs remain).
+// HSTS only over HTTPS (behind the tunnel/proxy req.secure is true
+// when TRUST_PROXY is set; direct HTTP installs must not get HSTS).
+app.use((req, res, next) => {
+  res.set({
+    'Content-Security-Policy': [
+      "default-src 'self'",
+      "script-src 'self' 'unsafe-inline'",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob: https:",
+      "media-src 'self' blob:",
+      "connect-src 'self'",
+      "font-src 'self' data:",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+    ].join('; '),
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'same-origin',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  });
+  if (req.secure) {
+    res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // HTTP request logger — NestJS-style format.
 // Example: [AwanStream] - 05/11/2026, 08:30:22 PM   LOG  GET /videos 200 - 13ms - IP: 127.0.0.1
@@ -105,7 +141,7 @@ app.use(express.urlencoded({ extended: true }));
       tokens['awanstream-date'](req, res) + '   ' +
       g + 'LOG' + reset + '  ' +
       tokens.method(req, res) + ' ' +
-      tokens.url(req, res) + ' ' +
+      String(tokens.url(req, res) || '').split('?')[0] + ' ' +
       statusColor + status + reset + ' - ' +
       tokens['latency-int'](req, res) + 'ms' + gray + ' - IP: ' + reset +
       r + tokens['client-ip'](req, res) + reset
@@ -159,6 +195,11 @@ app.use(session({
     maxAge: 7 * 24 * 60 * 60 * 1000,
   },
 }));
+
+// CSRF: every state-changing request needs the per-session token
+// (hidden form field, x-csrf-token header, or _csrf query for
+// multipart). OAuth callback is a GET, so it is unaffected.
+app.use(csrfProtection);
 
 // Format any UTC-ish timestamp string (SQLite "YYYY-MM-DD HH:MM:SS") into the
 // configured timezone. Only TZ comes from .env (default Asia/Jakarta); the
@@ -556,8 +597,13 @@ app.use('/profile', requireAuth, profileRoutes);
 app.use('/users', requireAuth, userRoutes);
 
 app.use((err, req, res, _next) => {
-  console.error('Error:', err && err.message ? err.message : err);
-  res.status(500).render('error', { message: err.message });
+  console.error('Error:', err && err.stack ? err.stack : err);
+  // Never leak stack traces or filesystem paths to the browser.
+  const message = process.env.NODE_ENV === 'production'
+    ? 'Terjadi kesalahan di server. Cek log untuk detailnya.'
+    : (err && err.message) || 'Internal error';
+  if (res.headersSent) return;
+  res.status(500).render('error', { message });
 });
 
 const server = app.listen(PORT, () => {

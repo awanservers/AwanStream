@@ -224,13 +224,13 @@
           </span>
           <span class="db-recent-actions">
             <% if (s.status === 'running') { %>
-              <form method="POST" action="/streams/<%= s.id %>/stop" class="inline">
+              <form method="POST" action="/streams/<%= s.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/stop" class="inline">
                 <button class="btn-icon btn-icon-warn" type="submit" title="Stop" aria-label="Stop <%= s.name %>">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
                 </button>
               </form>
             <% } else { %>
-              <form method="POST" action="/streams/<%= s.id %>/start" class="inline">
+              <form method="POST" action="/streams/<%= s.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/start" class="inline">
                 <button class="btn-icon btn-icon-primary" type="submit" title="Start" aria-label="Start <%= s.name %>">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                 </button>

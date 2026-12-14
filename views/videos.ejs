@@ -237,7 +237,7 @@
             </button>
 
             <!-- 4. Trash: Delete Video -->
-            <form method="POST" action="/videos/<%= v.id %>/delete" class="inline" data-confirm="Hapus video '<%= v.title %>'?">
+            <form method="POST" action="/videos/<%= v.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/delete" class="inline" data-confirm="Hapus video '<%= v.title %>'?">
               <button type="submit" class="sh-thumb-action-btn sh-action-delete" title="Hapus Video">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="3 6 5 6 21 6"/>
@@ -328,7 +328,7 @@
               <button type="button" class="btn-icon" data-open-modal="edit-video" data-video-id="<%= v.id %>" data-video-title="<%= v.title %>" data-folder-id="<%= v.folder_id || '' %>" title="Edit title / workspace">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
               </button>
-              <form method="POST" action="/videos/<%= v.id %>/delete" class="inline" data-confirm="Hapus video '<%= v.title %>'?">
+              <form method="POST" action="/videos/<%= v.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/delete" class="inline" data-confirm="Hapus video '<%= v.title %>'?">
                 <button type="submit" class="btn-icon btn-icon-danger" title="Delete">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                 </button>
@@ -393,7 +393,7 @@
       </div>
       <h3 style="color:#f8fafc; font-size: 1.05rem; margin-bottom: 0.4rem; font-weight: 600;">Import dari Google Drive</h3>
       <p class="muted small" style="margin-bottom: 1.25rem; line-height: 1.5;">Masukkan link Google Drive publik atau file direct download untuk diunduh langsung ke server AwanStream.</p>
-      <form method="POST" action="/videos/import-url" style="text-align: left;">
+      <form method="POST" action="/videos/import-url" style="text-align: left;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
         <% if (_folderFilter) { %><input type="hidden" name="folder_id" value="<%= _folderFilter %>" /><% } %>
         <label style="font-size: 0.85rem; color: #94a3b8; display: block; margin-bottom: 0.4rem; font-weight: 500;">Link Google Drive / URL Video</label>
         <input type="url" name="url" placeholder="https://drive.google.com/file/d/..." required style="width: 100%; height: 40px; border-radius: 8px; background: #0b1322; border: 1px solid rgba(255,255,255,0.12); color: #fff; padding: 0 0.85rem; margin-bottom: 1rem; outline: none; font-size: 0.9rem;" />
@@ -414,7 +414,7 @@
       <button type="button" class="tab" data-tab="tab-url">From URL</button>
     </div>
     <div id="tab-upload" class="tab-panel active">
-      <form method="POST" action="/videos/upload" enctype="multipart/form-data" id="upload-form">
+      <form method="POST" action="/videos/upload" enctype="multipart/form-data" id="upload-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
         <div class="modal-body">
           <label>Title <input name="title" placeholder="(optional, pakai nama file kalau kosong)"></label>
           <label>File <input type="file" name="video" accept="video/*" required></label>
@@ -456,7 +456,7 @@
       </form>
     </div>
     <div id="tab-url" class="tab-panel">
-      <form method="POST" action="/videos/import-url" id="import-form">
+      <form method="POST" action="/videos/import-url" id="import-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
         <div class="modal-body">
           <label>URL
             <input name="url" type="url" required placeholder="https://drive.google.com/file/d/... atau link lain">
@@ -481,7 +481,7 @@
       <h2>Folder Baru</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" action="/videos/folders/create">
+    <form method="POST" action="/videos/folders/create"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <input type="hidden" name="type" value="video">
       <div class="modal-body">
         <label>Nama folder <input name="name" required placeholder="mis. Lofi, Gaming, Tutorial"></label>
@@ -501,7 +501,7 @@
       <h2>Rename folder</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" action="/videos/folders/<%= currentFolder.id %>/rename">
+    <form method="POST" action="/videos/folders/<%= currentFolder.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/rename">
       <div class="modal-body">
         <label>Name <input name="name" required value="<%= currentFolder.name %>"></label>
       </div>
@@ -554,7 +554,7 @@
       <h2>Edit video</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" id="edit-video-form">
+    <form method="POST" id="edit-video-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body">
         <label>Title <input name="title" id="edit-video-title" required></label>
         <label>Folder
@@ -582,7 +582,7 @@
       <h2>Upload to YouTube</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form id="upload-youtube-form" method="POST">
+    <form id="upload-youtube-form" method="POST"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body">
         <p class="muted small" style="margin-top:0;">
           Video di-upload sebagai <strong>Unlisted</strong> by default — kamu bisa edit metadata (title, description, tags, thumbnail) dan publish manual lewat YouTube Studio setelah selesai.

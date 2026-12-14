@@ -628,20 +628,9 @@ function escapeHtml(value) {
     var hiddenContainer = document.getElementById('bpm-hidden-inputs');
 
     var videoCountEl = document.getElementById('bpm-video-count');
-    var selectedVideoCountEl = document.getElementById('bpm-selected-video-count');
-    var videoEmptyEl = document.getElementById('bpm-video-empty');
-    var videoSelectedListEl = document.getElementById('bpm-video-selected-list');
     var videoSearchEl = document.getElementById('bpm-video-search');
-    var videoFolderEl = document.getElementById('bpm-video-folder');
-    var btnSelectAllVideo = document.getElementById('bpm-btn-select-all-video');
-
     var audioCountEl = document.getElementById('bpm-audio-count');
-    var selectedAudioCountEl = document.getElementById('bpm-selected-audio-count');
-    var audioEmptyEl = document.getElementById('bpm-audio-empty');
-    var audioSelectedListEl = document.getElementById('bpm-audio-selected-list');
     var audioSearchEl = document.getElementById('bpm-audio-search');
-    var audioFolderEl = document.getElementById('bpm-audio-folder');
-    var btnSelectAllAudio = document.getElementById('bpm-btn-select-all-audio');
 
     var selectedVideos = []; // [{ id: number, title: string }]
     var selectedAudios = []; // [{ id: number, title: string }]
@@ -655,73 +644,6 @@ function escapeHtml(value) {
     function getAudioTitleById(id) {
       var cb = muxModal.querySelector('.bpm-audio-cb[value="' + id + '"]');
       return cb ? (cb.getAttribute('data-title') || ('Audio #' + id)) : ('Audio #' + id);
-    }
-
-    function renderSelectedList(items, listEl, emptyEl, badgeType, onMoveUp, onMoveDown, onRemove) {
-      if (!listEl || !emptyEl) return;
-      listEl.innerHTML = '';
-      if (items.length === 0) {
-        emptyEl.style.display = 'flex';
-        listEl.style.display = 'none';
-        return;
-      }
-      emptyEl.style.display = 'none';
-      listEl.style.display = 'flex';
-
-      items.forEach(function(item, idx) {
-        var row = document.createElement('div');
-        row.className = 'bpm-selected-item';
-
-        var left = document.createElement('div');
-        left.style.cssText = 'display:flex; align-items:center; gap:0.55rem; min-width:0; flex:1;';
-
-        var badge = document.createElement('span');
-        badge.className = 'bpm-selected-badge ' + badgeType;
-        badge.textContent = String(idx + 1);
-
-        var nameSpan = document.createElement('span');
-        nameSpan.className = 'bpm-selected-name';
-        nameSpan.title = item.title;
-        nameSpan.textContent = item.title;
-
-        left.appendChild(badge);
-        left.appendChild(nameSpan);
-
-        var actions = document.createElement('div');
-        actions.className = 'bpm-selected-actions';
-
-        if (idx > 0) {
-          var upBtn = document.createElement('button');
-          upBtn.type = 'button';
-          upBtn.className = 'bp-action-btn';
-          upBtn.title = 'Pindah ke atas';
-          upBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>';
-          upBtn.addEventListener('click', function() { onMoveUp(idx); });
-          actions.appendChild(upBtn);
-        }
-
-        if (idx < items.length - 1) {
-          var downBtn = document.createElement('button');
-          downBtn.type = 'button';
-          downBtn.className = 'bp-action-btn';
-          downBtn.title = 'Pindah ke bawah';
-          downBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
-          downBtn.addEventListener('click', function() { onMoveDown(idx); });
-          actions.appendChild(downBtn);
-        }
-
-        var rmBtn = document.createElement('button');
-        rmBtn.type = 'button';
-        rmBtn.className = 'bp-action-btn bp-remove-btn';
-        rmBtn.title = 'Hapus dari urutan';
-        rmBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-        rmBtn.addEventListener('click', function() { onRemove(item.id); });
-        actions.appendChild(rmBtn);
-
-        row.appendChild(left);
-        row.appendChild(actions);
-        listEl.appendChild(row);
-      });
     }
 
     function syncMuxingState() {
@@ -740,9 +662,13 @@ function escapeHtml(value) {
         label.classList.toggle('active', checked);
         var pill = label.querySelector('[data-order-pill]');
         if (pill) {
-          pill.style.display = checked ? 'inline-flex' : 'none';
-          pill.textContent = checked ? ('#' + orderNum) : '';
+          pill.hidden = !checked;
+          pill.textContent = checked ? String(orderNum) : '';
         }
+        label.querySelectorAll('.mux-move-btn').forEach(function(btn) {
+          var dir = Number(btn.getAttribute('data-move'));
+          btn.disabled = !checked || (dir < 0 && orderNum === 1) || (dir > 0 && orderNum === selectedVideos.length);
+        });
       });
 
       muxModal.querySelectorAll('.bpm-audio-item').forEach(function(label) {
@@ -755,61 +681,17 @@ function escapeHtml(value) {
         label.classList.toggle('active', checked);
         var pill = label.querySelector('[data-order-pill]');
         if (pill) {
-          pill.style.display = checked ? 'inline-flex' : 'none';
-          pill.textContent = checked ? ('#' + orderNum) : '';
+          pill.hidden = !checked;
+          pill.textContent = checked ? String(orderNum) : '';
         }
+        label.querySelectorAll('.mux-move-btn').forEach(function(btn) {
+          var dir = Number(btn.getAttribute('data-move'));
+          btn.disabled = !checked || (dir < 0 && orderNum === 1) || (dir > 0 && orderNum === selectedAudios.length);
+        });
       });
 
       if (videoCountEl) videoCountEl.textContent = selectedVideos.length + ' dipilih';
-      if (selectedVideoCountEl) selectedVideoCountEl.textContent = selectedVideos.length + ' video';
       if (audioCountEl) audioCountEl.textContent = selectedAudios.length + ' dipilih';
-      if (selectedAudioCountEl) selectedAudioCountEl.textContent = selectedAudios.length + ' audio';
-
-      renderSelectedList(
-        selectedVideos,
-        videoSelectedListEl,
-        videoEmptyEl,
-        'video',
-        function(idx) {
-          var tmp = selectedVideos[idx - 1];
-          selectedVideos[idx - 1] = selectedVideos[idx];
-          selectedVideos[idx] = tmp;
-          syncMuxingState();
-        },
-        function(idx) {
-          var tmp = selectedVideos[idx + 1];
-          selectedVideos[idx + 1] = selectedVideos[idx];
-          selectedVideos[idx] = tmp;
-          syncMuxingState();
-        },
-        function(id) {
-          selectedVideos = selectedVideos.filter(function(v) { return Number(v.id) !== Number(id); });
-          syncMuxingState();
-        }
-      );
-
-      renderSelectedList(
-        selectedAudios,
-        audioSelectedListEl,
-        audioEmptyEl,
-        'audio',
-        function(idx) {
-          var tmp = selectedAudios[idx - 1];
-          selectedAudios[idx - 1] = selectedAudios[idx];
-          selectedAudios[idx] = tmp;
-          syncMuxingState();
-        },
-        function(idx) {
-          var tmp = selectedAudios[idx + 1];
-          selectedAudios[idx + 1] = selectedAudios[idx];
-          selectedAudios[idx] = tmp;
-          syncMuxingState();
-        },
-        function(id) {
-          selectedAudios = selectedAudios.filter(function(a) { return Number(a.id) !== Number(id); });
-          syncMuxingState();
-        }
-      );
 
       if (hiddenContainer) {
         hiddenContainer.innerHTML = '';
@@ -861,90 +743,41 @@ function escapeHtml(value) {
       });
     });
 
-    // Filtering functions
-    function filterVideoList() {
-      var q = (videoSearchEl ? videoSearchEl.value : '').toLowerCase().trim();
-      var fl = videoFolderEl ? videoFolderEl.value : 'all';
-      muxModal.querySelectorAll('.bpm-video-item').forEach(function(item) {
+    // Cari saja, hanya tampil bila daftar panjang (lihat markup).
+    function filterList(searchEl, itemSelector) {
+      var q = (searchEl ? searchEl.value : '').toLowerCase().trim();
+      muxModal.querySelectorAll(itemSelector).forEach(function(item) {
         var title = (item.getAttribute('data-title') || '').toLowerCase();
-        var itemFl = item.getAttribute('data-folder') || 'unfiled';
-        var matchQ = !q || title.includes(q);
-        var matchFl = fl === 'all' || String(itemFl) === String(fl);
-        item.style.display = (matchQ && matchFl) ? '' : 'none';
+        item.style.display = (!q || title.includes(q)) ? '' : 'none';
       });
     }
-
-    function filterAudioList() {
-      var q = (audioSearchEl ? audioSearchEl.value : '').toLowerCase().trim();
-      var fl = audioFolderEl ? audioFolderEl.value : 'all';
-      muxModal.querySelectorAll('.bpm-audio-item').forEach(function(item) {
-        var title = (item.getAttribute('data-title') || '').toLowerCase();
-        var itemFl = item.getAttribute('data-folder') || 'unfiled';
-        var matchQ = !q || title.includes(q);
-        var matchFl = fl === 'all' || String(itemFl) === String(fl);
-        item.style.display = (matchQ && matchFl) ? '' : 'none';
-      });
-    }
-
+    function filterVideoList() { filterList(videoSearchEl, '.bpm-video-item'); }
+    function filterAudioList() { filterList(audioSearchEl, '.bpm-audio-item'); }
     if (videoSearchEl) videoSearchEl.addEventListener('input', filterVideoList);
-    if (videoFolderEl) videoFolderEl.addEventListener('change', filterVideoList);
-
     if (audioSearchEl) audioSearchEl.addEventListener('input', filterAudioList);
-    if (audioFolderEl) audioFolderEl.addEventListener('change', filterAudioList);
 
-    // Select All visible videos toggle
-    if (btnSelectAllVideo) {
-      btnSelectAllVideo.addEventListener('click', function() {
-        var visibleItems = Array.from(muxModal.querySelectorAll('.bpm-video-item')).filter(function(el) {
-          return el.style.display !== 'none';
-        });
-        var allChecked = visibleItems.length > 0 && visibleItems.every(function(el) {
-          var cb = el.querySelector('.bpm-video-cb');
-          return cb && cb.checked;
-        });
-        visibleItems.forEach(function(el) {
-          var cb = el.querySelector('.bpm-video-cb');
+    // Naik/turun urutan langsung di baris terpilih.
+    function bindMoveButtons(itemSelector, cbSelector, getSelected) {
+      muxModal.querySelectorAll(itemSelector + ' .mux-move-btn').forEach(function(btn) {
+        btn.addEventListener('click', function(e) {
+          e.preventDefault();
+          e.stopPropagation();
+          var row = btn.closest(itemSelector);
+          var cb = row ? row.querySelector(cbSelector) : null;
           if (!cb) return;
-          var id = Number(cb.value);
-          var title = cb.getAttribute('data-title') || ('Video #' + id);
-          if (allChecked) {
-            selectedVideos = selectedVideos.filter(function(v) { return Number(v.id) !== id; });
-          } else {
-            if (!selectedVideos.some(function(v) { return Number(v.id) === id; })) {
-              selectedVideos.push({ id: id, title: title });
-            }
-          }
+          var selected = getSelected();
+          var idx = selected.findIndex(function(x) { return Number(x.id) === Number(cb.value); });
+          var target = idx + Number(btn.getAttribute('data-move'));
+          if (idx < 0 || target < 0 || target >= selected.length) return;
+          var tmp = selected[target];
+          selected[target] = selected[idx];
+          selected[idx] = tmp;
+          syncMuxingState();
         });
-        syncMuxingState();
       });
     }
-
-    // Select All visible audios toggle
-    if (btnSelectAllAudio) {
-      btnSelectAllAudio.addEventListener('click', function() {
-        var visibleItems = Array.from(muxModal.querySelectorAll('.bpm-audio-item')).filter(function(el) {
-          return el.style.display !== 'none';
-        });
-        var allChecked = visibleItems.length > 0 && visibleItems.every(function(el) {
-          var cb = el.querySelector('.bpm-audio-cb');
-          return cb && cb.checked;
-        });
-        visibleItems.forEach(function(el) {
-          var cb = el.querySelector('.bpm-audio-cb');
-          if (!cb) return;
-          var id = Number(cb.value);
-          var title = cb.getAttribute('data-title') || ('Audio #' + id);
-          if (allChecked) {
-            selectedAudios = selectedAudios.filter(function(a) { return Number(a.id) !== id; });
-          } else {
-            if (!selectedAudios.some(function(a) { return Number(a.id) === id; })) {
-              selectedAudios.push({ id: id, title: title });
-            }
-          }
-        });
-        syncMuxingState();
-      });
-    }
+    bindMoveButtons('.bpm-video-item', '.bpm-video-cb', function() { return selectedVideos; });
+    bindMoveButtons('.bpm-audio-item', '.bpm-audio-cb', function() { return selectedAudios; });
 
     function resetForCreate() {
       isEditingMuxing = false;
@@ -953,9 +786,7 @@ function escapeHtml(value) {
       if (submitBtnEl) submitBtnEl.textContent = 'Buat Playlist';
       if (nameInputEl) nameInputEl.value = '';
       if (videoSearchEl) videoSearchEl.value = '';
-      if (videoFolderEl) videoFolderEl.value = 'all';
       if (audioSearchEl) audioSearchEl.value = '';
-      if (audioFolderEl) audioFolderEl.value = 'all';
       selectedVideos = [];
       selectedAudios = [];
       filterVideoList();
@@ -994,9 +825,7 @@ function escapeHtml(value) {
 
 
             if (videoSearchEl) videoSearchEl.value = '';
-                  if (videoFolderEl) videoFolderEl.value = 'all';
             if (audioSearchEl) audioSearchEl.value = '';
-                  if (audioFolderEl) audioFolderEl.value = 'all';
             filterVideoList();
             filterAudioList();
 

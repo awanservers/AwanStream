@@ -132,7 +132,7 @@
       <h2>AI Integration Setup</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
     </header>
-    <form method="POST" action="/profile/ai-settings" style="margin: 0;">
+    <form method="POST" action="/profile/ai-settings" style="margin: 0;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body" style="display: flex; flex-direction: column; gap: 1rem;">
         <p class="muted small" style="margin: 0; line-height: 1.4;">
           Model <strong>Gemini (e.g. gemini/gemini-2.5-flash atau gemini-1.5-flash)</strong> sangat direkomendasikan karena mendukung input audio langsung secara native. Model lain seperti Claude/DeepSeek akan menggunakan fallback berbasis teks (judul/metadata lagu).

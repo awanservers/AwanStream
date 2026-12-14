@@ -3033,3 +3033,100 @@ dialog#new-playlist-muxing .bp-label {
 .notif-text { display: flex; flex-direction: column; min-width: 0; }
 .notif-title { font-size: 0.87rem; color: #e2e8f0; overflow-wrap: anywhere; }
 .notif-time { font-size: 0.76rem; color: #8b97a5; }
+
+/* UI CLEANUP 4: modal muxing daftar baris sederhana.
+   Alasan: pilihan adalah daftar, bukan kartu; satu hitungan per kolom,
+   urutan hidup di baris terpilih, keadaan kosong cukup satu pesan. */
+dialog#new-playlist-muxing { width: min(880px, calc(100vw - 32px)) !important; }
+dialog#new-playlist-muxing:has(.mux-missing) { width: min(520px, calc(100vw - 32px)) !important; }
+dialog#new-playlist-muxing .bp-modal-title { color: #f1f5f9 !important; font-size: 1.05rem !important; }
+dialog#new-playlist-muxing .bpm-header-sub { color: #94a3b8 !important; font-size: 0.85rem !important; margin: 2px 0 0 !important; }
+dialog#new-playlist-muxing .bp-form-group { margin-bottom: 18px !important; }
+dialog#new-playlist-muxing .bp-input-text {
+  background: #111a28 !important; border: 1px solid #263449 !important;
+  border-radius: 8px !important; padding: 0.6rem 0.8rem !important;
+}
+dialog#new-playlist-muxing .bp-input-text:focus {
+  border-color: #14b8a6 !important; outline: 2px solid rgba(20, 184, 166, 0.35) !important; outline-offset: 0 !important;
+}
+dialog#new-playlist-muxing .mux-columns {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 0;
+}
+dialog#new-playlist-muxing .mux-col { min-width: 0; padding-right: 22px; }
+dialog#new-playlist-muxing .mux-col + .mux-col {
+  border-left: 1px solid #233148; padding-left: 22px; padding-right: 0;
+}
+@media (max-width: 720px) {
+  dialog#new-playlist-muxing .mux-columns { grid-template-columns: 1fr; }
+  dialog#new-playlist-muxing .mux-col { padding-right: 0; }
+  dialog#new-playlist-muxing .mux-col + .mux-col {
+    border-left: none; border-top: 1px solid #233148;
+    padding-left: 0; padding-top: 16px; margin-top: 16px;
+  }
+}
+dialog#new-playlist-muxing .mux-col-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px;
+}
+dialog#new-playlist-muxing .mux-col-head h3 {
+  margin: 0; font-size: 0.92rem; font-weight: 650; color: #e2e8f0;
+}
+dialog#new-playlist-muxing .mux-count { font-size: 0.8rem; color: #5eead4; white-space: nowrap; }
+dialog#new-playlist-muxing .mux-search {
+  width: 100%; box-sizing: border-box; margin-bottom: 8px;
+  background: #111a28; border: 1px solid #263449; border-radius: 8px;
+  padding: 0.5rem 0.75rem; font-size: 0.87rem; color: #f1f5f9;
+}
+dialog#new-playlist-muxing .mux-search:focus {
+  border-color: #14b8a6; outline: 2px solid rgba(20, 184, 166, 0.35); outline-offset: 0;
+}
+dialog#new-playlist-muxing .mux-list { max-height: 320px; overflow-y: auto; margin: 0 -8px; padding: 0 8px; }
+dialog#new-playlist-muxing .mux-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 8px; border-radius: 8px; cursor: pointer; min-height: 44px; box-sizing: border-box;
+}
+dialog#new-playlist-muxing .mux-row:hover { background: rgba(148, 163, 184, 0.08); }
+dialog#new-playlist-muxing .mux-row.active { background: rgba(20, 184, 166, 0.1); }
+dialog#new-playlist-muxing .mux-row:focus-within { outline: 2px solid rgba(45, 212, 191, 0.6); outline-offset: -2px; }
+dialog#new-playlist-muxing .mux-checkbox {
+  width: 16px; height: 16px; flex: none; accent-color: #14b8a6; cursor: pointer; margin: 0;
+}
+dialog#new-playlist-muxing .mux-thumb {
+  width: 56px; height: 32px; flex: none; border-radius: 6px; object-fit: cover; background: #0b1220;
+}
+dialog#new-playlist-muxing .mux-thumb-icon {
+  display: inline-flex; align-items: center; justify-content: center; color: #64748b;
+}
+dialog#new-playlist-muxing .mux-row.active .mux-thumb-icon { color: #2dd4bf; }
+dialog#new-playlist-muxing .mux-row-name {
+  flex: 1; min-width: 0; font-size: 0.88rem; color: #e2e8f0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+dialog#new-playlist-muxing .mux-row-dur {
+  font-size: 0.78rem; color: #8b97a5; font-variant-numeric: tabular-nums; flex: none;
+}
+dialog#new-playlist-muxing .mux-order {
+  flex: none; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 10px; background: #0d9488; color: #fff;
+  font-size: 0.72rem; font-weight: 700; line-height: 20px; text-align: center;
+}
+dialog#new-playlist-muxing .mux-move { display: none; flex: none; gap: 2px; }
+dialog#new-playlist-muxing .mux-row.active .mux-move { display: inline-flex; }
+dialog#new-playlist-muxing .mux-move-btn {
+  width: 26px; height: 26px; padding: 0; border: none; border-radius: 6px;
+  background: transparent; color: #94a3b8; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+dialog#new-playlist-muxing .mux-move-btn:hover:not(:disabled) { background: rgba(20, 184, 166, 0.18); color: #5eead4; }
+dialog#new-playlist-muxing .mux-move-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+dialog#new-playlist-muxing .mux-move-btn:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 1px; }
+dialog#new-playlist-muxing .mux-missing { padding: 4px 0 8px; }
+dialog#new-playlist-muxing .mux-missing-title { margin: 0 0 4px; font-size: 0.95rem; font-weight: 650; color: #e2e8f0; }
+dialog#new-playlist-muxing .mux-missing-text { margin: 0 0 14px; font-size: 0.87rem; color: #94a3b8; }
+dialog#new-playlist-muxing .mux-missing-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+dialog#new-playlist-muxing .mux-upload-btn {
+  display: inline-flex; align-items: center; min-height: 40px; padding: 0 16px;
+  border-radius: 8px; background: #0d9488; color: #fff;
+  font-size: 0.87rem; font-weight: 600; text-decoration: none; cursor: pointer;
+}
+dialog#new-playlist-muxing .mux-upload-btn:hover { background: #0f766e; }
+dialog#new-playlist-muxing .mux-upload-btn:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 2px; }

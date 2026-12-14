@@ -215,7 +215,7 @@
       </div>
     </header>
 
-    <form method="POST" action="/streams" id="form-start-manual">
+    <form method="POST" action="/streams" id="form-start-manual"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <input type="hidden" name="start_now" value="1">
       <input type="hidden" name="re_encode" value="0">
       <input type="hidden" name="source_type" id="sh-source-type-val" value="video">

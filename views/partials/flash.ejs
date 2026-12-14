@@ -4,7 +4,7 @@
       Swal.fire({
         icon: 'error',
         title: 'Gagal',
-        text: '<%= error %>',
+        text: <%- JSON.stringify(String(error)).replace(/</g, '\\u003c') %>,
         confirmButtonColor: '#e5484d',
         background: '#161b2c',
         color: '#f0f3f8'
@@ -18,7 +18,7 @@
       Swal.fire({
         icon: 'success',
         title: 'Berhasil',
-        text: '<%= notice %>',
+        text: <%- JSON.stringify(String(notice)).replace(/</g, '\\u003c') %>,
         confirmButtonColor: '#4f8cff',
         background: '#161b2c',
         color: '#f0f3f8',

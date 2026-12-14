@@ -3,6 +3,7 @@ const bcrypt = require('bcryptjs');
 const { db } = require('../db');
 const { hasAnyUser, sessionUser } = require('../auth');
 const rateLimit = require('../rateLimit');
+const { audit } = require('../audit');
 
 const router = express.Router();
 
@@ -116,11 +117,13 @@ router.post('/login', loginLimiter, (req, res) => {
     req.session.userId = user.id;
     req.session.username = user.username;
     req.session.sessionVersion = user.session_version ?? 0;
+    audit(req, 'login.success', user.username);
     res.redirect('/');
   });
 });
 
 router.post('/logout', (req, res) => {
+  audit(req, 'logout');
   req.session.destroy(() => res.redirect('/login'));
 });
 

@@ -47,6 +47,7 @@ const imageUpload = multer({
 const express = require('express');
 const diskCheck = require('../diskCheck');
 const { db } = require('../db');
+const { safeRedirectPath, refererPath } = require('../inputUtils');
 
 const router = express.Router();
 
@@ -517,7 +518,7 @@ router.post('/:id/settings', (req, res) => {
   const vals = Object.values(updates);
   vals.push(id);
   db.prepare(`UPDATE playlists SET ${sets} WHERE id=?`).run(...vals);
-  const back = req.headers.referer || '/playlists';
+  const back = refererPath(req, '/playlists');
   res.redirect(back.includes('?') ? back + '&notice=Settings+saved' : back + '?notice=Settings+saved');
 });
 
@@ -567,7 +568,7 @@ router.post('/:id/delete', (req, res) => {
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
     return res.json({ ok: true });
   }
-  const back = req.body.redirect || `/playlists?type=${encodeURIComponent(type)}`;
+  const back = safeRedirectPath(req.body.redirect, `/playlists?type=${encodeURIComponent(type)}`);
   res.redirect(back + (back.includes('?') ? '&' : '?') + 'notice=Playlist+deleted');
 });
 
@@ -717,10 +718,15 @@ router.get('/:id/titles/export', (req, res) => {
   const items = db.prepare('SELECT title, description, tags FROM playlist_title_items WHERE playlist_id=? ORDER BY position ASC, id ASC').all(playlistId);
 
   const csvRows = ['Judul,Deskripsi,Tags'];
+  const csvCell = (v) => {
+    let t = String(v || '');
+    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; // CSV formula injection guard
+    return '"' + t.replace(/"/g, '""') + '"';
+  };
   items.forEach(it => {
-    const safeT = '"' + (it.title || '').replace(/"/g, '""') + '"';
-    const safeD = '"' + (it.description || '').replace(/"/g, '""') + '"';
-    const safeTg = '"' + (it.tags || '').replace(/"/g, '""') + '"';
+    const safeT = csvCell(it.title);
+    const safeD = csvCell(it.description);
+    const safeTg = csvCell(it.tags);
     csvRows.push(`${safeT},${safeD},${safeTg}`);
   });
 

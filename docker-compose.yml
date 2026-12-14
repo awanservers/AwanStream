@@ -11,8 +11,16 @@ services:
     # One PORT variable drives host port, container port, and the
     # healthcheck together, so changing it in .env cannot break the
     # mapping (previously the container side stayed fixed).
+    # Default bind localhost only: panel tidak terekspos ke LAN/WAN,
+    # akses lewat tunnel/reverse proxy di host yang sama. Untuk akses
+    # langsung dari jaringan lokal set BIND=0.0.0.0 di .env (sadar risiko:
+    # HTTP tanpa TLS, hanya jaringan tepercaya).
     ports:
-      - "${PORT:-8080}:${PORT:-8080}"
+      - "${BIND:-127.0.0.1}:${PORT:-8080}:${PORT:-8080}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     env_file: .env
     environment:
       NODE_ENV: production

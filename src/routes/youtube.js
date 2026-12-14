@@ -1,3 +1,4 @@
+const { audit } = require('../audit');
 const express = require('express');
 const crypto = require('crypto');
 const youtubeManager = require('../youtubeManager');
@@ -85,6 +86,7 @@ router.get('/callback', async (req, res) => {
 });
 
 router.post('/disconnect/:id?', async (req, res) => {
+  audit(req, 'youtube.disconnect', 'id=' + (req.params.id || 'all'));
   try {
     const targetId = req.params.id || req.body.id || null;
     const result = await youtubeManager.disconnect(targetId);

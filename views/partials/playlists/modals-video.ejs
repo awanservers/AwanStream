@@ -7,7 +7,7 @@
       <h2>Buat Playlist Baru</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" action="/playlists">
+    <form method="POST" action="/playlists"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <input type="hidden" name="type" value="<%= _type %>" />
       <div class="modal-body">
         <label class="full">Nama Playlist
@@ -42,7 +42,7 @@
       <h2>Pengaturan Playlist</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" id="edit-playlist-form">
+    <form method="POST" id="edit-playlist-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body">
         <label class="full">Nama Playlist
           <input type="text" name="name" id="edit-playlist-name" required />

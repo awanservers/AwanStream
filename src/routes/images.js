@@ -59,7 +59,7 @@ const upload = multer({
 function probeImageDimensions(filePath) {
   try {
     const res = spawnSync('ffprobe', [
-      '-v', 'error',
+      '-v', 'error', '-protocol_whitelist', 'file',
       '-select_streams', 'v:0',
       '-show_entries', 'stream=width,height',
       '-of', 'csv=s=x:p=0',
