@@ -625,9 +625,6 @@ function escapeHtml(value) {
     var modalTitleEl = document.getElementById('bpm-modal-title');
     var submitBtnEl = document.getElementById('bpm-submit-btn');
     var nameInputEl = document.getElementById('bpm-playlist-name');
-    var loopInputEl = document.getElementById('bpm-loop-input');
-    var shuffleInputEl = document.getElementById('bpm-shuffle-input');
-    var modeButtons = muxModal.querySelectorAll('[data-mux-mode]');
     var hiddenContainer = document.getElementById('bpm-hidden-inputs');
 
     var videoCountEl = document.getElementById('bpm-video-count');
@@ -635,7 +632,6 @@ function escapeHtml(value) {
     var videoEmptyEl = document.getElementById('bpm-video-empty');
     var videoSelectedListEl = document.getElementById('bpm-video-selected-list');
     var videoSearchEl = document.getElementById('bpm-video-search');
-    var videoStatusEl = document.getElementById('bpm-video-status');
     var videoFolderEl = document.getElementById('bpm-video-folder');
     var btnSelectAllVideo = document.getElementById('bpm-btn-select-all-video');
 
@@ -644,35 +640,12 @@ function escapeHtml(value) {
     var audioEmptyEl = document.getElementById('bpm-audio-empty');
     var audioSelectedListEl = document.getElementById('bpm-audio-selected-list');
     var audioSearchEl = document.getElementById('bpm-audio-search');
-    var audioStatusEl = document.getElementById('bpm-audio-status');
     var audioFolderEl = document.getElementById('bpm-audio-folder');
     var btnSelectAllAudio = document.getElementById('bpm-btn-select-all-audio');
 
     var selectedVideos = []; // [{ id: number, title: string }]
     var selectedAudios = []; // [{ id: number, title: string }]
     var isEditingMuxing = false;
-
-    function setMuxMode(mode) {
-      modeButtons.forEach(function(btn) {
-        btn.classList.toggle('active', btn.getAttribute('data-mux-mode') === mode);
-      });
-      if (mode === 'shuffle') {
-        if (loopInputEl) loopInputEl.value = '1';
-        if (shuffleInputEl) shuffleInputEl.value = '1';
-      } else if (mode === 'once') {
-        if (loopInputEl) loopInputEl.value = '0';
-        if (shuffleInputEl) shuffleInputEl.value = '0';
-      } else {
-        if (loopInputEl) loopInputEl.value = '1';
-        if (shuffleInputEl) shuffleInputEl.value = '0';
-      }
-    }
-
-    modeButtons.forEach(function(btn) {
-      btn.addEventListener('click', function() {
-        setMuxMode(btn.getAttribute('data-mux-mode') || 'loop');
-      });
-    });
 
     function getVideoTitleById(id) {
       var cb = muxModal.querySelector('.bpm-video-cb[value="' + id + '"]');
@@ -891,40 +864,32 @@ function escapeHtml(value) {
     // Filtering functions
     function filterVideoList() {
       var q = (videoSearchEl ? videoSearchEl.value : '').toLowerCase().trim();
-      var st = videoStatusEl ? videoStatusEl.value : 'all';
       var fl = videoFolderEl ? videoFolderEl.value : 'all';
       muxModal.querySelectorAll('.bpm-video-item').forEach(function(item) {
         var title = (item.getAttribute('data-title') || '').toLowerCase();
-        var itemSt = item.getAttribute('data-status') || 'ready';
         var itemFl = item.getAttribute('data-folder') || 'unfiled';
         var matchQ = !q || title.includes(q);
-        var matchSt = st === 'all' || itemSt === st;
         var matchFl = fl === 'all' || String(itemFl) === String(fl);
-        item.style.display = (matchQ && matchSt && matchFl) ? '' : 'none';
+        item.style.display = (matchQ && matchFl) ? '' : 'none';
       });
     }
 
     function filterAudioList() {
       var q = (audioSearchEl ? audioSearchEl.value : '').toLowerCase().trim();
-      var st = audioStatusEl ? audioStatusEl.value : 'all';
       var fl = audioFolderEl ? audioFolderEl.value : 'all';
       muxModal.querySelectorAll('.bpm-audio-item').forEach(function(item) {
         var title = (item.getAttribute('data-title') || '').toLowerCase();
-        var itemSt = item.getAttribute('data-status') || 'uploaded';
         var itemFl = item.getAttribute('data-folder') || 'unfiled';
         var matchQ = !q || title.includes(q);
-        var matchSt = st === 'all' || itemSt === st || (st === 'ready' && itemSt === 'uploaded');
         var matchFl = fl === 'all' || String(itemFl) === String(fl);
-        item.style.display = (matchQ && matchSt && matchFl) ? '' : 'none';
+        item.style.display = (matchQ && matchFl) ? '' : 'none';
       });
     }
 
     if (videoSearchEl) videoSearchEl.addEventListener('input', filterVideoList);
-    if (videoStatusEl) videoStatusEl.addEventListener('change', filterVideoList);
     if (videoFolderEl) videoFolderEl.addEventListener('change', filterVideoList);
 
     if (audioSearchEl) audioSearchEl.addEventListener('input', filterAudioList);
-    if (audioStatusEl) audioStatusEl.addEventListener('change', filterAudioList);
     if (audioFolderEl) audioFolderEl.addEventListener('change', filterAudioList);
 
     // Select All visible videos toggle
@@ -987,12 +952,9 @@ function escapeHtml(value) {
       if (modalTitleEl) modalTitleEl.textContent = 'Buat Playlist Muxing';
       if (submitBtnEl) submitBtnEl.textContent = 'Buat Playlist';
       if (nameInputEl) nameInputEl.value = '';
-      setMuxMode('loop');
       if (videoSearchEl) videoSearchEl.value = '';
-      if (videoStatusEl) videoStatusEl.value = 'all';
       if (videoFolderEl) videoFolderEl.value = 'all';
       if (audioSearchEl) audioSearchEl.value = '';
-      if (audioStatusEl) audioStatusEl.value = 'all';
       if (audioFolderEl) audioFolderEl.value = 'all';
       selectedVideos = [];
       selectedAudios = [];
@@ -1030,18 +992,11 @@ function escapeHtml(value) {
             if (submitBtnEl) submitBtnEl.textContent = 'Simpan Perubahan';
             if (nameInputEl) nameInputEl.value = (data.playlist && data.playlist.name) ? data.playlist.name : '';
 
-            var pLoop = data.playlist ? Number(data.playlist.loop_playlist) : 1;
-            var pShuffle = data.playlist ? Number(data.playlist.shuffle) : 0;
-            if (!pLoop) setMuxMode('once');
-            else if (pShuffle) setMuxMode('shuffle');
-            else setMuxMode('loop');
 
             if (videoSearchEl) videoSearchEl.value = '';
-            if (videoStatusEl) videoStatusEl.value = 'all';
-            if (videoFolderEl) videoFolderEl.value = 'all';
+                  if (videoFolderEl) videoFolderEl.value = 'all';
             if (audioSearchEl) audioSearchEl.value = '';
-            if (audioStatusEl) audioStatusEl.value = 'all';
-            if (audioFolderEl) audioFolderEl.value = 'all';
+                  if (audioFolderEl) audioFolderEl.value = 'all';
             filterVideoList();
             filterAudioList();
 

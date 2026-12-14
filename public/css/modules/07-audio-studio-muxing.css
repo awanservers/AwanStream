@@ -2941,3 +2941,48 @@ dialog#new-playlist-muxing .bpm-btn-submit:hover {
   color: #5eead4 !important;
   border-color: rgba(20, 184, 166, 0.4) !important;
 }
+
+/* UI CLEANUP 3: modal muxing tanpa kotak-dalam-kotak.
+   Alasan: kolom bukan kartu, pemisah cukup garis tipis dan ruang;
+   daftar dan terpilih tidak perlu dua kotak kosong bertumpuk. */
+dialog#new-playlist-muxing .bp-columns-grid { gap: 0 !important; }
+dialog#new-playlist-muxing .bpm-column-card {
+  background: transparent !important; border: none !important;
+  border-radius: 0 !important; padding: 2px 22px 2px 0 !important;
+}
+dialog#new-playlist-muxing .bp-col-right {
+  border-left: 1px solid #233148 !important; padding: 2px 0 2px 22px !important;
+}
+@media (max-width: 820px) {
+  dialog#new-playlist-muxing .bpm-column-card { padding: 2px 0 !important; }
+  dialog#new-playlist-muxing .bp-col-right {
+    border-left: none !important; border-top: 1px solid #233148 !important;
+    padding: 14px 0 2px !important; margin-top: 14px !important;
+  }
+}
+dialog#new-playlist-muxing .bpm-list-box {
+  height: auto !important; min-height: 84px !important; max-height: 218px !important;
+  background: #111a28 !important;
+}
+dialog#new-playlist-muxing .bp-video-list-empty {
+  padding: 26px 10px !important; text-align: center !important;
+  color: #64748b !important; font-size: 0.82rem !important;
+}
+dialog#new-playlist-muxing .bpm-video-selected-box,
+dialog#new-playlist-muxing .bpm-audio-selected-box {
+  height: auto !important; min-height: 0 !important; max-height: 150px !important;
+  background: transparent !important; border: none !important;
+  padding: 0 !important; overflow-y: auto !important;
+}
+dialog#new-playlist-muxing .bpm-selected-empty {
+  height: auto !important; flex-direction: row !important;
+  justify-content: flex-start !important; text-align: left !important;
+  padding: 2px 0 !important; font-size: 0.8rem !important;
+}
+dialog#new-playlist-muxing .bpm-selected-header { margin-top: 12px !important; }
+dialog#new-playlist-muxing .bpm-label-video,
+dialog#new-playlist-muxing .bpm-label-audio { font-size: 0.92rem !important; }
+dialog#new-playlist-muxing .bp-label {
+  text-transform: none !important; letter-spacing: 0 !important;
+  font-size: 0.82rem !important; color: #cbd5e1 !important;
+}

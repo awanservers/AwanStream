@@ -9,6 +9,11 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.13] - 2026-12-14
+
+### Changed
+- Modal Buat/Edit Playlist Muxing: pilihan Mode Urutan Audio dihapus (pengaturan urutan di menu Live; playlist baru default loop urut, edit mempertahankan nilai lama), nama playlist full width, kolom Pilih Video/Audio tanpa kartu bertumpuk, filter status dibuang, area terpilih ringkas tanpa kotak kosong kedua.
+
 ## [0.2.12] - 2026-12-14
 ### Changed
 - Sisa warna pink/indigo di pola cepat dan badge pill playlist disamakan teal.
