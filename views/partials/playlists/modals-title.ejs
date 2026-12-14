@@ -1,104 +1,83 @@
-<!-- ── Dialog Edit Nama Grup Judul ── -->
-<dialog id="edit-title-group-dialog" class="modal modal-title-dialog">
-  <div class="modal-card title-modal-card">
-    <header class="modal-header title-modal-header">
-      <div class="title-modal-header-left">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="title-modal-icon">
-          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
-        </svg>
-        <h2 class="title-modal-title">Edit Nama Grup</h2>
+<!-- Modal: Edit Nama Grup Judul -->
+<dialog id="edit-title-group-dialog" class="modal pl-modal">
+  <div class="modal-card">
+    <header class="bp-modal-header">
+      <div class="bpm-header-titles">
+        <h2 class="bp-modal-title">Edit Nama Grup</h2>
+        <p class="bpm-header-sub">Kumpulan judul yang dipakai bergantian saat live.</p>
       </div>
-      <button type="button" class="modal-close title-modal-close" data-close-modal aria-label="Close">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="18" y1="6" x2="6" y2="18"></line>
-          <line x1="6" y1="6" x2="18" y2="18"></line>
-        </svg>
+      <button type="button" class="bp-close-btn" data-close-modal aria-label="Tutup" title="Tutup">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </header>
     <form method="POST" action="" id="form-edit-title-group"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
-      <div class="modal-body title-modal-body">
-        <div class="title-form-field">
-          <div class="title-field-header">
-            <label for="edit-title-group-name" class="title-field-label">NAMA GRUP PLAYLIST JUDUL</label>
-          </div>
-          <input type="text" id="edit-title-group-name" name="name" required placeholder="Contoh: Velsa 06" class="title-modal-input title-input-text" />
+      <div class="bp-modal-body">
+        <div class="bp-form-group">
+          <label class="bp-label" for="edit-title-group-name">Nama grup playlist judul</label>
+          <input type="text" id="edit-title-group-name" name="name" class="bp-input-text" required placeholder="Contoh: Velsa 06" autocomplete="off" />
         </div>
       </div>
-      <footer class="modal-footer title-modal-footer">
-        <button type="button" class="title-btn-cancel" data-close-modal>Batal</button>
-        <button type="submit" class="title-btn-submit">Simpan</button>
+      <footer class="bp-modal-footer">
+        <button type="button" class="bp-btn-cancel" data-close-modal>Batal</button>
+        <button type="submit" class="bpm-btn-submit">Simpan</button>
       </footer>
     </form>
   </div>
 </dialog>
 
-<!-- ── Modal Buat Playlist Judul ── -->
-<dialog id="new-playlist-title" class="modal modal-title-dialog">
-  <div class="modal-card title-modal-card">
-    <header class="modal-header title-modal-header">
-      <div class="title-modal-header-left">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="title-modal-icon">
-          <line x1="12" y1="5" x2="12" y2="19"></line>
-          <line x1="5" y1="12" x2="19" y2="12"></line>
-        </svg>
-        <h2 class="title-modal-title">Buat Playlist Judul</h2>
+<!-- Modal: Buat Playlist Judul -->
+<dialog id="new-playlist-title" class="modal pl-modal">
+  <div class="modal-card">
+    <header class="bp-modal-header">
+      <div class="bpm-header-titles">
+        <h2 class="bp-modal-title">Buat Playlist Judul</h2>
+        <p class="bpm-header-sub">Kumpulan judul yang dipakai bergantian saat live.</p>
       </div>
-      <button type="button" class="modal-close title-modal-close" data-close-modal aria-label="Close">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="18" y1="6" x2="6" y2="18"></line>
-          <line x1="6" y1="6" x2="18" y2="18"></line>
-        </svg>
+      <button type="button" class="bp-close-btn" data-close-modal aria-label="Tutup" title="Tutup">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </header>
     <form method="POST" action="/playlists"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <input type="hidden" name="type" value="title">
-      <div class="modal-body title-modal-body">
-        <div class="title-form-field">
-          <div class="title-field-header">
-            <label for="input-playlist-title-name" class="title-field-label">NAMA PLAYLIST</label>
-          </div>
-          <input type="text" id="input-playlist-title-name" name="name" required placeholder="Contoh: Musik Santai" class="title-modal-input title-input-text" />
+      <div class="bp-modal-body">
+        <div class="bp-form-group">
+          <label class="bp-label" for="input-playlist-title-name">Nama playlist</label>
+          <input type="text" id="input-playlist-title-name" name="name" class="bp-input-text" required placeholder="Contoh: Musik Santai" autocomplete="off" />
         </div>
-        <div class="title-callout-info">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="title-callout-icon"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-          <div class="title-callout-text">
-            Setelah grup dibuat, Anda dapat menambahkan daftar judul video secara manual atau import dari file CSV/TXT.
-          </div>
-        </div>
+        <p class="pl-modal-note">Setelah grup dibuat, Anda dapat menambahkan daftar judul video secara manual atau import dari file CSV/TXT.</p>
       </div>
-      <footer class="modal-footer title-modal-footer">
-        <button type="button" class="title-btn-cancel" data-close-modal>Batal</button>
-        <button type="submit" class="title-btn-submit">Buat</button>
+      <footer class="bp-modal-footer">
+        <button type="button" class="bp-btn-cancel" data-close-modal>Batal</button>
+        <button type="submit" class="bpm-btn-submit">Buat Playlist</button>
       </footer>
     </form>
   </div>
 </dialog>
 
-<!-- ── Modal Tambah/Edit Judul Manual (Exact StreamHib Match) ── -->
+<!-- Modal: Tambah/Edit Judul Manual -->
 <dialog id="new-title-manual" class="modal modal-title-dialog">
   <div class="modal-card title-modal-card">
     <header class="modal-header title-modal-header">
       <div class="title-modal-header-left">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="title-modal-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="title-modal-icon" aria-hidden="true">
           <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
           <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
         </svg>
         <h2 class="title-modal-title" id="title-manual-modal-heading">Tambah Judul Manual</h2>
       </div>
-      <button type="button" class="modal-close title-modal-close" data-close-modal aria-label="Close">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <button type="button" class="modal-close title-modal-close" data-close-modal aria-label="Tutup">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="18" y1="6" x2="6" y2="18"></line>
           <line x1="6" y1="6" x2="18" y2="18"></line>
         </svg>
       </button>
     </header>
-    <form method="POST" action="<%= typeof selectedGroup !== 'undefined' && selectedGroup ? '/playlists/' + selectedGroup.id + '/titles' : '' %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>" id="form-title-manual">
+    <form method="POST" action="<%= typeof selectedGroup !== 'undefined' && selectedGroup ? '/playlists/' + selectedGroup.id + '/titles' : '' %>" id="form-title-manual"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body title-modal-body">
         <!-- Judul Video -->
         <div class="title-form-field">
           <div class="title-field-header">
-            <label for="input-title-text" class="title-field-label">ISI JUDUL *</label>
+            <label for="input-title-text" class="title-field-label">Isi judul *</label>
             <span class="title-char-counter" id="counter-title">0/100</span>
           </div>
           <textarea id="input-title-text" name="title" required maxlength="100" placeholder="Masukkan judul video di sini..." class="title-modal-textarea title-input-text" rows="3" style="height: 74px; resize: none;"></textarea>
@@ -107,7 +86,7 @@
         <!-- Deskripsi -->
         <div class="title-form-field">
           <div class="title-field-header">
-            <label for="input-desc-text" class="title-field-label">DESKRIPSI (OPSIONAL)</label>
+            <label for="input-desc-text" class="title-field-label">Deskripsi (opsional)</label>
             <span class="title-char-counter" id="counter-desc">0/5000</span>
           </div>
           <textarea id="input-desc-text" name="description" maxlength="5000" rows="4" placeholder="Deskripsi khusus untuk judul ini..." class="title-modal-textarea title-textarea" style="height: 96px; resize: none;"></textarea>
@@ -116,7 +95,7 @@
         <!-- Tags -->
         <div class="title-form-field">
           <div class="title-field-header">
-            <label for="input-tags-text" class="title-field-label">TAGS (OPSIONAL)</label>
+            <label for="input-tags-text" class="title-field-label">Tags (opsional)</label>
             <span class="title-char-counter" id="counter-tags">0/500</span>
           </div>
           <input type="text" id="input-tags-text" name="tags" maxlength="500" placeholder="tag1, tag2, tag3" class="title-modal-input title-input-text" />
@@ -130,35 +109,35 @@
   </div>
 </dialog>
 
-<!-- ── Modal Import Judul CSV/TXT ── -->
+<!-- Modal: Import Judul CSV/TXT -->
 <dialog id="import-titles-modal" class="modal modal-title-dialog">
   <div class="modal-card title-modal-card">
     <header class="modal-header title-modal-header">
       <div class="title-modal-header-left">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="title-modal-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="title-modal-icon" aria-hidden="true">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
           <polyline points="17 8 12 3 7 8"></polyline>
           <line x1="12" y1="3" x2="12" y2="15"></line>
         </svg>
         <h2 class="title-modal-title">Import Judul Video</h2>
       </div>
-      <button type="button" class="modal-close title-modal-close" data-close-modal aria-label="Close">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <button type="button" class="modal-close title-modal-close" data-close-modal aria-label="Tutup">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="18" y1="6" x2="6" y2="18"></line>
           <line x1="6" y1="6" x2="18" y2="18"></line>
         </svg>
       </button>
     </header>
-    <form method="POST" action="<%= typeof selectedGroup !== 'undefined' && selectedGroup ? '/playlists/' + selectedGroup.id + '/titles/import' : '' %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>" enctype="multipart/form-data">
+    <form method="POST" action="<%= typeof selectedGroup !== 'undefined' && selectedGroup ? '/playlists/' + selectedGroup.id + '/titles/import' : '' %>" enctype="multipart/form-data"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body title-modal-body">
         <div class="title-form-field">
           <div class="title-field-header">
-            <label class="title-field-label">PILIH FILE (.CSV ATAU .TXT)</label>
+            <label class="title-field-label">Pilih file (.csv atau .txt)</label>
           </div>
           <input type="file" name="file" accept=".csv,.txt" required class="title-input-file" />
         </div>
         <div class="title-callout-info">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="title-callout-icon"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="title-callout-icon" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
           <div class="title-callout-text">
             Format file harus memiliki header kolom: <strong>title</strong>, <strong>description</strong>, <strong>tags</strong>. Gunakan tombol <em>Template ∨</em> untuk mengunduh template CSV resmi.
           </div>
@@ -171,4 +150,3 @@
     </form>
   </div>
 </dialog>
-

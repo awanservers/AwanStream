@@ -160,112 +160,52 @@
     <button type="button" class="btn-asset-action btn-asset-primary" data-open-modal="upload">Upload Video</button>
   </div>
 <% } else { %>
-  <!-- Grid View: Persis 100% Seperti Gambar Referensi User -->
-  <div id="asset-grid-view" class="asset-video-grid">
+  <!-- Grid View -->
+  <div id="asset-grid-view" class="asset-video-grid asset-card-grid">
     <% videos.forEach(v => { %>
       <%
-        const sizeMb = v.size_bytes ? (v.size_bytes / (1024*1024)).toFixed(2) + ' MB' : '0.00 MB';
-        const resStr = v.src_height ? v.src_height + 'p' : '1080p';
-        let bitrateStr = '—';
-        if (v.duration_seconds > 0 && v.size_bytes > 0) {
-          const k = Math.round((v.size_bytes * 8) / v.duration_seconds / 1000);
-          bitrateStr = k + ' k';
-        } else if (v.src_height >= 1080) {
-          bitrateStr = '7377 k';
-        } else if (v.src_height) {
-          bitrateStr = '4500 k';
-        } else {
-          bitrateStr = '5861 k';
-        }
+        const sizeStr = !v.size_bytes ? '' : v.size_bytes < 1024*1024 ? Math.max(1, Math.round(v.size_bytes/1024)) + ' KB' : v.size_bytes < 1024*1024*1024 ? (v.size_bytes/(1024*1024)).toFixed(1) + ' MB' : (v.size_bytes/(1024*1024*1024)).toFixed(2) + ' GB';
+        const durSec = Math.round(v.duration_seconds || 0);
+        const durStr = durSec > 0 ? (Math.floor(durSec/3600) > 0 ? Math.floor(durSec/3600) + ':' + String(Math.floor((durSec%3600)/60)).padStart(2,'0') + ':' + String(durSec%60).padStart(2,'0') : Math.floor(durSec/60) + ':' + String(durSec%60).padStart(2,'0')) : '';
+        const resStr = (v.src_width && v.src_height) ? v.src_width + '×' + v.src_height : (v.src_height ? v.src_height + 'p' : '');
+        const metaParts = [sizeStr, durStr, resStr].filter(Boolean);
+        const isReady = v.status === 'ready';
+        const notReady = v._readiness && v._readiness.level === 'not-ready';
       %>
-      <div class="streamhib-video-card" draggable="true" data-id="<%= v.id %>" data-title="<%= v.title %>" data-size="<%= v.size_bytes || 0 %>" data-time="<%= new Date(v.created_at || 0).getTime() %>">
-        <!-- Top Area with .MP4 FILE Icon & Actions Overlay on Hover -->
-        <div class="sh-card-thumb-wrap">
-          <!-- Top-Left JADWAL Badge -->
-          <span class="sh-badge-jadwal" title="<%= v._readiness ? v._readiness.reasons.join('; ') : '' %>"><%= v.status === 'ready' ? 'JADWAL' : (v._readiness && v._readiness.level === 'not-ready' ? 'BELUM READY' : v.status.toUpperCase()) %></span>
-          
-          <!-- Top-Right White Checkbox -->
-          <label class="sh-checkbox-wrap" title="Pilih video">
-            <input type="checkbox" class="sh-video-select" value="<%= v.id %>" />
-            <span class="sh-checkmark"></span>
+      <article class="streamhib-video-card asset-card" draggable="true" data-id="<%= v.id %>" data-title="<%= v.title %>" data-size="<%= v.size_bytes || 0 %>" data-time="<%= new Date(v.created_at || 0).getTime() %>">
+        <div class="asset-thumb">
+          <% if (v.thumbnail) { %>
+            <img src="/videos/<%= v.id %>/thumb" alt="" width="640" height="360" loading="lazy" draggable="false" />
+          <% } else { %>
+            <span class="asset-thumb-empty" aria-hidden="true"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M22 8l-6 4 6 4V8z"/></svg></span>
+          <% } %>
+          <span class="asset-badge <%= isReady ? 'is-ready' : notReady ? 'is-not-ready' : '' %>" title="<%= v._readiness ? v._readiness.reasons.join('; ') : '' %>"><%= isReady ? 'Siap' : notReady ? 'BELUM READY' : v.status %></span>
+          <label class="asset-check" title="Pilih video">
+            <input type="checkbox" class="sh-video-select" value="<%= v.id %>" aria-label="Pilih <%= v.title %>" />
           </label>
-
-          <!-- Centered .MP4 FILE Document Icon (Persis Gambar Referensi) -->
-          <div class="sh-file-center">
-            <svg class="sh-file-icon" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-              <polyline points="14 2 14 8 20 8"/>
-            </svg>
-            <span class="sh-file-label">.MP4 FILE</span>
-          </div>
-
-          <!-- Centered action buttons on hover (Eye, Download, Edit, Trash) -->
-          <div class="sh-thumb-actions-overlay">
-            <!-- 1. Eye: Preview Video -->
-            <button type="button" class="sh-thumb-action-btn"
-                    data-open-modal="video-preview"
-                    data-video-id="<%= v.id %>"
-                    data-video-src="/videos/<%= v.id %>/file"
-                    data-video-title="<%= v.title %>"
-                    data-video-info="<%= (v.src_width && v.src_height ? v.src_width + '×' + v.src_height : '1080p') %> · <%= sizeMb %>"
-                    title="Pratinjau / Putar Video">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                <circle cx="12" cy="12" r="3"/>
-              </svg>
+          <% if (durStr) { %><span class="asset-dur"><%= durStr %></span><% } %>
+        </div>
+        <div class="asset-card-body">
+          <h3 class="asset-card-title" title="<%= v.title %>"><%= v.title %></h3>
+          <% if (metaParts.length) { %><p class="asset-card-meta"><%= metaParts.join(' · ') %></p><% } %>
+          <div class="asset-card-actions">
+            <button type="button" class="asset-act" data-open-modal="video-preview" data-video-id="<%= v.id %>" data-video-src="/videos/<%= v.id %>/file" data-video-title="<%= v.title %>" data-video-info="<%= [resStr, sizeStr].filter(Boolean).join(' · ') %>" title="Putar video" aria-label="Putar <%= v.title %>">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
             </button>
-
-            <!-- 2. Download: Direct Download File -->
-            <a href="/videos/<%= v.id %>/file" download="<%= v.filename || v.title %>" class="sh-thumb-action-btn" title="Download File Video">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                <polyline points="7 10 12 15 17 10"/>
-                <line x1="12" y1="15" x2="12" y2="3"/>
-              </svg>
+            <a href="/videos/<%= v.id %>/file" download="<%= v.filename || v.title %>" class="asset-act" title="Unduh video" aria-label="Unduh <%= v.title %>">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             </a>
-
-            <!-- 3. Edit: Pencil / Rename Modal -->
-            <button type="button" class="sh-thumb-action-btn"
-                    data-open-modal="edit-video"
-                    data-video-id="<%= v.id %>"
-                    data-video-title="<%= v.title %>"
-                    data-folder-id="<%= v.folder_id || '' %>"
-                    title="Edit Judul Video">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
-              </svg>
+            <button type="button" class="asset-act" data-open-modal="edit-video" data-video-id="<%= v.id %>" data-video-title="<%= v.title %>" data-folder-id="<%= v.folder_id || '' %>" title="Edit video" aria-label="Edit <%= v.title %>">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>
             </button>
-
-            <!-- 4. Trash: Delete Video -->
-            <form method="POST" action="/videos/<%= v.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/delete" class="inline" data-confirm="Hapus video '<%= v.title %>'?">
-              <button type="submit" class="sh-thumb-action-btn sh-action-delete" title="Hapus Video">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="3 6 5 6 21 6"/>
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-                </svg>
+            <form method="POST" action="/videos/<%= v.id %>/delete" class="inline" data-confirm="Hapus video '<%= v.title %>'?"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
+              <button type="submit" class="asset-act asset-act-danger" title="Hapus video" aria-label="Hapus <%= v.title %>">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
               </button>
             </form>
           </div>
         </div>
-
-        <!-- Bottom Details Area (Persis Gambar Referensi) -->
-        <div class="sh-card-body">
-          <!-- Title -->
-          <div class="sh-card-title" title="<%= v.title %>"><%= v.title %></div>
-
-          <!-- Specs Pills Row -->
-          <div class="sh-specs-row">
-            <div class="sh-spec-pill"><%= sizeMb %></div>
-            <div class="sh-spec-pill"><%= resStr %></div>
-          </div>
-
-          <!-- Bitrate Row -->
-          <div class="sh-bitrate-row">
-            <span class="sh-bitrate-label">Bitrate:</span>
-            <span class="sh-bitrate-val"><%= bitrateStr %></span>
-          </div>
-        </div>
-      </div>
+      </article>
     <% }); %>
   </div>
 
@@ -274,9 +214,9 @@
     <table class="table videos-table">
       <thead><tr>
         <th class="col-w-thumb"></th>
-        <th class="col-w-title">Title</th>
+        <th class="col-w-title">Judul</th>
         <th class="col-w-status">Status</th>
-        <th class="col-w-actions">Actions</th>
+        <th class="col-w-actions">Aksi</th>
       </tr></thead>
       <tbody>
         <% videos.forEach(v => { %>
@@ -288,7 +228,7 @@
                       data-video-src="/videos/<%= v.id %>/file"
                       data-video-title="<%= v.title %>"
                       data-video-info="<%= (v.src_width && v.src_height ? v.src_width + '×' + v.src_height : '1080p') %> · <%= (v.size_bytes / (1024*1024)).toFixed(1) %> MB">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#14b8a6" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+<% if (v.thumbnail) { %><img src="/videos/<%= v.id %>/thumb" alt="" width="72" height="41" loading="lazy" /><% } else { %><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="2" aria-hidden="true"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M22 8l-6 4 6 4V8z"/></svg><% } %>
               </button>
             </td>
             <td class="video-title-cell">
@@ -322,14 +262,14 @@
               <% } %>
             </td>
             <td class="actions">
-              <a href="/streams/single?video_id=<%= v.id %>" class="btn-icon" title="Stream this video">
+              <a href="/streams/single?video_id=<%= v.id %>" class="btn-icon" title="Live dengan video ini">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
               </a>
-              <button type="button" class="btn-icon" data-open-modal="edit-video" data-video-id="<%= v.id %>" data-video-title="<%= v.title %>" data-folder-id="<%= v.folder_id || '' %>" title="Edit title / workspace">
+              <button type="button" class="btn-icon" data-open-modal="edit-video" data-video-id="<%= v.id %>" data-video-title="<%= v.title %>" data-folder-id="<%= v.folder_id || '' %>" title="Edit video">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
               </button>
-              <form method="POST" action="/videos/<%= v.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/delete" class="inline" data-confirm="Hapus video '<%= v.title %>'?">
-                <button type="submit" class="btn-icon btn-icon-danger" title="Delete">
+              <form method="POST" action="/videos/<%= v.id %>/delete" class="inline" data-confirm="Hapus video '<%= v.title %>'?"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
+                <button type="submit" class="btn-icon btn-icon-danger" title="Hapus video">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                 </button>
               </form>
@@ -403,75 +343,63 @@
   </div>
 </dialog>
 
-<dialog id="upload" class="modal">
+<dialog id="upload" class="modal bulk-modal">
   <div class="modal-card">
-    <header class="modal-header">
-      <h2>Add video</h2>
-      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    <header class="bp-modal-header">
+      <div class="bpm-header-titles">
+        <h2 class="bp-modal-title">Upload Video</h2>
+        <p class="bpm-header-sub">Bisa banyak file sekaligus, diupload satu per satu.</p>
+      </div>
+      <button type="button" class="bp-close-btn" data-close-modal aria-label="Tutup" title="Tutup">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </header>
-    <div class="modal-tabs">
-      <button type="button" class="tab active" data-tab="tab-upload">From PC</button>
-      <button type="button" class="tab" data-tab="tab-url">From URL</button>
-    </div>
-    <div id="tab-upload" class="tab-panel active">
-      <form method="POST" action="/videos/upload" enctype="multipart/form-data" id="upload-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
-        <div class="modal-body">
-          <label>Title <input name="title" placeholder="(optional, pakai nama file kalau kosong)"></label>
-          <label>File <input type="file" name="video" accept="video/*" required></label>
-          <% if (typeof currentFolder !== 'undefined' && currentFolder) { %>
-            <input type="hidden" name="folder_id" value="<%= currentFolder.id %>">
-            <p class="muted small">Upload ke folder: <strong><%= currentFolder.name %></strong></p>
-          <% } else if (typeof folders !== 'undefined' && folders.length > 0) { %>
-            <label>Folder (optional)
-              <select name="folder_id">
-                <option value="">(No folder)</option>
-                <% folders.forEach(f => { %>
-                  <option value="<%= f.id %>"><%= f.name %></option>
-                <% }) %>
-              </select>
-            </label>
-          <% } %>
-          <p class="muted small">
-            Allowed formats: mp4, mkv, mov, flv, ts, webm. Max 5 GB.
-          </p>
-          <div id="resume-banner" class="resume-banner" style="display:none">
-            <div class="resume-banner-text">
-              <strong>Resume upload?</strong>
-              <span class="small muted" id="resume-banner-info"></span>
-            </div>
-            <div class="resume-banner-actions">
-              <button type="button" class="btn btn-sm btn-primary" id="resume-banner-resume">Resume</button>
-              <button type="button" class="btn btn-sm" id="resume-banner-discard">Discard</button>
-            </div>
+    <form method="POST" action="/videos/upload" enctype="multipart/form-data" id="upload-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
+      <div class="modal-body bulk-body">
+        <label class="bulk-dropzone" id="upload-dropzone">
+          <input type="file" name="video" id="upload-file-input" accept=".mp4,.mkv,.mov,.flv,.ts,.webm,video/*" multiple />
+          <span class="bulk-dropzone-title">Tarik file ke sini atau klik untuk memilih</span>
+          <span class="bulk-dropzone-hint">Format MP4, MKV, MOV, FLV, TS, WebM. Maks 5 GB per file.</span>
+        </label>
+        <ul class="bulk-list" id="upload-file-list" hidden></ul>
+        <div id="upload-title-wrap">
+          <label class="bulk-label" for="upload-title">Judul <span class="muted">(opsional, kosongkan untuk pakai nama file)</span></label>
+          <input type="text" id="upload-title" name="title" class="bulk-input" autocomplete="off" />
+        </div>
+        <% if (typeof currentFolder !== 'undefined' && currentFolder) { %>
+          <input type="hidden" name="folder_id" value="<%= currentFolder.id %>">
+          <p class="muted small">Upload ke folder: <strong><%= currentFolder.name %></strong></p>
+        <% } else if (typeof folders !== 'undefined' && folders.length > 0) { %>
+          <div>
+            <label class="bulk-label" for="upload-folder">Folder <span class="muted">(opsional)</span></label>
+            <select id="upload-folder" name="folder_id" class="bulk-input">
+              <option value="">Tanpa folder</option>
+              <% folders.forEach(f => { %>
+                <option value="<%= f.id %>"><%= f.name %></option>
+              <% }) %>
+            </select>
           </div>
-          <div id="upload-progress" class="progress" style="display:none">
-            <div class="progress-bar" style="width:0%"></div>
-            <div class="progress-label small">starting…</div>
+        <% } %>
+        <div id="resume-banner" class="resume-banner" style="display:none">
+          <div class="resume-banner-text">
+            <strong>Lanjutkan upload sebelumnya?</strong>
+            <span class="small muted" id="resume-banner-info"></span>
+          </div>
+          <div class="resume-banner-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="resume-banner-resume">Lanjutkan</button>
+            <button type="button" class="btn btn-sm" id="resume-banner-discard">Buang</button>
           </div>
         </div>
-        <footer class="modal-footer">
-          <button type="button" class="btn" data-close-modal id="upload-cancel">Batal</button>
-          <button type="submit" class="btn btn-primary" id="upload-submit">Upload</button>
-        </footer>
-      </form>
-    </div>
-    <div id="tab-url" class="tab-panel">
-      <form method="POST" action="/videos/import-url" id="import-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
-        <div class="modal-body">
-          <label>URL
-            <input name="url" type="url" required placeholder="https://drive.google.com/file/d/... atau link lain">
-          </label>
-          <label>Title <input name="title" placeholder="(optional, auto-detect dari source)"></label>
-          <p class="muted small">
-            Supported: Google Drive, Mega, MediaFire, atau direct link ke file video.
-          </p>
+        <div id="upload-progress" class="bulk-overall" hidden>
+          <div class="progress"><div class="progress-bar" style="width:0%"></div></div>
+          <div class="progress-label small"></div>
         </div>
-        <footer class="modal-footer">
-          <button type="button" class="btn" data-close-modal>Batal</button>
-          <button type="submit" class="btn btn-primary">Download</button>
-        </footer>
-      </form>
-    </div>
+      </div>
+      <footer class="modal-footer bulk-footer">
+        <button type="button" class="bp-btn-cancel" data-close-modal id="upload-cancel">Batal</button>
+        <button type="submit" class="bpm-btn-submit" id="upload-submit">Upload</button>
+      </footer>
+    </form>
   </div>
 </dialog>
 
@@ -501,7 +429,7 @@
       <h2>Rename folder</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" action="/videos/folders/<%= currentFolder.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/rename">
+    <form method="POST" action="/videos/folders/<%= currentFolder.id %>/rename"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body">
         <label>Name <input name="name" required value="<%= currentFolder.name %>"></label>
       </div>
@@ -631,6 +559,7 @@
   </div>
 </dialog>
 
+<script src="/js/bulk-upload.js?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>"></script>
 <script src="/js/videos.js?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>"></script>
 
 <%- include('partials/video-detail-modal') %>

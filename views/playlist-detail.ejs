@@ -12,7 +12,7 @@
 <!-- Add video (inline, compact) -->
 <% if (videos.length > 0) { %>
   <div class="playlist-add-bar">
-    <form method="POST" action="/playlists/<%= playlist.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/add-video" class="playlist-add-form">
+    <form method="POST" action="/playlists/<%= playlist.id %>/add-video" class="playlist-add-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <select name="video_id" required>
         <option value="" disabled selected>Select video to add…</option>
         <% videos.forEach(v => { %>
@@ -68,20 +68,20 @@
         </div>
         <div class="playlist-item-actions">
           <% if (idx > 0) { %>
-            <form method="POST" action="/playlists/<%= playlist.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/move-up/<%= item.item_id %>" class="inline">
+            <form method="POST" action="/playlists/<%= playlist.id %>/move-up/<%= item.item_id %>" class="inline"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
               <button class="btn-icon" type="submit" title="Move up">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
               </button>
             </form>
           <% } else { %><span class="btn-icon" style="opacity:0;pointer-events:none"><svg width="14" height="14"></svg></span><% } %>
           <% if (idx < items.length - 1) { %>
-            <form method="POST" action="/playlists/<%= playlist.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/move-down/<%= item.item_id %>" class="inline">
+            <form method="POST" action="/playlists/<%= playlist.id %>/move-down/<%= item.item_id %>" class="inline"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
               <button class="btn-icon" type="submit" title="Move down">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
               </button>
             </form>
           <% } else { %><span class="btn-icon" style="opacity:0;pointer-events:none"><svg width="14" height="14"></svg></span><% } %>
-          <form method="POST" action="/playlists/<%= playlist.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/remove-item/<%= item.item_id %>" class="inline">
+          <form method="POST" action="/playlists/<%= playlist.id %>/remove-item/<%= item.item_id %>" class="inline"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
             <button class="btn-icon btn-icon-danger" type="submit" title="Remove">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
@@ -108,7 +108,7 @@
       <h2>Playlist settings</h2>
       <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
     </header>
-    <form method="POST" action="/playlists/<%= playlist.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/settings">
+    <form method="POST" action="/playlists/<%= playlist.id %>/settings"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <div class="modal-body">
         <label>Name <input name="name" required value="<%= playlist.name %>"></label>
         <label class="inline-check">

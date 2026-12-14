@@ -1,19 +1,22 @@
-<!-- ══════════════════════════════════════════════════════════
-     MODAL: Buat Playlist Baru (Native Dialog)
-     ══════════════════════════════════════════════════════════ -->
-<dialog id="new-playlist" class="modal modal-sm">
+<!-- Modal: Buat Playlist Video -->
+<dialog id="new-playlist" class="modal pl-modal">
   <div class="modal-card">
-    <header class="modal-header">
-      <h2>Buat Playlist Baru</h2>
-      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    <header class="bp-modal-header">
+      <div class="bpm-header-titles">
+        <h2 class="bp-modal-title">Buat Playlist Baru</h2>
+        <p class="bpm-header-sub">Kumpulan video yang diputar saat live, berurutan atau acak.</p>
+      </div>
+      <button type="button" class="bp-close-btn" data-close-modal aria-label="Tutup" title="Tutup">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </header>
     <form method="POST" action="/playlists"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <input type="hidden" name="type" value="<%= _type %>" />
-      <div class="modal-body">
-        <label class="full">Nama Playlist
-          <input type="text" name="name" required placeholder="Misal: Live Streaming 24/7, Relaxing Music" autofocus />
-        </label>
-        
+      <div class="bp-modal-body">
+        <div class="bp-form-group">
+          <label class="bp-label" for="new-playlist-name">Nama Playlist</label>
+          <input type="text" id="new-playlist-name" name="name" class="bp-input-text" required placeholder="Misal: Live Streaming 24/7, Relaxing Music" autofocus autocomplete="off" />
+        </div>
         <div class="playlist-checks">
           <label class="inline-check">
             <input type="checkbox" name="loop_playlist" value="1" checked />
@@ -25,29 +28,32 @@
           </label>
         </div>
       </div>
-      <footer class="modal-footer">
-        <button type="button" class="btn" data-close-modal>Batal</button>
-        <button type="submit" class="btn btn-primary btn-teal-primary">Buat Playlist</button>
+      <footer class="bp-modal-footer">
+        <button type="button" class="bp-btn-cancel" data-close-modal>Batal</button>
+        <button type="submit" class="bpm-btn-submit">Buat Playlist</button>
       </footer>
     </form>
   </div>
 </dialog>
 
-<!-- ══════════════════════════════════════════════════════════
-     MODAL: Pengaturan / Edit Playlist (Native Dialog)
-     ══════════════════════════════════════════════════════════ -->
-<dialog id="edit-playlist" class="modal modal-sm">
+<!-- Modal: Pengaturan / Edit Playlist Video -->
+<dialog id="edit-playlist" class="modal pl-modal">
   <div class="modal-card">
-    <header class="modal-header">
-      <h2>Pengaturan Playlist</h2>
-      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    <header class="bp-modal-header">
+      <div class="bpm-header-titles">
+        <h2 class="bp-modal-title">Pengaturan Playlist</h2>
+        <p class="bpm-header-sub">Kumpulan video yang diputar saat live, berurutan atau acak.</p>
+      </div>
+      <button type="button" class="bp-close-btn" data-close-modal aria-label="Tutup" title="Tutup">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </header>
     <form method="POST" id="edit-playlist-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
-      <div class="modal-body">
-        <label class="full">Nama Playlist
-          <input type="text" name="name" id="edit-playlist-name" required />
-        </label>
-        
+      <div class="bp-modal-body">
+        <div class="bp-form-group">
+          <label class="bp-label" for="edit-playlist-name">Nama Playlist</label>
+          <input type="text" name="name" id="edit-playlist-name" class="bp-input-text" required autocomplete="off" />
+        </div>
         <div class="playlist-checks">
           <label class="inline-check">
             <input type="checkbox" name="loop_playlist" id="edit-playlist-loop" value="1" />
@@ -59,11 +65,10 @@
           </label>
         </div>
       </div>
-      <footer class="modal-footer">
-        <button type="button" class="btn" data-close-modal>Batal</button>
-        <button type="submit" class="btn btn-primary btn-teal-primary">Simpan</button>
+      <footer class="bp-modal-footer">
+        <button type="button" class="bp-btn-cancel" data-close-modal>Batal</button>
+        <button type="submit" class="bpm-btn-submit">Simpan</button>
       </footer>
     </form>
   </div>
 </dialog>
-

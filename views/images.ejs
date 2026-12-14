@@ -157,79 +157,39 @@
   </div>
 <% } else { %>
   <!-- Grid View: Persis 100% Sesuai Screenshot StreamHib -->
-  <div id="asset-grid-view" class="asset-image-grid">
+  <div id="asset-grid-view" class="asset-image-grid asset-card-grid">
     <% images.forEach(img => { %>
       <%
-        const sizeMb = !img.size_bytes ? '0 KB' : img.size_bytes < 1024*1024 ? Math.max(1, Math.round(img.size_bytes / 1024)) + ' KB' : (img.size_bytes / (1024*1024)).toFixed(2) + ' MB';
+        const sizeStr = !img.size_bytes ? '' : img.size_bytes < 1024*1024 ? Math.max(1, Math.round(img.size_bytes/1024)) + ' KB' : (img.size_bytes/(1024*1024)).toFixed(1) + ' MB';
         const dimStr = (img.width && img.height) ? (img.width + '×' + img.height) : '';
+        const metaParts = [dimStr, sizeStr].filter(Boolean);
       %>
-      <div class="streamhib-image-card" draggable="true" data-id="<%= img.id %>" data-title="<%= img.title %>" data-size="<%= img.size_bytes || 0 %>" data-time="<%= new Date(img.created_at || 0).getTime() %>">
-        <!-- 16:9 Thumbnail Area -->
-        <div class="sh-image-thumb-wrap">
-          <!-- Checkbox on Top-Left -->
-          <label class="sh-checkbox-wrap" title="Pilih gambar">
-            <input type="checkbox" class="sh-image-select" value="<%= img.id %>" />
-            <span class="sh-checkmark"></span>
+      <article class="streamhib-image-card asset-card" draggable="true" data-id="<%= img.id %>" data-title="<%= img.title %>" data-size="<%= img.size_bytes || 0 %>" data-time="<%= new Date(img.created_at || 0).getTime() %>">
+        <div class="asset-thumb">
+          <img src="/images/<%= img.id %>/file" alt="<%= img.title %>" width="640" height="360" loading="lazy" draggable="false" />
+          <label class="asset-check" title="Pilih gambar">
+            <input type="checkbox" class="sh-image-select" value="<%= img.id %>" aria-label="Pilih <%= img.title %>" />
           </label>
-
-          <!-- Delete Button on Top-Right (Muncul Saat Hover) -->
-          <button type="button" class="sh-image-delete-btn" data-image-id="<%= img.id %>" data-image-title="<%= img.title %>" title="Hapus Gambar">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="3 6 5 6 21 6"/>
-              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-              <line x1="10" y1="11" x2="10" y2="17"/>
-              <line x1="14" y1="11" x2="14" y2="17"/>
-            </svg>
-          </button>
-
-          <!-- Real Image Thumbnail -->
-          <img src="/images/<%= img.id %>/file" alt="<%= img.title %>" class="sh-image-thumb" loading="lazy" draggable="false" />
-
-          <!-- Action Overlay on Hover -->
-          <div class="sh-image-overlay">
-            <!-- 1. Preview Full Image -->
-            <button type="button" class="sh-image-overlay-btn"
-                    data-open-modal="image-preview"
-                    data-image-src="/images/<%= img.id %>/file"
-                    data-image-title="<%= img.title %>"
-                    data-image-meta="<%= dimStr ? dimStr + ' · ' : '' %><%= sizeMb %>"
-                    title="Lihat Gambar Penuh">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                <circle cx="12" cy="12" r="3"/>
-              </svg>
+        </div>
+        <div class="asset-card-body">
+          <h3 class="asset-card-title" title="<%= img.title %>"><%= img.title %></h3>
+          <% if (metaParts.length) { %><p class="asset-card-meta"><%= metaParts.join(' · ') %></p><% } %>
+          <div class="asset-card-actions">
+            <button type="button" class="asset-act" data-open-modal="image-preview" data-image-src="/images/<%= img.id %>/file" data-image-title="<%= img.title %>" data-image-meta="<%= metaParts.join(' · ') %>" title="Lihat gambar" aria-label="Lihat <%= img.title %>">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
-
-            <!-- 2. Download Image -->
-            <a href="/images/<%= img.id %>/file" download="<%= img.filename || img.title %>" class="sh-image-overlay-btn" title="Download Gambar">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                <polyline points="7 10 12 15 17 10"/>
-                <line x1="12" y1="15" x2="12" y2="3"/>
-              </svg>
+            <a href="/images/<%= img.id %>/file" download="<%= img.filename || img.title %>" class="asset-act" title="Unduh gambar" aria-label="Unduh <%= img.title %>">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             </a>
-
-            <!-- 3. Edit / Rename Image -->
-            <button type="button" class="sh-image-overlay-btn"
-                    data-open-modal="rename-image"
-                    data-image-id="<%= img.id %>"
-                    data-image-title="<%= img.title %>"
-                    title="Ubah Nama Gambar">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
-              </svg>
+            <button type="button" class="asset-act" data-open-modal="rename-image" data-image-id="<%= img.id %>" data-image-title="<%= img.title %>" title="Ubah nama gambar" aria-label="Ubah nama <%= img.title %>">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>
+            </button>
+            <button type="button" class="asset-act asset-act-danger sh-image-delete-btn" data-image-id="<%= img.id %>" data-image-title="<%= img.title %>" title="Hapus gambar" aria-label="Hapus <%= img.title %>">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
             </button>
           </div>
         </div>
-
-        <!-- Meta Area Under Thumbnail -->
-        <div class="sh-image-meta">
-          <div class="sh-image-title" title="<%= img.title %>"><%= img.title %></div>
-          <div class="sh-image-pill">
-            <%= dimStr ? dimStr + ' · ' : '' %><%= sizeMb %>
-          </div>
-        </div>
-      </div>
+      </article>
     <% }); %>
   </div>
 
@@ -268,9 +228,9 @@
             <td><%= sizeMb %></td>
             <td><%= new Date(img.created_at).toLocaleDateString('id-ID') %></td>
             <td style="text-align:right">
-              <button type="button" class="btn btn-sm btn-ghost" data-open-modal="image-preview" data-image-src="/images/<%= img.id %>/file" data-image-title="<%= img.title %>" data-image-meta="<%= dimStr %> · <%= sizeMb %>" title="Preview">👁</button>
-              <a href="/images/<%= img.id %>/file" download="<%= img.filename %>" class="btn btn-sm btn-ghost" title="Download">⭳</a>
-              <button type="button" class="btn btn-sm btn-ghost text-danger sh-image-delete-btn" data-image-id="<%= img.id %>" data-image-title="<%= img.title %>" title="Hapus">🗑</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-open-modal="image-preview" data-image-src="/images/<%= img.id %>/file" data-image-title="<%= img.title %>" data-image-meta="<%= dimStr %> · <%= sizeMb %>" title="Lihat gambar" aria-label="Lihat gambar"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+              <a href="/images/<%= img.id %>/file" download="<%= img.filename %>" class="btn btn-sm btn-ghost" title="Unduh gambar" aria-label="Unduh gambar"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></a>
+              <button type="button" class="btn btn-sm btn-ghost text-danger sh-image-delete-btn" data-image-id="<%= img.id %>" data-image-title="<%= img.title %>" title="Hapus gambar" aria-label="Hapus gambar"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>
             </td>
           </tr>
         <% }); %>
@@ -307,31 +267,36 @@
 <!-- ══════════════════════════════════════════════════════════
      MODAL: Upload Gambar (Standard AwanStream Dialog)
      ══════════════════════════════════════════════════════════ -->
-<dialog id="upload-image" class="modal">
+<dialog id="upload-image" class="modal bulk-modal">
   <div class="modal-card">
-    <header class="modal-header">
-      <h2>Upload Gambar</h2>
-      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    <header class="bp-modal-header">
+      <div class="bpm-header-titles">
+        <h2 class="bp-modal-title">Upload Gambar</h2>
+        <p class="bpm-header-sub">Bisa banyak file sekaligus, diupload satu per satu.</p>
+      </div>
+      <button type="button" class="bp-close-btn" data-close-modal aria-label="Tutup" title="Tutup">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </header>
     <form method="POST" action="/images/upload" enctype="multipart/form-data" id="upload-image-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <% if (_folderFilter) { %>
         <input type="hidden" name="folder_id" value="<%= _folderFilter %>">
       <% } %>
-      <div class="modal-body">
-        <div class="grid-2">
-          <label class="full">File Gambar
-            <input type="file" name="files" id="image-files-input" accept=".jpg,.jpeg,.png,.webp,.gif,.svg,.bmp,image/*" multiple required>
-            <span class="small muted">Mendukung upload banyak file sekaligus. Format: JPG, PNG, WEBP, GIF, SVG, BMP. Maks 50 MB per file.</span>
-          </label>
-        </div>
-        <div id="upload-image-progress" style="display:none; margin-top:12px;">
-          <div class="progress"><div class="progress-bar" id="upload-image-bar" style="width:0%; background:#14b8a6;"></div></div>
-          <div class="small muted" id="upload-image-status" style="margin-top:4px;">0%</div>
+      <div class="modal-body bulk-body">
+        <label class="bulk-dropzone" id="upload-image-dropzone">
+          <input type="file" name="files" id="image-files-input" accept=".jpg,.jpeg,.png,.webp,.gif,.svg,.bmp,image/*" multiple />
+          <span class="bulk-dropzone-title">Tarik file ke sini atau klik untuk memilih</span>
+          <span class="bulk-dropzone-hint">Format JPG, PNG, WEBP, GIF, SVG, BMP. Maks 50 MB per file.</span>
+        </label>
+        <ul class="bulk-list" id="upload-image-list" hidden></ul>
+        <div id="upload-image-progress" class="bulk-overall" hidden>
+          <div class="progress"><div class="progress-bar" id="upload-image-bar" style="width:0%"></div></div>
+          <div class="small muted" id="upload-image-status"></div>
         </div>
       </div>
-      <footer class="modal-footer">
-        <button type="button" class="btn" data-close-modal id="upload-image-cancel">Batal</button>
-        <button type="submit" class="btn btn-primary" id="upload-image-submit" style="background:#0d9488; border-color:#0d9488;">Upload</button>
+      <footer class="modal-footer bulk-footer">
+        <button type="button" class="bp-btn-cancel" data-close-modal id="upload-image-cancel">Batal</button>
+        <button type="submit" class="bpm-btn-submit" id="upload-image-submit">Upload</button>
       </footer>
     </form>
   </div>
@@ -408,6 +373,7 @@
   </div>
 </dialog>
 
+<script src="/js/bulk-upload.js?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>"></script>
 <script>
 // Escape user-controlled text before interpolating it into innerHTML /
 // SweetAlert `html:` strings. Titles/names come from the DB (possibly set by
@@ -501,54 +467,119 @@ function escapeHtml(value) {
     });
   }
 
-  // Upload progress handler
+  // Bulk upload gambar: satu file per satu file, gagal tidak menghentikan lain.
   var uploadForm = document.getElementById('upload-image-form');
-  if (uploadForm) {
-    uploadForm.addEventListener('submit', function (e) {
+  if (uploadForm && window.BulkUpload) {
+    var dlg = document.getElementById('upload-image');
+    var submitBtn = document.getElementById('upload-image-submit');
+    var cancelBtn = document.getElementById('upload-image-cancel');
+    var statusText = document.getElementById('upload-image-status');
+    var activeXhr = null;
+
+    var queue = window.BulkUpload.create({
+      input: document.getElementById('image-files-input'),
+      dropzone: document.getElementById('upload-image-dropzone'),
+      list: document.getElementById('upload-image-list'),
+      overall: document.getElementById('upload-image-progress'),
+      overallBar: document.getElementById('upload-image-bar'),
+      overallLabel: statusText,
+      maxSize: 50 * 1024 * 1024,
+      acceptExt: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'bmp'],
+    });
+
+    function uploadOne(file, folderId, onProgress) {
+      return new Promise(function (resolve, reject) {
+        var fd = new FormData();
+        fd.append('files', file);
+        if (folderId) fd.append('folder_id', folderId);
+        var csrf = uploadForm.querySelector('input[name="_csrf"]');
+        if (csrf) fd.append('_csrf', csrf.value);
+        var xhr = new XMLHttpRequest();
+        activeXhr = xhr;
+        xhr.open('POST', '/images/upload', true);
+        xhr.setRequestHeader('Accept', 'application/json');
+        xhr.upload.onprogress = function (ev) {
+          if (ev.lengthComputable) onProgress(ev.loaded / ev.total);
+        };
+        xhr.onload = function () {
+          activeXhr = null;
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            var msg = 'HTTP ' + xhr.status;
+            try {
+              var j = JSON.parse(xhr.responseText);
+              if (j && (j.error || j.message)) msg = j.error || j.message;
+            } catch (e) {}
+            reject(new Error(msg));
+          }
+        };
+        xhr.onerror = function () { activeXhr = null; reject(new Error('koneksi gagal')); };
+        xhr.onabort = function () { activeXhr = null; reject(new Error('aborted')); };
+        xhr.send(fd);
+      });
+    }
+
+    uploadForm.addEventListener('submit', async function (e) {
       e.preventDefault();
-      var fileInput = document.getElementById('image-files-input');
-      if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
-        alert('Pilih gambar terlebih dahulu');
+      if (queue.items().length === 0) {
+        document.getElementById('image-files-input').click();
         return;
       }
-      var progressWrap = document.getElementById('upload-image-progress');
-      var progressBar = document.getElementById('upload-image-bar');
-      var statusText = document.getElementById('upload-image-status');
-      var submitBtn = document.getElementById('upload-image-submit');
+      var folderField = uploadForm.querySelector('[name="folder_id"]');
+      var folderId = folderField ? folderField.value : '';
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Mengupload…';
+      cancelBtn.textContent = 'Batalkan upload';
 
-      if (progressWrap) progressWrap.style.display = 'block';
-      if (submitBtn) submitBtn.disabled = true;
+      var result = await queue.run(function (file, item, onProgress) {
+        return uploadOne(file, folderId, onProgress);
+      });
 
-      var formData = new FormData(uploadForm);
-      var xhr = new XMLHttpRequest();
-      xhr.open('POST', '/images/upload', true);
-      xhr.setRequestHeader('Accept', 'application/json');
+      submitBtn.disabled = false;
+      cancelBtn.textContent = 'Batal';
+      if (result.cancelled) {
+        submitBtn.textContent = 'Upload';
+        statusText.textContent = 'Upload dibatalkan.';
+      } else if (result.failed === 0) {
+        statusText.textContent = 'Selesai, memuat ulang daftar…';
+        window.location.reload();
+      } else {
+        submitBtn.textContent = 'Upload ulang yang gagal';
+        statusText.textContent = result.ok + ' selesai, ' + result.failed + ' gagal.';
+      }
+    });
 
-      xhr.upload.onprogress = function (pe) {
-        if (pe.lengthComputable) {
-          var p = Math.round((pe.loaded / pe.total) * 100);
-          if (progressBar) progressBar.style.width = p + '%';
-          if (statusText) statusText.textContent = p + '%';
-        }
-      };
+    cancelBtn.addEventListener('click', function (e) {
+      if (!queue.isRunning()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      queue.cancel();
+      if (activeXhr && activeXhr.readyState !== XMLHttpRequest.DONE) {
+        try { activeXhr.abort(); } catch (err) {}
+        activeXhr = null;
+      }
+    }, true);
 
-      xhr.onload = function () {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          if (statusText) statusText.textContent = 'Upload Berhasil!';
-          if (progressBar) progressBar.style.width = '100%';
-          setTimeout(function () { window.location.reload(); }, 500);
-        } else {
-          alert('Upload gagal: ' + xhr.responseText);
-          if (submitBtn) submitBtn.disabled = false;
-        }
-      };
+    dlg.addEventListener('cancel', function (e) {
+      if (queue.isRunning()) e.preventDefault();
+    });
+    dlg.addEventListener('click', function (e) {
+      if (!queue.isRunning()) return;
+      if (e.target.closest('[data-close-modal]') || e.target === dlg) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
 
-      xhr.onerror = function () {
-        alert('Gagal menghubungi server');
-        if (submitBtn) submitBtn.disabled = false;
-      };
-
-      xhr.send(formData);
+    dlg.addEventListener('modal:before-open', function () {
+      if (queue.isRunning()) return;
+      queue.reset();
+      uploadForm.reset();
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Upload';
+      cancelBtn.textContent = 'Batal';
+      activeXhr = null;
     });
   }
 

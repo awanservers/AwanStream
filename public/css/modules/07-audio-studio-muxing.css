@@ -3130,3 +3130,509 @@ dialog#new-playlist-muxing .mux-upload-btn {
 }
 dialog#new-playlist-muxing .mux-upload-btn:hover { background: #0f766e; }
 dialog#new-playlist-muxing .mux-upload-btn:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 2px; }
+
+/* UI CLEANUP 5: modal playlist sederhana (video, grup judul, grup
+   thumbnail) mengikuti pola modal muxing. Alasan: form satu kolom
+   tidak butuh lebar 1040px, ikon berwarna per jenis, label uppercase,
+   atau kotak info besar; satu aksen teal menandai aksi utama dan
+   fokus saja, keterangan header menjelaskan isi playlist. */
+dialog.pl-modal,
+dialog#new-playlist.pl-modal {
+  width: min(560px, calc(100vw - 32px)) !important;
+  max-width: 560px !important;
+  border: none !important;
+  background: transparent !important;
+  padding: 0 !important;
+}
+dialog.pl-modal::backdrop {
+  background: rgba(6, 10, 18, 0.72) !important;
+  backdrop-filter: blur(5px) !important;
+}
+dialog.pl-modal .modal-card,
+dialog#new-playlist.pl-modal .modal-card {
+  background: #162032 !important;
+  border: 1px solid #233148 !important;
+  border-radius: 14px !important;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.8) !important;
+  overflow: hidden !important;
+  color: #f1f5f9 !important;
+  max-height: calc(94vh - 24px) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  padding: 0 !important;
+}
+dialog.pl-modal form {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+}
+dialog.pl-modal .bp-modal-header {
+  padding: 16px 22px !important;
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: space-between !important;
+  gap: 16px !important;
+  border-bottom: 1px solid #233148 !important;
+  background: #162032 !important;
+  flex-shrink: 0 !important;
+}
+dialog.pl-modal .bp-modal-title {
+  color: #f1f5f9 !important;
+  font-size: 1.05rem !important;
+  font-weight: 700 !important;
+  margin: 0 !important;
+}
+dialog.pl-modal .bpm-header-sub {
+  color: #94a3b8 !important;
+  font-size: 0.85rem !important;
+  margin: 2px 0 0 !important;
+}
+dialog.pl-modal .bp-close-btn {
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  color: #94a3b8 !important;
+  width: 32px !important;
+  height: 32px !important;
+  flex: none !important;
+  border-radius: 8px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+}
+dialog.pl-modal .bp-close-btn:hover {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #ffffff !important;
+}
+dialog.pl-modal .bp-close-btn:focus-visible {
+  outline: 2px solid #2dd4bf !important;
+  outline-offset: 2px !important;
+}
+dialog.pl-modal .bp-modal-body {
+  padding: 18px 22px 16px !important;
+  overflow-y: auto !important;
+  background: #162032 !important;
+  flex: 1 1 auto !important;
+}
+dialog.pl-modal .bp-form-group { margin-bottom: 14px !important; }
+dialog.pl-modal .bp-form-group:last-child { margin-bottom: 0 !important; }
+dialog.pl-modal .bp-label {
+  display: block !important;
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+  font-size: 0.82rem !important;
+  font-weight: 600 !important;
+  color: #cbd5e1 !important;
+  margin-bottom: 6px !important;
+}
+dialog.pl-modal .bp-input-text {
+  width: 100% !important;
+  box-sizing: border-box !important;
+  background: #111a28 !important;
+  border: 1px solid #263449 !important;
+  border-radius: 8px !important;
+  padding: 0.6rem 0.8rem !important;
+  font-size: 0.9rem !important;
+  color: #f1f5f9 !important;
+}
+dialog.pl-modal .bp-input-text::placeholder { color: #64748b !important; }
+dialog.pl-modal .bp-input-text:focus {
+  border-color: #14b8a6 !important;
+  outline: 2px solid rgba(20, 184, 166, 0.35) !important;
+  outline-offset: 0 !important;
+  box-shadow: none !important;
+}
+dialog.pl-modal .playlist-checks {
+  flex-direction: row !important;
+  flex-wrap: wrap !important;
+  gap: 10px 28px !important;
+  margin-top: 0 !important;
+}
+dialog.pl-modal .pl-modal-note {
+  margin: 0 !important;
+  font-size: 0.82rem !important;
+  line-height: 1.45 !important;
+  color: #94a3b8 !important;
+}
+dialog.pl-modal .bp-modal-footer {
+  padding: 14px 22px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 10px !important;
+  border-top: 1px solid #233148 !important;
+  background: #162032 !important;
+  flex-shrink: 0 !important;
+}
+dialog.pl-modal .bp-btn-cancel {
+  height: 36px !important;
+  padding: 0 18px !important;
+  background: transparent !important;
+  color: #cbd5e1 !important;
+  border: 1px solid rgba(148, 163, 184, 0.35) !important;
+  border-radius: 8px !important;
+  font-size: 0.85rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0 !important;
+  cursor: pointer !important;
+}
+dialog.pl-modal .bp-btn-cancel:hover {
+  background: rgba(148, 163, 184, 0.1) !important;
+  color: #ffffff !important;
+}
+dialog.pl-modal .bpm-btn-submit {
+  height: 36px !important;
+  padding: 0 20px !important;
+  background: linear-gradient(135deg, #0d9488, #0891b2) !important;
+  color: #ffffff !important;
+  border: none !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+  font-size: 0.85rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0 !important;
+  cursor: pointer !important;
+}
+dialog.pl-modal .bpm-btn-submit:hover {
+  filter: brightness(1.12) !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+dialog.pl-modal .bp-btn-cancel:focus-visible,
+dialog.pl-modal .bpm-btn-submit:focus-visible {
+  outline: 2px solid #2dd4bf !important;
+  outline-offset: 2px !important;
+}
+
+/* Modal tambah/edit judul manual, import judul, upload thumbnail:
+   lebar, aksen, dan tombol disamakan; field tidak diubah. */
+dialog#new-title-manual,
+dialog#import-titles-modal,
+dialog#upload-thumbnail-modal {
+  width: min(560px, calc(100vw - 32px)) !important;
+  max-width: 560px !important;
+}
+dialog#new-title-manual .title-modal-card,
+dialog#import-titles-modal .title-modal-card,
+dialog#upload-thumbnail-modal .title-modal-card {
+  background: #162032 !important;
+  border-color: #233148 !important;
+  border-radius: 14px !important;
+}
+dialog#new-title-manual .title-modal-icon,
+dialog#import-titles-modal .title-modal-icon,
+dialog#upload-thumbnail-modal .title-modal-icon {
+  color: #2dd4bf !important;
+  stroke: #2dd4bf !important;
+}
+dialog#new-title-manual .title-field-label,
+dialog#import-titles-modal .title-field-label,
+dialog#upload-thumbnail-modal .title-field-label {
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+  font-size: 0.82rem !important;
+  color: #cbd5e1 !important;
+}
+dialog#new-title-manual .title-modal-input,
+dialog#new-title-manual .title-modal-textarea,
+dialog#import-titles-modal .title-input-file,
+dialog#upload-thumbnail-modal .title-modal-input,
+dialog#upload-thumbnail-modal .title-input-file {
+  background: #111a28 !important;
+  border-color: #263449 !important;
+}
+dialog#new-title-manual .title-modal-input:focus,
+dialog#new-title-manual .title-modal-textarea:focus,
+dialog#import-titles-modal .title-input-file:focus,
+dialog#upload-thumbnail-modal .title-modal-input:focus,
+dialog#upload-thumbnail-modal .title-input-file:focus {
+  border-color: #14b8a6 !important;
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.18) !important;
+  outline: none !important;
+}
+dialog#import-titles-modal .title-callout-info {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin-top: 0 !important;
+}
+dialog#import-titles-modal .title-callout-icon { color: #2dd4bf !important; }
+dialog#import-titles-modal .title-callout-text { font-size: 0.82rem !important; }
+dialog#new-title-manual .title-btn-cancel,
+dialog#import-titles-modal .title-btn-cancel,
+dialog#upload-thumbnail-modal .title-btn-cancel {
+  height: 36px !important;
+  padding: 0 18px !important;
+  background: transparent !important;
+  color: #cbd5e1 !important;
+  border: 1px solid rgba(148, 163, 184, 0.35) !important;
+  border-radius: 8px !important;
+  font-size: 0.85rem !important;
+  font-weight: 600 !important;
+  cursor: pointer !important;
+}
+dialog#new-title-manual .title-btn-cancel:hover,
+dialog#import-titles-modal .title-btn-cancel:hover,
+dialog#upload-thumbnail-modal .title-btn-cancel:hover {
+  background: rgba(148, 163, 184, 0.1) !important;
+  color: #ffffff !important;
+}
+dialog#new-title-manual .title-btn-submit,
+dialog#import-titles-modal .title-btn-submit,
+dialog#upload-thumbnail-modal .title-btn-submit {
+  height: 36px !important;
+  padding: 0 20px !important;
+  border-radius: 8px !important;
+  font-size: 0.85rem !important;
+  font-weight: 600 !important;
+  cursor: pointer !important;
+}
+dialog#new-title-manual .title-btn-cancel:focus-visible,
+dialog#new-title-manual .title-btn-submit:focus-visible,
+dialog#import-titles-modal .title-btn-cancel:focus-visible,
+dialog#import-titles-modal .title-btn-submit:focus-visible,
+dialog#upload-thumbnail-modal .title-btn-cancel:focus-visible,
+dialog#upload-thumbnail-modal .title-btn-submit:focus-visible,
+dialog#new-title-manual .title-modal-close:focus-visible,
+dialog#import-titles-modal .title-modal-close:focus-visible,
+dialog#upload-thumbnail-modal .title-modal-close:focus-visible {
+  outline: 2px solid #2dd4bf !important;
+  outline-offset: 2px !important;
+}
+
+/* UI CLEANUP 6: kartu aset seragam + modal bulk upload.
+   Alasan: thumbnail adalah isi kartu, bukan ikon di kotak kosong;
+   satu aksen teal, meta satu baris, aksi ikon ringkas di bawah. */
+.asset-card-grid {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)) !important;
+  gap: 14px !important;
+}
+.asset-card {
+  background: #131e31 !important;
+  border: 1px solid #22314a !important;
+  border-radius: 12px !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  padding: 0 !important;
+  transition: border-color 0.15s ease, transform 0.15s ease !important;
+}
+.asset-card:hover { border-color: rgba(20, 184, 166, 0.45) !important; }
+.asset-card:has(.asset-check input:checked) { border-color: #14b8a6 !important; }
+.asset-thumb {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #0b1220;
+  overflow: hidden;
+  flex: none;
+}
+.asset-thumb > img {
+  width: 100%; height: 100%;
+  object-fit: cover; display: block;
+}
+.asset-thumb-empty {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  color: #475569;
+}
+.asset-thumb-audio {
+  aspect-ratio: 21 / 9;
+  display: flex; align-items: center; justify-content: center;
+  background: #101a2c;
+}
+.asset-audio-icon {
+  width: 44px; height: 44px; border-radius: 50%;
+  border: 1px solid rgba(20, 184, 166, 0.4);
+  background: rgba(20, 184, 166, 0.12);
+  color: #2dd4bf; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.asset-audio-icon:hover { background: rgba(20, 184, 166, 0.22); }
+.asset-audio-icon:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 2px; }
+.asset-badge {
+  position: absolute; top: 8px; left: 8px;
+  padding: 2px 8px; border-radius: 999px;
+  background: rgba(2, 6, 17, 0.72); color: #cbd5e1;
+  font-size: 0.7rem; font-weight: 650; line-height: 1.5;
+}
+.asset-badge.is-ready { color: #5eead4; }
+.asset-badge.is-not-ready { color: #fbbf24; }
+.asset-dur {
+  position: absolute; right: 8px; bottom: 8px;
+  padding: 1px 6px; border-radius: 5px;
+  background: rgba(2, 6, 17, 0.72); color: #e2e8f0;
+  font-size: 0.72rem; font-variant-numeric: tabular-nums;
+}
+.asset-check {
+  position: absolute; top: 8px; right: 8px;
+  width: 24px; height: 24px; border-radius: 6px;
+  background: rgba(2, 6, 17, 0.55);
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer; opacity: 0; transition: opacity 0.15s ease;
+}
+.asset-card:hover .asset-check,
+.asset-check:focus-within,
+.asset-check:has(input:checked) { opacity: 1; }
+.asset-check input {
+  width: 15px; height: 15px; margin: 0;
+  accent-color: #14b8a6; cursor: pointer;
+}
+.asset-card-body {
+  padding: 10px 12px 12px;
+  display: flex; flex-direction: column; gap: 3px; flex: 1;
+}
+.asset-card-title {
+  margin: 0; font-size: 0.9rem; font-weight: 650; color: #f1f5f9;
+  line-height: 1.35; min-height: 2.7em;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; overflow-wrap: anywhere;
+}
+.asset-card-meta {
+  margin: 0; font-size: 0.78rem; color: #8b97a5;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.asset-card-actions {
+  display: flex; gap: 4px; margin-top: auto; padding-top: 8px;
+}
+.asset-act {
+  width: 32px; height: 32px; border-radius: 8px;
+  border: none; background: transparent; color: #94a3b8;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; text-decoration: none; padding: 0;
+}
+.asset-act:hover { background: rgba(20, 184, 166, 0.14); color: #5eead4; }
+.asset-act-danger:hover { background: rgba(239, 68, 68, 0.14); color: #f87171; }
+.asset-act:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 1px; }
+.asset-card-actions form.inline { display: inline-flex; margin: 0; }
+@media (max-width: 640px) {
+  .asset-card-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)) !important; }
+  .asset-check { opacity: 1; }
+}
+/* Baris tabel aset: thumbnail kecil rapi, aksi ikon sejajar */
+.videos-table .col-thumb img {
+  width: 72px; height: 41px; object-fit: cover;
+  border-radius: 6px; display: block;
+}
+.videos-table td { vertical-align: middle; }
+
+/* Modal bulk upload */
+dialog.bulk-modal {
+  width: min(560px, calc(100vw - 32px)) !important;
+  max-width: 560px !important;
+  border: none !important; background: transparent !important; padding: 0 !important;
+}
+dialog.bulk-modal::backdrop { background: rgba(6, 10, 18, 0.72); backdrop-filter: blur(5px); }
+dialog.bulk-modal .modal-card {
+  background: #162032 !important; border: 1px solid #233148 !important;
+  border-radius: 14px !important; color: #f1f5f9 !important;
+}
+dialog.bulk-modal .bp-modal-header {
+  padding: 16px 22px !important; background: #162032 !important;
+  border-bottom: 1px solid #233148 !important;
+  display: flex !important; align-items: flex-start !important;
+  justify-content: space-between !important; gap: 12px !important;
+}
+dialog.bulk-modal .bp-modal-title { color: #f1f5f9 !important; font-size: 1.05rem !important; margin: 0 !important; }
+dialog.bulk-modal .bpm-header-sub { color: #94a3b8 !important; font-size: 0.85rem !important; margin: 2px 0 0 !important; }
+dialog.bulk-modal .bp-close-btn {
+  background: transparent; border: none; color: #94a3b8; cursor: pointer;
+  width: 32px; height: 32px; border-radius: 8px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+dialog.bulk-modal .bp-close-btn:hover { background: rgba(255,255,255,0.06); color: #fff; }
+dialog.bulk-modal .bulk-body {
+  padding: 18px 22px 16px !important;
+  display: flex; flex-direction: column; gap: 14px;
+  overflow-y: auto;
+}
+.bulk-dropzone {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 26px 16px; text-align: center; cursor: pointer;
+  border: 1.5px dashed #2b3d59; border-radius: 12px;
+  background: #111a28; transition: border-color 0.15s ease, background 0.15s ease;
+}
+.bulk-dropzone:hover, .bulk-dropzone.is-dragover {
+  border-color: #14b8a6; background: rgba(20, 184, 166, 0.07);
+}
+.bulk-dropzone:focus-within { outline: 2px solid rgba(45, 212, 191, 0.6); outline-offset: 2px; }
+.bulk-dropzone input[type="file"] {
+  position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden;
+}
+.bulk-dropzone-title { font-size: 0.92rem; font-weight: 650; color: #e2e8f0; }
+.bulk-dropzone-hint { font-size: 0.8rem; color: #8b97a5; }
+.bulk-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column;
+  max-height: 240px; overflow-y: auto;
+}
+.bulk-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 2px; border-bottom: 1px solid #1e2c44;
+}
+.bulk-item:last-child { border-bottom: none; }
+.bulk-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.bulk-item-name {
+  font-size: 0.87rem; color: #e2e8f0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.bulk-item-meta { font-size: 0.76rem; color: #8b97a5; overflow-wrap: anywhere; }
+.bulk-item.is-error .bulk-item-meta,
+.bulk-item.is-invalid .bulk-item-meta { color: #f87171; }
+.bulk-item-bar {
+  flex: none; width: 90px; height: 5px; border-radius: 3px;
+  background: #22314a; overflow: hidden;
+}
+.bulk-item-bar-fill { height: 100%; background: #14b8a6; transition: width 0.2s ease; }
+.bulk-item.is-error .bulk-item-bar-fill,
+.bulk-item.is-invalid .bulk-item-bar-fill { background: #ef4444; }
+.bulk-item-state {
+  flex: none; min-width: 52px; text-align: right;
+  font-size: 0.78rem; color: #94a3b8; font-variant-numeric: tabular-nums;
+}
+.bulk-item.is-done .bulk-item-state { color: #5eead4; }
+.bulk-item.is-error .bulk-item-state,
+.bulk-item.is-invalid .bulk-item-state { color: #f87171; }
+.bulk-item-remove {
+  flex: none; width: 26px; height: 26px; border: none; border-radius: 6px;
+  background: transparent; color: #94a3b8; font-size: 1rem; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.bulk-item-remove:hover { background: rgba(239, 68, 68, 0.14); color: #f87171; }
+.bulk-item-remove:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 1px; }
+.bulk-label { display: block; font-size: 0.82rem; color: #cbd5e1; margin-bottom: 6px; }
+.bulk-input {
+  width: 100%; box-sizing: border-box;
+  background: #111a28; border: 1px solid #263449; border-radius: 8px;
+  padding: 0.6rem 0.8rem; font-size: 0.9rem; color: #f1f5f9;
+}
+.bulk-input:focus {
+  border-color: #14b8a6; outline: 2px solid rgba(20, 184, 166, 0.35); outline-offset: 0;
+}
+.bulk-overall .progress { height: 6px; }
+.bulk-overall .progress-bar { background: #14b8a6 !important; }
+dialog.bulk-modal .bulk-footer {
+  padding: 14px 22px !important; background: #162032 !important;
+  border-top: 1px solid #233148 !important;
+  display: flex !important; justify-content: flex-end !important; gap: 10px !important;
+}
+dialog.bulk-modal .bp-btn-cancel {
+  min-height: 40px; padding: 0 18px; border-radius: 8px; cursor: pointer;
+  background: transparent; border: 1px solid #2b3d59; color: #cbd5e1;
+  font-size: 0.9rem; font-weight: 600;
+}
+dialog.bulk-modal .bp-btn-cancel:hover { border-color: #3b5173; color: #fff; }
+dialog.bulk-modal .bpm-btn-submit {
+  min-height: 40px; padding: 0 20px; border-radius: 8px; cursor: pointer;
+  background: #0d9488; border: 1px solid #0d9488; color: #fff;
+  font-size: 0.9rem; font-weight: 650;
+}
+dialog.bulk-modal .bpm-btn-submit:hover:not(:disabled) { background: #0f766e; }
+dialog.bulk-modal .bpm-btn-submit:disabled { opacity: 0.55; cursor: not-allowed; }
+dialog.bulk-modal .bp-btn-cancel:focus-visible,
+dialog.bulk-modal .bpm-btn-submit:focus-visible,
+dialog.bulk-modal .bp-close-btn:focus-visible {
+  outline: 2px solid #2dd4bf; outline-offset: 2px;
+}

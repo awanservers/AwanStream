@@ -158,84 +158,46 @@
     <button type="button" class="btn-asset-action btn-asset-primary" data-open-modal="upload-audio">Upload Audio</button>
   </div>
 <% } else { %>
-  <!-- Grid View: Persis 100% Sesuai Screenshot Audio StreamHib -->
-  <div id="asset-grid-view" class="asset-video-grid asset-audio-grid">
+  <!-- Grid View -->
+  <div id="asset-grid-view" class="asset-video-grid asset-audio-grid asset-card-grid">
     <% tracks.forEach(t => { %>
       <%
-        const sizeMb = !t.size_bytes ? '0 KB' : t.size_bytes < 1024*1024 ? Math.max(1, Math.round(t.size_bytes / 1024)) + ' KB' : (t.size_bytes / (1024*1024)).toFixed(2) + ' MB';
+        const sizeStr = !t.size_bytes ? '' : t.size_bytes < 1024*1024 ? Math.max(1, Math.round(t.size_bytes/1024)) + ' KB' : t.size_bytes < 1024*1024*1024 ? (t.size_bytes/(1024*1024)).toFixed(1) + ' MB' : (t.size_bytes/(1024*1024*1024)).toFixed(2) + ' GB';
+        const durSec = Math.round(t.duration_seconds || 0);
+        const durStr = durSec > 0 ? (Math.floor(durSec/3600) > 0 ? Math.floor(durSec/3600) + ':' + String(Math.floor((durSec%3600)/60)).padStart(2,'0') + ':' + String(durSec%60).padStart(2,'0') : Math.floor(durSec/60) + ':' + String(durSec%60).padStart(2,'0')) : '';
+        const metaParts = [sizeStr, durStr].filter(Boolean);
+        const hasLufs = t.integrated_lufs !== null && t.integrated_lufs !== undefined;
       %>
-      <div class="streamhib-audio-card" draggable="true" data-id="<%= t.id %>" data-title="<%= t.title %>" data-size="<%= t.size_bytes || 0 %>" data-time="<%= new Date(t.created_at || 0).getTime() %>">
-        <!-- Top: Checkbox on Top-Left -->
-        <div class="sh-audio-card-top">
-          <label class="sh-checkbox-wrap" title="Pilih audio">
-            <input type="checkbox" class="sh-audio-select" value="<%= t.id %>" />
-            <span class="sh-checkmark"></span>
-          </label>
-          <!-- Top-Right: Delete Button (Muncul Saat Hover) -->
-          <button type="button" class="sh-audio-delete-btn" data-audio-id="<%= t.id %>" data-audio-title="<%= t.title %>" title="Hapus Audio">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="3 6 5 6 21 6"/>
-              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-              <line x1="10" y1="11" x2="10" y2="17"/>
-              <line x1="14" y1="11" x2="14" y2="17"/>
-            </svg>
+      <article class="streamhib-audio-card asset-card" draggable="true" data-id="<%= t.id %>" data-title="<%= t.title %>" data-size="<%= t.size_bytes || 0 %>" data-time="<%= new Date(t.created_at || 0).getTime() %>">
+        <div class="asset-thumb asset-thumb-audio">
+          <button type="button" class="asset-audio-icon" data-open-modal="audio-preview" data-audio-src="/audio/<%= t.id %>/download" data-audio-title="<%= t.title %>" title="Putar audio" aria-label="Putar <%= t.title %>">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
           </button>
+          <% if (hasLufs) { %><span class="asset-badge is-ready" title="Loudness terukur"><%= Number(t.integrated_lufs).toFixed(1) %> LUFS</span><% } %>
+          <label class="asset-check" title="Pilih audio">
+            <input type="checkbox" class="sh-audio-select" value="<%= t.id %>" aria-label="Pilih <%= t.title %>" />
+          </label>
+          <% if (durStr) { %><span class="asset-dur"><%= durStr %></span><% } %>
         </div>
-
-        <!-- Center: Pink Circle Avatar with Music Note Icon -->
-        <div class="sh-audio-circle-wrap">
-          <div class="sh-audio-circle" data-open-modal="audio-preview" data-audio-src="/audio/<%= t.id %>/download" data-audio-title="<%= t.title %>" title="Putar audio">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9 18V5l12-2v13"/>
-              <circle cx="6" cy="18" r="3"/>
-              <circle cx="18" cy="16" r="3"/>
-            </svg>
+        <div class="asset-card-body">
+          <h3 class="asset-card-title" title="<%= t.title %>"><%= t.title %></h3>
+          <% if (metaParts.length) { %><p class="asset-card-meta"><%= metaParts.join(' · ') %></p><% } %>
+          <div class="asset-card-actions">
+            <button type="button" class="asset-act" data-open-modal="audio-preview" data-audio-src="/audio/<%= t.id %>/download" data-audio-title="<%= t.title %>" title="Putar audio" aria-label="Putar <%= t.title %>">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            </button>
+            <a href="/audio/<%= t.id %>/download" download="<%= t.filename || t.title %>" class="asset-act" title="Unduh audio" aria-label="Unduh <%= t.title %>">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            </a>
+            <button type="button" class="asset-act" data-open-modal="rename-audio" data-audio-id="<%= t.id %>" data-audio-title="<%= t.title %>" title="Ubah nama audio" aria-label="Ubah nama <%= t.title %>">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>
+            </button>
+            <button type="button" class="asset-act asset-act-danger sh-audio-delete-btn" data-audio-id="<%= t.id %>" data-audio-title="<%= t.title %>" title="Hapus audio" aria-label="Hapus <%= t.title %>">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            </button>
           </div>
         </div>
-
-        <!-- Title Centered -->
-        <div class="sh-audio-title" title="<%= t.title %>"><%= t.title %></div>
-
-        <!-- Size Pill Centered -->
-        <div class="sh-audio-size-pill">
-          <%= sizeMb %><% if (t.duration_seconds) { const d = Math.round(t.duration_seconds); %> · <%= Math.floor(d/60) %>:<%= String(d%60).padStart(2,'0') %><% } %>
-        </div>
-
-        <!-- Bottom 3 Action Buttons (Play, Download, Edit) -->
-        <div class="sh-audio-actions-row">
-          <!-- 1. Play Button -->
-          <button type="button" class="sh-audio-action-btn"
-                  data-open-modal="audio-preview"
-                  data-audio-src="/audio/<%= t.id %>/download"
-                  data-audio-title="<%= t.title %>"
-                  title="Putar Audio">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"/>
-              <polygon points="10 8 16 12 10 16 10 8"/>
-            </svg>
-          </button>
-
-          <!-- 2. Download Button -->
-          <a href="/audio/<%= t.id %>/download" download="<%= t.filename || t.title %>" class="sh-audio-action-btn" title="Download Audio">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-              <polyline points="7 10 12 15 17 10"/>
-              <line x1="12" y1="15" x2="12" y2="3"/>
-            </svg>
-          </a>
-
-          <!-- 3. Edit / Rename Button -->
-          <button type="button" class="sh-audio-action-btn"
-                  data-open-modal="rename-audio"
-                  data-audio-id="<%= t.id %>"
-                  data-audio-title="<%= t.title %>"
-                  title="Ubah Nama Audio">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
-            </svg>
-          </button>
-        </div>
-      </div>
+      </article>
     <% }); %>
   </div>
 
@@ -244,9 +206,9 @@
     <table class="table videos-table audio-table">
       <thead><tr>
         <th class="col-w-thumb"></th>
-        <th class="col-w-title">Title</th>
+        <th class="col-w-title">Judul</th>
         <th class="col-w-status">Status</th>
-        <th class="col-w-actions">Actions</th>
+        <th class="col-w-actions">Aksi</th>
       </tr></thead>
       <tbody>
         <% tracks.forEach(t => { %>
@@ -257,8 +219,8 @@
                       data-open-modal="audio-preview"
                       data-audio-src="/audio/<%= t.id %>/download"
                       data-audio-title="<%= t.title %>"
-                      title="Preview audio">
-                <span style="font-size: 1.2rem;">🎵</span>
+                      title="Putar audio">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
               </button>
             </td>
             <td class="video-title-cell">
@@ -292,11 +254,11 @@
               <button type="button" class="btn-icon" data-open-modal="audio-detail" data-audio-id="<%= t.id %>" data-audio-title="<%= t.title %>" title="Detail Audio">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
               </button>
-              <a href="/audio/<%= t.id %>/download" class="btn-icon" title="Download" download>
+              <a href="/audio/<%= t.id %>/download" class="btn-icon" title="Unduh audio" download>
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               </a>
-              <form method="POST" action="/audio/<%= t.id %><%- typeof csrfField !== 'undefined' ? csrfField : '' %>/delete" class="inline" data-confirm="Hapus audio '<%= t.title %>'?">
-                <button type="submit" class="btn-icon btn-icon-danger" title="Delete">
+              <form method="POST" action="/audio/<%= t.id %>/delete" class="inline" data-confirm="Hapus audio '<%= t.title %>'?"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
+                <button type="submit" class="btn-icon btn-icon-danger" title="Hapus audio">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                 </button>
               </form>
@@ -394,34 +356,40 @@
 </dialog>
 
 <!-- Upload Audio Modal -->
-<dialog id="upload-audio" class="modal">
+<dialog id="upload-audio" class="modal bulk-modal">
   <div class="modal-card">
-    <header class="modal-header">
-      <h2>Upload audio</h2>
-      <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+    <header class="bp-modal-header">
+      <div class="bpm-header-titles">
+        <h2 class="bp-modal-title">Upload Audio</h2>
+        <p class="bpm-header-sub">Bisa banyak file sekaligus, diupload satu per satu.</p>
+      </div>
+      <button type="button" class="bp-close-btn" data-close-modal aria-label="Tutup" title="Tutup">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </header>
     <form method="POST" action="/audio/upload" enctype="multipart/form-data" id="upload-audio-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <% if (_folderFilter) { %>
         <input type="hidden" name="folder_id" value="<%= _folderFilter %>">
       <% } %>
-      <div class="modal-body">
-        <div class="grid-2">
-          <label class="full">File
-            <input type="file" name="audio" accept=".mp3,.m4a,.aac,.wav,.ogg,.opus,.flac,.wma,audio/*" required>
-            <span class="small muted">Max 2 GB. Format: MP3, M4A, AAC, WAV, OGG, OPUS, FLAC, WMA.</span>
-          </label>
-          <label class="full">Title <span class="muted small">(opsional)</span>
-            <input type="text" name="title" placeholder="Kosongkan untuk pakai nama file">
-          </label>
+      <div class="modal-body bulk-body">
+        <label class="bulk-dropzone" id="upload-audio-dropzone">
+          <input type="file" name="audio" id="upload-audio-input" accept=".mp3,.m4a,.aac,.wav,.ogg,.opus,.flac,.wma,audio/*" multiple />
+          <span class="bulk-dropzone-title">Tarik file ke sini atau klik untuk memilih</span>
+          <span class="bulk-dropzone-hint">Format MP3, M4A, AAC, WAV, OGG, OPUS, FLAC, WMA. Maks 2 GB per file.</span>
+        </label>
+        <ul class="bulk-list" id="upload-audio-list" hidden></ul>
+        <div id="upload-audio-title-wrap">
+          <label class="bulk-label" for="upload-audio-title">Judul <span class="muted">(opsional, kosongkan untuk pakai nama file)</span></label>
+          <input type="text" id="upload-audio-title" name="title" class="bulk-input" autocomplete="off" />
         </div>
-        <div id="upload-audio-progress" style="display:none; margin-top:12px;">
-          <div class="progress"><div class="progress-bar" id="upload-audio-bar" style="width:0%; background:#14b8a6;"></div></div>
-          <div class="small muted" id="upload-audio-status">0%</div>
+        <div id="upload-audio-progress" class="bulk-overall" hidden>
+          <div class="progress"><div class="progress-bar" id="upload-audio-bar" style="width:0%"></div></div>
+          <div class="small muted" id="upload-audio-status"></div>
         </div>
       </div>
-      <footer class="modal-footer">
-        <button type="button" class="btn" data-close-modal id="upload-audio-cancel">Batal</button>
-        <button type="submit" class="btn btn-primary" id="upload-audio-submit" style="background:#0d9488; border-color:#0d9488;">Upload</button>
+      <footer class="modal-footer bulk-footer">
+        <button type="button" class="bp-btn-cancel" data-close-modal id="upload-audio-cancel">Batal</button>
+        <button type="submit" class="bpm-btn-submit" id="upload-audio-submit">Upload</button>
       </footer>
     </form>
   </div>
@@ -551,6 +519,7 @@
   </div>
 </dialog>
 
+<script src="/js/bulk-upload.js?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>"></script>
 <script>
 function escapeHtml(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 (function() {
@@ -744,116 +713,124 @@ function escapeHtml(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c
     });
   }
 
-  // XHR upload with progress bar.
+  // Bulk upload audio: satu file per satu file, gagal tidak menghentikan lain.
   const form = document.getElementById('upload-audio-form');
-  if (form) {
+  if (form && window.BulkUpload) {
     const dlg = document.getElementById('upload-audio');
     const cancelBtn = document.getElementById('upload-audio-cancel');
-    const progressDiv = document.getElementById('upload-audio-progress');
-    const bar = document.getElementById('upload-audio-bar');
-    const status = document.getElementById('upload-audio-status');
     const submit = document.getElementById('upload-audio-submit');
+    const status = document.getElementById('upload-audio-status');
     let activeXhr = null;
-    let cancelled = false;
 
-    form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const fd = new FormData(form);
-      const xhr = new XMLHttpRequest();
-      activeXhr = xhr;
-      cancelled = false;
+    const queue = window.BulkUpload.create({
+      input: document.getElementById('upload-audio-input'),
+      dropzone: document.getElementById('upload-audio-dropzone'),
+      list: document.getElementById('upload-audio-list'),
+      overall: document.getElementById('upload-audio-progress'),
+      overallBar: document.getElementById('upload-audio-bar'),
+      overallLabel: status,
+      titleWrap: document.getElementById('upload-audio-title-wrap'),
+      maxSize: 2 * 1024 * 1024 * 1024,
+      acceptExt: ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac', 'wma'],
+    });
 
-      progressDiv.style.display = 'block';
-      submit.disabled = true;
-      submit.textContent = 'Uploading…';
-      cancelBtn.textContent = 'Batalkan upload';
-
-      xhr.upload.onprogress = (ev) => {
-        if (ev.lengthComputable) {
-          const pct = Math.round((ev.loaded / ev.total) * 100);
-          bar.style.width = pct + '%';
-          const mb = (ev.loaded / (1024 * 1024)).toFixed(1);
-          const totalMb = (ev.total / (1024 * 1024)).toFixed(1);
-          status.textContent = pct + '% — ' + mb + ' / ' + totalMb + ' MB';
-        }
-      };
-      xhr.onload = () => {
-        activeXhr = null;
-        if (xhr.status >= 200 && xhr.status < 400) {
-          if (xhr.responseURL) {
+    function uploadOne(file, title, folderId, onProgress) {
+      return new Promise((resolve, reject) => {
+        const fd = new FormData();
+        fd.append('audio', file);
+        if (title) fd.append('title', title);
+        if (folderId) fd.append('folder_id', folderId);
+        const csrf = form.querySelector('input[name="_csrf"]');
+        if (csrf) fd.append('_csrf', csrf.value);
+        const xhr = new XMLHttpRequest();
+        activeXhr = xhr;
+        xhr.open('POST', '/audio/upload', true);
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) onProgress(ev.loaded / ev.total);
+        };
+        xhr.onload = () => {
+          activeXhr = null;
+          if (xhr.status >= 200 && xhr.status < 400) {
             try {
-              const resUrl = new URL(xhr.responseURL);
-              if (resUrl.searchParams.has('error')) {
-                window.location.href = resUrl.pathname + resUrl.search;
+              const u = new URL(xhr.responseURL);
+              if (u.searchParams.has('error')) {
+                reject(new Error(u.searchParams.get('error')));
                 return;
               }
             } catch (e) {}
+            resolve();
+          } else {
+            reject(new Error('HTTP ' + xhr.status));
           }
-          window.location.href = '/audio?notice=Audio+uploaded';
-        } else {
-          submit.disabled = false;
-          submit.textContent = 'Upload';
-          cancelBtn.textContent = 'Batal';
-          status.textContent = 'Upload failed (HTTP ' + xhr.status + ')';
-        }
-      };
-      xhr.onerror = () => {
-        activeXhr = null;
-        submit.disabled = false;
+        };
+        xhr.onerror = () => { activeXhr = null; reject(new Error('koneksi gagal')); };
+        xhr.onabort = () => { activeXhr = null; reject(new Error('aborted')); };
+        xhr.send(fd);
+      });
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const items = queue.items();
+      if (items.length === 0) {
+        document.getElementById('upload-audio-input').click();
+        return;
+      }
+      const titleInput = form.querySelector('input[name="title"]');
+      const title = items.length === 1 && titleInput ? titleInput.value.trim() : '';
+      const folderField = form.querySelector('[name="folder_id"]');
+      const folderId = folderField ? folderField.value : '';
+      submit.disabled = true;
+      submit.textContent = 'Mengupload…';
+      cancelBtn.textContent = 'Batalkan upload';
+
+      const result = await queue.run((file, item, onProgress) =>
+        uploadOne(file, title, folderId, onProgress));
+
+      submit.disabled = false;
+      cancelBtn.textContent = 'Batal';
+      if (result.cancelled) {
         submit.textContent = 'Upload';
-        cancelBtn.textContent = 'Batal';
-        status.textContent = 'Network error';
-      };
-      xhr.onabort = () => {
-        activeXhr = null;
-        submit.disabled = false;
-        submit.textContent = 'Upload';
-        cancelBtn.textContent = 'Batal';
-        status.textContent = 'Upload dibatalkan';
-        bar.style.width = '0%';
-      };
-      xhr.open('POST', '/audio/upload', true);
-      xhr.send(fd);
+        status.textContent = 'Upload dibatalkan.';
+      } else if (result.failed === 0) {
+        status.textContent = 'Selesai, memuat ulang daftar…';
+        window.location.reload();
+      } else {
+        submit.textContent = 'Upload ulang yang gagal';
+        status.textContent = result.ok + ' selesai, ' + result.failed + ' gagal.';
+      }
     });
 
     cancelBtn.addEventListener('click', (e) => {
-      if (!submit.disabled) return;
+      if (!queue.isRunning()) return;
       e.preventDefault();
       e.stopPropagation();
-      cancelled = true;
+      queue.cancel();
       if (activeXhr && activeXhr.readyState !== XMLHttpRequest.DONE) {
         try { activeXhr.abort(); } catch (_) {}
         activeXhr = null;
       }
-      window.__closeModal(dlg);
     }, true);
 
     dlg.addEventListener('cancel', (e) => {
-      if (submit.disabled) {
-        e.preventDefault();
-      }
+      if (queue.isRunning()) e.preventDefault();
     });
-
     dlg.addEventListener('click', (e) => {
-      if (submit.disabled) {
-        const closeBtn = e.target.closest('[data-close-modal]');
-        if (closeBtn || e.target === dlg) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
+      if (!queue.isRunning()) return;
+      if (e.target.closest('[data-close-modal]') || e.target === dlg) {
+        e.preventDefault();
+        e.stopPropagation();
       }
     }, true);
 
     dlg.addEventListener('modal:before-open', () => {
-      progressDiv.style.display = 'none';
-      bar.style.width = '0%';
-      status.textContent = '0%';
+      if (queue.isRunning()) return;
+      queue.reset();
+      form.reset();
       submit.disabled = false;
       submit.textContent = 'Upload';
       cancelBtn.textContent = 'Batal';
-      cancelled = false;
       activeXhr = null;
-      form.reset();
     });
   }
 

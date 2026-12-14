@@ -32,7 +32,7 @@
           <span class="brand-title-blue">Awan</span><span class="brand-title-red">Stream</span>
         </div>
         <div class="sidebar-brand-sub">
-          <span id="sidebar-timezone" style="white-space:normal;overflow:visible;text-overflow:clip;font-size:0.72rem;line-height:1.25;">Zona waktu: mendeteksi…</span>
+          <span>Live streaming 24/7</span>
         </div>
       </div>
     </div>
@@ -246,12 +246,6 @@
           return tz || ('UTC' + (off >= 0 ? '+' : '') + off);
         }
         var label = zoneLabel(new Date());
-        var side = document.getElementById('sidebar-timezone');
-        if (side) {
-          var city = tz ? tz.split('/').pop().replace(/_/g, ' ') : '';
-          side.textContent = city && label !== tz ? label + ' \u00b7 ' + city : label;
-          side.title = 'Zona waktu Anda' + (tz ? ': ' + tz : '');
-        }
         var pill = document.getElementById('topbar-clock-pill');
         if (pill) pill.title = 'Waktu perangkat Anda' + (tz ? ' — ' + tz : '');
         function tick() {

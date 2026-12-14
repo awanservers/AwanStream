@@ -9,6 +9,14 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.15] - 2026-12-14
+
+### Changed
+- Upload Video/Audio/Gambar jadi bulk: drag-drop + banyak file, daftar file dengan progress per file dan keseluruhan, gagal per file tidak menghentikan antrean. Tab From PC/From URL di modal upload video dihapus (import link tetap lewat tombol Import Drive).
+- Kartu grid Video/Audio/Images seragam: thumbnail memenuhi area atas, badge status/LUFS kecil, judul maks 2 baris, meta satu baris, aksi ikon ringkas di bawah.
+- Perbaikan bug CSRF: hidden field yang terselip di atribut action form dipindah ke dalam form (hapus video/audio, stop/start stream, jadwal, riwayat, playlist, judul/thumbnail, YouTube).
+- Modal Buat/Edit Playlist Video, Playlist Judul, dan Playlist Thumbnail disamakan gaya modal muxing: lebar ringkas, header judul + keterangan satu kalimat, satu aksen teal, label normal, kotak info besar jadi teks kecil. Keterangan modal muxing diperjelas. Teks bawah logo sidebar menjadi "Live streaming 24/7" (label zona tetap di jam topbar).
+
 ## [0.2.14] - 2026-12-14
 
 ### Changed

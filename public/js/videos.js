@@ -298,86 +298,64 @@ if (workspaceFilterSelect) {
   });
 }
 
-// Upload — chunked with auto-resume and retry per chunk.
-// Falls back to single XHR for files <= 50 MB (overhead not worth it).
+// Upload video: bulk queue, satu file per satu file. File besar memakai
+// chunked upload dengan resume + retry per chunk, file kecil XHR biasa.
+// Kegagalan satu file tidak menghentikan file lain.
 (function () {
-  // Tab switching for upload modal.
-  const tabs = document.querySelectorAll('.modal-tabs .tab');
-  tabs.forEach((tab) => {
-    tab.addEventListener('click', () => {
-      const target = tab.dataset.tab;
-      tab.closest('.modal-card').querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-      tab.closest('.modal-tabs').querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-      tab.classList.add('active');
-      const panel = document.getElementById(target);
-      if (panel) panel.classList.add('active');
-    });
-  });
-
   const form = document.getElementById('upload-form');
-  if (!form) return;
+  if (!form || !window.BulkUpload) return;
   const dlg = document.getElementById('upload');
   const progress = document.getElementById('upload-progress');
   const bar = progress.querySelector('.progress-bar');
   const label = progress.querySelector('.progress-label');
   const submitBtn = document.getElementById('upload-submit');
   const cancelBtn = document.getElementById('upload-cancel');
+  const fileInput = document.getElementById('upload-file-input');
 
-  // Tunables — kept in sync with src/chunkUpload.js (CHUNK_SIZE = 10 MB).
   const CHUNK_SIZE = 10 * 1024 * 1024;
-  const CHUNKED_THRESHOLD = 50 * 1024 * 1024;   // <= 50 MB: simple XHR
+  const CHUNKED_THRESHOLD = 50 * 1024 * 1024;
   const MAX_RETRIES_PER_CHUNK = 5;
-  const RETRY_BASE_DELAY = 2000;                 // 2s, doubles each attempt
-  const LS_KEY = 'awanstream:pending_upload';   // localStorage key for resume
+  const RETRY_BASE_DELAY = 2000;
+  const LS_KEY = 'awanstream:pending_upload';
 
-  // -------- Resume state (localStorage) --------
   function lsGet() {
     try {
-      const raw = localStorage.getItem(LS_KEY);
-      if (!raw) return null;
-      const v = JSON.parse(raw);
-      if (!v || !v.uploadId) return null;
-      return v;
+      const v = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
+      return v && v.uploadId ? v : null;
     } catch (_) { return null; }
   }
-  function lsSet(v) {
-    try { localStorage.setItem(LS_KEY, JSON.stringify(v)); } catch (_) {}
-  }
-  function lsClear() {
-    try { localStorage.removeItem(LS_KEY); } catch (_) {}
-  }
-  // File identity check — same name, size, lastModified means very likely
-  // the same file. Not 100% guaranteed (could rename + edit), but good enough
-  // and avoids hashing 400 MB on every modal open.
-  function fileMatches(savedFile, file) {
-    if (!savedFile || !file) return false;
-    return savedFile.name === file.name
-      && savedFile.size === file.size
-      && savedFile.lastModified === file.lastModified;
-  }
-
-  function fmtBytes(n) {
-    if (n < 1024) return n + ' B';
-    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
-    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
-  }
-  function fmtEta(sec) {
-    if (!Number.isFinite(sec) || sec < 0) return '—';
-    const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
-    if (m >= 60) {
-      const h = Math.floor(m / 60), mm = m % 60;
-      return h + 'h ' + mm + 'm';
-    }
-    return m + 'm ' + s + 's';
+  function lsSet(v) { try { localStorage.setItem(LS_KEY, JSON.stringify(v)); } catch (_) {} }
+  function lsClear() { try { localStorage.removeItem(LS_KEY); } catch (_) {} }
+  function fileMatches(saved, file) {
+    return saved && file && saved.name === file.name &&
+      saved.size === file.size && saved.lastModified === file.lastModified;
   }
   function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
   let activeXhr = null;
   let cancelled = false;
+  let pendingResume = null;
 
-  // Resume banner state — populated when modal opens with a pending upload.
-  let pendingResume = null;     // { uploadId, totalChunks, receivedChunks[], filename, fileSize, title, folderId }
+  const queue = window.BulkUpload.create({
+    input: fileInput,
+    dropzone: document.getElementById('upload-dropzone'),
+    list: document.getElementById('upload-file-list'),
+    overall: progress,
+    overallBar: bar,
+    overallLabel: label,
+    titleWrap: document.getElementById('upload-title-wrap'),
+    maxSize: 5 * 1024 * 1024 * 1024,
+    acceptExt: ['mp4', 'mkv', 'mov', 'flv', 'ts', 'webm'],
+    onChange: function (items) {
+      // File cocok dengan resume: langsung jalan sebagai resume.
+      if (pendingResume && items.length === 1 &&
+          fileMatches(pendingResume.savedFile, items[0].file)) {
+        hideResumeBanner();
+        setTimeout(() => form.requestSubmit(), 0);
+      }
+    },
+  });
+
   const resumeBanner = document.getElementById('resume-banner');
   const resumeBannerInfo = document.getElementById('resume-banner-info');
   const resumeBtn = document.getElementById('resume-banner-resume');
@@ -391,8 +369,7 @@ if (workspaceFilterSelect) {
   async function checkPendingUpload() {
     hideResumeBanner();
     const saved = lsGet();
-    if (!saved || !saved.uploadId) return;
-    // Ask server if session still exists & is incomplete.
+    if (!saved) return;
     let info;
     try {
       const r = await fetch('/videos/chunked/' + encodeURIComponent(saved.uploadId) + '/status');
@@ -412,9 +389,9 @@ if (workspaceFilterSelect) {
     };
     const pct = Math.round((pendingResume.receivedChunks.length / pendingResume.totalChunks) * 100);
     if (resumeBannerInfo) {
-      resumeBannerInfo.textContent = pendingResume.filename
-        + ' · ' + fmtBytes(pendingResume.fileSize)
-        + ' · ' + pct + '% done (' + pendingResume.receivedChunks.length + '/' + pendingResume.totalChunks + ' chunks)';
+      resumeBannerInfo.textContent = pendingResume.filename + ' · ' +
+        window.BulkUpload.fmtBytes(pendingResume.fileSize) + ' · ' + pct + '% selesai. ' +
+        'Pilih file yang sama untuk melanjutkan.';
     }
     if (resumeBanner) resumeBanner.style.display = 'flex';
   }
@@ -429,97 +406,81 @@ if (workspaceFilterSelect) {
       hideResumeBanner();
     });
   }
-
   if (resumeBtn) {
-    resumeBtn.addEventListener('click', () => {
-      if (!pendingResume) return;
-      // User must re-select the same file (browsers don't keep file handles across reloads).
-      const fileInput = form.querySelector('input[type=file]');
-      fileInput.click();
-      // Once user picks a file, the change handler below will validate it
-      // matches and trigger the resumed upload automatically.
-      fileInput.dataset.pendingResume = '1';
-    });
+    resumeBtn.addEventListener('click', () => { if (pendingResume) fileInput.click(); });
   }
 
-  // When user picks a file with a pending resume, validate match.
-  const fileInputForResume = form.querySelector('input[type=file]');
-  if (fileInputForResume) {
-    fileInputForResume.addEventListener('change', () => {
-      if (!fileInputForResume.dataset.pendingResume || !pendingResume) return;
-      delete fileInputForResume.dataset.pendingResume;
-      const f = fileInputForResume.files && fileInputForResume.files[0];
-      if (!f) return;
-      if (!fileMatches(pendingResume.savedFile, f)) {
-        if (!confirm('File yang dipilih beda dengan upload sebelumnya (nama/ukuran/tanggal modifikasi).\n\nLanjut sebagai upload baru? (Upload lama akan di-discard)')) {
-          fileInputForResume.value = '';
-          return;
-        }
-        // Discard old session, treat as fresh upload.
-        fetch('/videos/chunked/' + encodeURIComponent(pendingResume.uploadId), { method: 'DELETE' }).catch(() => {});
-        lsClear();
-        hideResumeBanner();
-        return;
-      }
-      // File matches — auto-submit to trigger resumed upload.
-      hideResumeBanner();
-      // Defer submit so the change event finishes first.
-      setTimeout(() => form.requestSubmit(), 0);
-    });
-  }
-
-  // ---- Single-XHR fallback (for small files) ----
-  function uploadSimple(file, title, folderId) {
+  function uploadSimple(file, title, folderId, onProgress) {
     return new Promise((resolve, reject) => {
       const data = new FormData();
       data.append('video', file);
       if (title) data.append('title', title);
       if (folderId) data.append('folder_id', folderId);
+      const csrf = form.querySelector('input[name="_csrf"]');
+      if (csrf) data.append('_csrf', csrf.value);
 
       const xhr = new XMLHttpRequest();
       activeXhr = xhr;
       xhr.open('POST', '/videos/upload');
-
-      const started = Date.now();
       xhr.upload.onprogress = (ev) => {
-        if (!ev.lengthComputable) return;
-        const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
-        bar.style.width = pct + '%';
-        const elapsed = (Date.now() - started) / 1000;
-        const speed = ev.loaded / Math.max(1, elapsed);
-        const eta = speed > 0 ? (ev.total - ev.loaded) / speed : null;
-        label.textContent = [
-          pct + '%',
-          fmtBytes(ev.loaded) + ' / ' + fmtBytes(ev.total),
-          fmtBytes(speed) + '/s',
-          'eta ' + fmtEta(eta),
-        ].join(' · ');
+        if (ev.lengthComputable) onProgress(ev.loaded / ev.total);
       };
       xhr.onload = () => {
         activeXhr = null;
-        if (xhr.status >= 200 && xhr.status < 400) resolve();
-        else reject(new Error('HTTP ' + xhr.status));
+        if (xhr.status >= 200 && xhr.status < 400) {
+          // Redirect ke ?error= berarti server menolak file ini.
+          try {
+            const u = new URL(xhr.responseURL);
+            if (u.searchParams.has('error')) {
+              reject(new Error(u.searchParams.get('error')));
+              return;
+            }
+          } catch (_) {}
+          resolve();
+        } else {
+          reject(new Error('HTTP ' + xhr.status));
+        }
       };
-      xhr.onerror = () => { activeXhr = null; reject(new Error('Network error')); };
+      xhr.onerror = () => { activeXhr = null; reject(new Error('koneksi gagal')); };
       xhr.onabort = () => { activeXhr = null; reject(new Error('aborted')); };
       xhr.send(data);
     });
   }
 
-  // ---- Chunked upload with per-chunk retry ----
-  // If `existing` is provided ({uploadId, totalChunks, receivedSet}), we skip
-  // init and resume from where we left off.
-  async function uploadChunked(file, title, folderId, existing) {
+  function sendChunk(uploadId, index, blob, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      activeXhr = xhr;
+      xhr.open('PUT', '/videos/chunked/' + uploadId + '/' + index);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) onProgress(ev.loaded);
+      };
+      xhr.onload = () => {
+        activeXhr = null;
+        if (xhr.status >= 200 && xhr.status < 400) resolve();
+        else {
+          let msg = 'HTTP ' + xhr.status;
+          try {
+            const j = JSON.parse(xhr.responseText);
+            if (j && j.error) msg = j.error;
+          } catch (_) {}
+          reject(new Error(msg));
+        }
+      };
+      xhr.onerror = () => { activeXhr = null; reject(new Error('koneksi gagal')); };
+      xhr.onabort = () => { activeXhr = null; reject(new Error('aborted')); };
+      xhr.send(blob);
+    });
+  }
+
+  async function uploadChunked(file, title, folderId, existing, onProgress) {
     let uploadId, totalChunks;
     let receivedSet = new Set();
-
     if (existing) {
       uploadId = existing.uploadId;
       totalChunks = existing.totalChunks;
       receivedSet = existing.receivedSet || new Set();
-      label.textContent = 'resuming (' + receivedSet.size + '/' + totalChunks + ' chunks done)…';
     } else {
-      label.textContent = 'preparing chunks…';
       const initRes = await fetch('/videos/chunked/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -527,12 +488,11 @@ if (workspaceFilterSelect) {
       });
       if (!initRes.ok) {
         const err = await initRes.json().catch(() => ({ error: 'HTTP ' + initRes.status }));
-        throw new Error(err.error || 'init failed');
+        throw new Error(err.error || 'init gagal');
       }
       const init = await initRes.json();
       uploadId = init.uploadId;
       totalChunks = init.totalChunks;
-      // Persist for resume.
       lsSet({
         uploadId, totalChunks,
         title: title || '',
@@ -542,67 +502,37 @@ if (workspaceFilterSelect) {
       });
     }
 
-    // Start counters reflect already-uploaded chunks (resume).
-    let bytesUploaded = receivedSet.size * CHUNK_SIZE;
-    if (bytesUploaded > file.size) bytesUploaded = file.size; // last chunk smaller
-    const startedAt = Date.now();
-    let lastSpeedSampleTs = startedAt;
-    let lastSpeedSampleBytes = bytesUploaded;
-    let smoothedSpeed = 0;
+    let bytesUploaded = Math.min(receivedSet.size * CHUNK_SIZE, file.size);
+    onProgress(file.size ? bytesUploaded / file.size : 0);
 
     for (let i = 0; i < totalChunks; i++) {
       if (cancelled) throw new Error('aborted');
-      if (receivedSet.has(i)) continue; // already on server
-
+      if (receivedSet.has(i)) continue;
       const start = i * CHUNK_SIZE;
-      const end = Math.min(start + CHUNK_SIZE, file.size);
-      const blob = file.slice(start, end);
-
+      const blob = file.slice(start, Math.min(start + CHUNK_SIZE, file.size));
       let attempt = 0;
       while (true) {
         if (cancelled) throw new Error('aborted');
         try {
-          await sendChunk(uploadId, i, blob, (chunkLoaded) => {
-            const totalLoaded = bytesUploaded + chunkLoaded;
-            const pct = Math.min(99, Math.round((totalLoaded / file.size) * 100));
-            bar.style.width = pct + '%';
-            const now = Date.now();
-            const dt = (now - lastSpeedSampleTs) / 1000;
-            if (dt >= 1) {
-              const inst = (totalLoaded - lastSpeedSampleBytes) / dt;
-              smoothedSpeed = smoothedSpeed === 0 ? inst : smoothedSpeed * 0.7 + inst * 0.3;
-              lastSpeedSampleTs = now;
-              lastSpeedSampleBytes = totalLoaded;
-            }
-            const eta = smoothedSpeed > 0 ? (file.size - totalLoaded) / smoothedSpeed : null;
-            label.textContent = [
-              pct + '%',
-              fmtBytes(totalLoaded) + ' / ' + fmtBytes(file.size),
-              (smoothedSpeed > 0 ? fmtBytes(smoothedSpeed) + '/s' : '…'),
-              'eta ' + fmtEta(eta),
-              'chunk ' + (i + 1) + '/' + totalChunks + (attempt > 0 ? ' (retry ' + attempt + ')' : ''),
-            ].join(' · ');
+          await sendChunk(uploadId, i, blob, (loaded) => {
+            onProgress(Math.min(0.99, (bytesUploaded + loaded) / file.size));
           });
-          break; // success
+          break;
         } catch (err) {
           if (cancelled) throw new Error('aborted');
           attempt++;
           if (attempt > MAX_RETRIES_PER_CHUNK) {
-            throw new Error('Chunk ' + (i + 1) + ' failed after ' + MAX_RETRIES_PER_CHUNK + ' retries: ' + err.message);
+            throw new Error('chunk ' + (i + 1) + ' gagal: ' + err.message);
           }
-          const delay = Math.min(30000, RETRY_BASE_DELAY * Math.pow(2, attempt - 1));
-          label.textContent = 'chunk ' + (i + 1) + '/' + totalChunks + ' failed (' + err.message + '), retry in ' + Math.round(delay / 1000) + 's…';
-          await sleep(delay);
+          await sleep(Math.min(30000, RETRY_BASE_DELAY * Math.pow(2, attempt - 1)));
         }
       }
       bytesUploaded += blob.size;
       receivedSet.add(i);
+      onProgress(Math.min(0.99, bytesUploaded / file.size));
     }
 
-    // 3. Finalize: server merges chunks, creates video row.
     if (cancelled) throw new Error('aborted');
-    label.textContent = 'finalizing…';
-    bar.style.width = '99%';
     const finRes = await fetch('/videos/chunked/' + uploadId + '/finalize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -610,151 +540,115 @@ if (workspaceFilterSelect) {
     });
     if (!finRes.ok) {
       const err = await finRes.json().catch(() => ({ error: 'HTTP ' + finRes.status }));
-      throw new Error(err.error || 'finalize failed');
+      throw new Error(err.error || 'finalize gagal');
     }
-    bar.style.width = '100%';
     lsClear();
-    return uploadId;
-  }
-
-  // Send a single chunk via XHR so we get upload progress events.
-  function sendChunk(uploadId, index, blob, onProgress) {
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      activeXhr = xhr;
-      xhr.open('PUT', '/videos/chunked/' + uploadId + '/' + index);
-      xhr.upload.onprogress = (ev) => {
-        if (ev.lengthComputable && onProgress) onProgress(ev.loaded);
-      };
-      xhr.onload = () => {
-        activeXhr = null;
-        if (xhr.status >= 200 && xhr.status < 400) {
-          resolve();
-        } else {
-          let msg = 'HTTP ' + xhr.status;
-          try {
-            const j = JSON.parse(xhr.responseText);
-            if (j && j.error) msg = j.error;
-          } catch (_) {}
-          reject(new Error(msg));
-        }
-      };
-      xhr.onerror = () => { activeXhr = null; reject(new Error('network error')); };
-      xhr.onabort = () => { activeXhr = null; reject(new Error('aborted')); };
-      xhr.ontimeout = () => { activeXhr = null; reject(new Error('timeout')); };
-      // No xhr.timeout — chunk size keeps requests bounded; rely on retry on stall.
-      xhr.send(blob);
-    });
   }
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const fileInput = form.querySelector('input[type=file]');
-    if (!fileInput.files || fileInput.files.length === 0) return;
-
-    const file = fileInput.files[0];
-    const title = form.querySelector('input[name="title"]').value.trim();
+    const items = queue.items();
+    if (items.length === 0) {
+      fileInput.click();
+      return;
+    }
+    const titleInput = form.querySelector('input[name="title"]');
+    const title = items.length === 1 && titleInput ? titleInput.value.trim() : '';
     const folderField = form.querySelector('[name="folder_id"]');
     const folderId = folderField ? folderField.value : '';
 
     cancelled = false;
-    progress.style.display = 'block';
-    bar.style.width = '0%';
-    label.textContent = 'starting…';
     submitBtn.disabled = true;
-    submitBtn.textContent = 'Uploading…';
+    submitBtn.textContent = 'Mengupload…';
     cancelBtn.textContent = 'Batalkan upload';
 
-    // If a resume is in progress and the picked file matches, resume.
-    let existing = null;
-    if (pendingResume && fileMatches(pendingResume.savedFile, file)) {
-      existing = {
-        uploadId: pendingResume.uploadId,
-        totalChunks: pendingResume.totalChunks,
-        receivedSet: new Set(pendingResume.receivedChunks),
-      };
-    }
-
-    // Disk pre-check (skip for resume — server already accepted earlier).
-    if (!existing) {
-      try {
-        const r = await fetch('/videos/disk-check?bytes=' + file.size, { cache: 'no-store' });
-        if (r.ok) {
-          const dc = await r.json();
-          if (!dc.ok) {
-            const free = dc.stats ? fmtBytes(dc.stats.free) : '?';
-            label.textContent = 'disk hampir penuh: free ' + free + ' (' + (dc.reason || 'tidak cukup') + ')';
-            submitBtn.disabled = false;
-            submitBtn.textContent = 'Upload';
-            cancelBtn.textContent = 'Batal';
-            return;
-          }
-        }
-      } catch (_) { /* server unreachable — let backend reject if needed */ }
-    }
-
+    // Cek ruang disk untuk total file yang belum selesai.
+    const pendingBytes = items
+      .filter(i => i.status !== 'done' && i.status !== 'invalid')
+      .reduce((sum, i) => sum + i.file.size, 0);
     try {
+      const r = await fetch('/videos/disk-check?bytes=' + pendingBytes, { cache: 'no-store' });
+      if (r.ok) {
+        const dc = await r.json();
+        if (!dc.ok) {
+          label.textContent = 'Disk hampir penuh, ruang bebas ' +
+            (dc.stats ? window.BulkUpload.fmtBytes(dc.stats.free) : '?') + '.';
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Upload';
+          cancelBtn.textContent = 'Batal';
+          return;
+        }
+      }
+    } catch (_) { /* backend tetap menolak bila memang penuh */ }
+
+    const result = await queue.run(async (file, item, onProgress) => {
+      let existing = null;
+      if (pendingResume && fileMatches(pendingResume.savedFile, file)) {
+        existing = {
+          uploadId: pendingResume.uploadId,
+          totalChunks: pendingResume.totalChunks,
+          receivedSet: new Set(pendingResume.receivedChunks),
+        };
+        pendingResume = null;
+      }
       if (file.size <= CHUNKED_THRESHOLD && !existing) {
-        await uploadSimple(file, title, folderId);
+        await uploadSimple(file, title, folderId, onProgress);
       } else {
-        await uploadChunked(file, title, folderId, existing);
+        await uploadChunked(file, title, folderId, existing, onProgress);
       }
-      label.textContent = 'done, reloading…';
-      try { dlg.close(); } catch (_) {}
-      window.location.href = '/videos';
-    } catch (err) {
-      if (err && err.message === 'aborted') {
-        label.textContent = 'upload dibatalkan (chunks kept on server, refresh untuk Resume)';
-        bar.style.width = '0%';
-      } else {
-        label.textContent = 'upload failed: ' + (err && err.message ? err.message : err);
-      }
-      submitBtn.disabled = false;
+    });
+
+    submitBtn.disabled = false;
+    cancelBtn.textContent = 'Batal';
+    if (result.cancelled) {
       submitBtn.textContent = 'Upload';
-      cancelBtn.textContent = 'Batal';
+      label.textContent = 'Upload dibatalkan. File besar yang terputus bisa dilanjutkan dari banner resume.';
+      checkPendingUpload();
+      return;
+    }
+    if (result.failed === 0) {
+      label.textContent = 'Selesai, memuat ulang daftar…';
+      try { dlg.close(); } catch (_) {}
+      window.location.reload();
+    } else {
+      submitBtn.textContent = 'Upload ulang yang gagal';
+      label.textContent = result.ok + ' selesai, ' + result.failed +
+        ' gagal. Perbaiki penyebabnya lalu upload ulang, atau tutup modal untuk melihat yang sudah masuk.';
     }
   });
 
   cancelBtn.addEventListener('click', (e) => {
-    if (!submitBtn.disabled) return; // not uploading, default close
+    if (!queue.isRunning()) return;
     e.preventDefault();
     e.stopPropagation();
     cancelled = true;
+    queue.cancel();
     if (activeXhr && activeXhr.readyState !== XMLHttpRequest.DONE) {
       try { activeXhr.abort(); } catch (_) {}
       activeXhr = null;
     }
   }, true);
 
-  // Prevent closing the modal when upload is in progress (ESC key)
   dlg.addEventListener('cancel', (e) => {
-    if (submitBtn.disabled) {
-      e.preventDefault();
-    }
+    if (queue.isRunning()) e.preventDefault();
   });
-
-  // Prevent closing the modal when upload is in progress (backdrop click or 'x' button)
   dlg.addEventListener('click', (e) => {
-    if (submitBtn.disabled) {
-      const closeBtn = e.target.closest('[data-close-modal]');
-      if (closeBtn || e.target === dlg) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+    if (!queue.isRunning()) return;
+    if (e.target.closest('[data-close-modal]') || e.target === dlg) {
+      e.preventDefault();
+      e.stopPropagation();
     }
   }, true);
 
   dlg.addEventListener('modal:before-open', () => {
-    progress.style.display = 'none';
-    bar.style.width = '0%';
-    label.textContent = 'starting…';
+    if (queue.isRunning()) return;
+    queue.reset();
+    form.reset();
     submitBtn.disabled = false;
     submitBtn.textContent = 'Upload';
     cancelBtn.textContent = 'Batal';
     cancelled = false;
     activeXhr = null;
-    form.reset();
-    // Check for pending upload to offer resume.
     checkPendingUpload();
   });
 })();
