@@ -9,6 +9,12 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.18] - 2026-12-14
+
+### Changed
+- Modal muxing dua kolom Video Loop dan Audio Track: pencarian, filter folder (teks utuh), Pilih Semua, checklist baris horizontal rata kiri, dan panel Urutan Video/Audio di bawah tiap kolom dengan naik/turun/hapus. Satu aksen teal.
+- Daftar hasil muxing jadi kartu grid responsif: ikon, nama satu baris, chip tanggal, kotak VIDEO LOOP dan AUDIO TRACK berisi jumlah file, tombol Edit/Hapus di bawah kartu. Tab playlist lain tetap list vertikal.
+
 ## [0.2.17] - 2026-12-14
 
 ### Changed

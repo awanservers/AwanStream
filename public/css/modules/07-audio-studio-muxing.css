@@ -3888,3 +3888,146 @@ dialog#new-playlist-muxing .mux-filter-empty {
     width: 60px !important; min-width: 60px !important; height: 40px !important;
   }
 }
+
+/* UI CLEANUP 10: muxing kayak StreamHib, satu aksen teal.
+   Alasan: user memilih layout StreamHib untuk modal dua kolom dan
+   kartu hasil muxing; warna hijau/pink mereka tidak dipakai, tab
+   playlist lain tetap list vertikal (class muxing dipisah). */
+/* Daftar hasil muxing: kartu grid responsif */
+.streamhib-muxing-grid {
+  display: grid !important;
+  flex-direction: initial !important;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)) !important;
+  gap: 14px !important;
+}
+.streamhib-muxing-card {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  width: auto !important;
+  gap: 10px !important;
+  padding: 16px !important;
+  background: #131e31 !important;
+  border: 1px solid #22314a !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+}
+.streamhib-muxing-card:hover {
+  border-color: #2b3d5c !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+.muxing-card-head {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+}
+.muxing-card-head .muxing-card-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 38px !important; height: 38px !important; flex: none;
+  background: rgba(20, 184, 166, 0.12) !important;
+  border: 1px solid rgba(20, 184, 166, 0.35);
+  color: #2dd4bf !important; border-radius: 10px !important;
+}
+.muxing-card-head .muxing-card-title {
+  flex: 1; min-width: 0; margin: 0 !important; font-size: 0.98rem !important;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.muxing-used-badge { flex: none; }
+.muxing-card-date { display: flex; }
+.muxing-date-chip {
+  padding: 2px 9px; border-radius: 999px;
+  border: 1px solid #263449; background: #111a28;
+  color: #94a3b8; font-size: 0.74rem; white-space: nowrap;
+}
+.muxing-card-boxes {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+}
+.muxing-inset-box {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 10px 12px; border-radius: 8px;
+  background: #0e1728; border: 1px solid #1e2b40;
+  min-width: 0;
+}
+.muxing-inset-label {
+  font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; color: #5eead4;
+}
+.muxing-inset-count { font-size: 0.88rem; color: #e2e8f0; }
+.streamhib-muxing-card .muxing-card-actions {
+  display: flex !important; gap: 8px !important;
+  margin-top: auto !important; padding-top: 4px !important;
+  border-top: none !important;
+}
+.streamhib-muxing-card .muxing-action-btn {
+  flex: 1; justify-content: center; min-height: 38px;
+}
+@media (max-width: 640px) {
+  .streamhib-muxing-card .muxing-card-actions .muxing-action-btn span { display: inline; }
+}
+
+/* Modal muxing dua kolom: baris checklist horizontal rata kiri */
+dialog#new-playlist-muxing { width: min(980px, calc(100vw - 32px)) !important; }
+dialog#new-playlist-muxing .mux-filter-row { display: flex; gap: 8px; }
+dialog#new-playlist-muxing .mux-filter-row .mux-search {
+  flex: 1 1 auto; min-width: 0;
+}
+dialog#new-playlist-muxing .mux-folder-filter {
+  flex: 0 0 172px; min-width: 172px; width: 172px;
+}
+dialog#new-playlist-muxing .mux-select-all {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 8px; margin-bottom: 4px;
+  font-size: 0.85rem; color: #cbd5e1; cursor: pointer; text-align: left;
+}
+dialog#new-playlist-muxing .mux-list {
+  max-height: 250px; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 2px;
+}
+dialog#new-playlist-muxing .mux-row {
+  display: grid;
+  grid-template-columns: 18px 56px minmax(0, 1fr) auto;
+  align-items: center; justify-items: stretch;
+  gap: 10px; width: 100%; box-sizing: border-box;
+  padding: 6px 8px; border-radius: 8px; cursor: pointer;
+  border: 1px solid transparent; text-align: left;
+}
+dialog#new-playlist-muxing .mux-row:hover { background: rgba(148, 163, 184, 0.08); }
+dialog#new-playlist-muxing .mux-row.active {
+  background: rgba(20, 184, 166, 0.1);
+  border-color: rgba(20, 184, 166, 0.45);
+}
+dialog#new-playlist-muxing .mux-row-name {
+  min-width: 0; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+dialog#new-playlist-muxing .mux-order-panel {
+  margin-top: 14px; padding-top: 12px;
+  border-top: 1px solid #233148;
+}
+dialog#new-playlist-muxing .mux-order-panel h4 {
+  margin: 0 0 8px; font-size: 0.88rem; font-weight: 650; color: #e2e8f0;
+}
+dialog#new-playlist-muxing .mux-order-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: 180px; overflow-y: auto;
+}
+dialog#new-playlist-muxing .mux-order-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px; border-radius: 8px;
+  background: rgba(20, 184, 166, 0.07);
+  border: 1px solid rgba(20, 184, 166, 0.25);
+}
+dialog#new-playlist-muxing .mux-order-num {
+  flex: none; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 10px; background: #0d9488; color: #fff;
+  font-size: 0.72rem; font-weight: 700; line-height: 20px; text-align: center;
+}
+dialog#new-playlist-muxing .mux-order-name {
+  flex: 1; min-width: 0; font-size: 0.87rem; color: #e2e8f0; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+dialog#new-playlist-muxing .mux-order-empty {
+  margin: 0; font-size: 0.83rem; color: #8b97a5;
+}
+@media (max-width: 560px) {
+  dialog#new-playlist-muxing .mux-folder-filter { flex: none; width: 100%; min-width: 0; }
+}

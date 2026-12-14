@@ -28,16 +28,27 @@
          }
     %>
       <div class="streamhib-muxing-card" data-title="<%= (p.name || '').toLowerCase() %>">
-        <div class="muxing-card-icon" title="Playlist Muxing">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 18V5l12-2v13"/>
-            <circle cx="6" cy="18" r="3"/>
-            <circle cx="18" cy="16" r="3"/>
-          </svg>
-        </div>
-        <div class="muxing-card-main">
+        <div class="muxing-card-head">
+          <div class="muxing-card-icon" title="Playlist Muxing" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"/>
+              <circle cx="6" cy="18" r="3"/>
+              <circle cx="18" cy="16" r="3"/>
+            </svg>
+          </div>
           <h3 class="muxing-card-title" title="<%= p.name %>"><%= p.name %></h3>
-          <div class="muxing-card-meta"><%= p.video_count || p.item_count || 0 %> video · <%= p.audio_count || 0 %> audio<% if (formattedDate) { %> · Dibuat <%= formattedDate %><% } %><% if (p.is_used) { %> · <span class="title-badge-status">DIGUNAKAN</span><% } %></div>
+          <% if (p.is_used) { %><span class="title-badge-status muxing-used-badge">DIGUNAKAN</span><% } %>
+        </div>
+        <% if (formattedDate) { %><div class="muxing-card-date"><span class="muxing-date-chip"><%= formattedDate %></span></div><% } %>
+        <div class="muxing-card-boxes">
+          <div class="muxing-inset-box">
+            <span class="muxing-inset-label">VIDEO LOOP</span>
+            <span class="muxing-inset-count"><%= p.video_count || p.item_count || 0 %> file</span>
+          </div>
+          <div class="muxing-inset-box">
+            <span class="muxing-inset-label">AUDIO TRACK</span>
+            <span class="muxing-inset-count"><%= p.audio_count || 0 %> file</span>
+          </div>
         </div>
         <div class="muxing-card-actions">
           <button type="button" class="muxing-action-btn muxing-edit-btn" data-edit-muxing="<%= p.id %>">

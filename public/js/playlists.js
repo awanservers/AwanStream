@@ -635,6 +635,12 @@ function escapeHtml(value) {
     var audioFolderEl = document.getElementById('bpm-audio-folder');
     var videoEmptyEl = document.getElementById('bpm-video-empty');
     var audioEmptyEl = document.getElementById('bpm-audio-empty');
+    var videoOrderEl = document.getElementById('bpm-video-order');
+    var audioOrderEl = document.getElementById('bpm-audio-order');
+    var videoOrderEmptyEl = document.getElementById('bpm-video-order-empty');
+    var audioOrderEmptyEl = document.getElementById('bpm-audio-order-empty');
+    var videoSelectAllEl = document.getElementById('bpm-video-select-all');
+    var audioSelectAllEl = document.getElementById('bpm-audio-select-all');
 
     var selectedVideos = []; // [{ id: number, title: string }]
     var selectedAudios = []; // [{ id: number, title: string }]
@@ -648,6 +654,54 @@ function escapeHtml(value) {
     function getAudioTitleById(id) {
       var cb = muxModal.querySelector('.bpm-audio-cb[value="' + id + '"]');
       return cb ? (cb.getAttribute('data-title') || ('Audio #' + id)) : ('Audio #' + id);
+    }
+
+    // Panel urutan di bawah tiap kolom: nomor, judul, naik/turun/hapus.
+    function renderOrder(listEl, emptyEl, selected, kind) {
+      if (!listEl) return;
+      listEl.innerHTML = '';
+      selected.forEach(function(item, i) {
+        var li = document.createElement('li');
+        li.className = 'mux-order-row';
+        var num = document.createElement('span');
+        num.className = 'mux-order-num';
+        num.textContent = String(i + 1);
+        var name = document.createElement('span');
+        name.className = 'mux-order-name';
+        name.textContent = item.title;
+        name.title = item.title;
+        li.appendChild(num);
+        li.appendChild(name);
+        [['-1', 'Naikkan urutan ', 'M18 15l-6-6-6 6'], ['1', 'Turunkan urutan ', 'M6 9l6 6 6-6'], ['0', 'Hapus dari urutan ', 'M18 6L6 18M6 6l12 12']].forEach(function(spec) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'mux-move-btn';
+          btn.setAttribute('data-order-action', spec[0]);
+          btn.setAttribute('data-order-kind', kind);
+          btn.setAttribute('data-order-id', String(item.id));
+          btn.setAttribute('aria-label', spec[1] + item.title);
+          btn.title = spec[0] === '0' ? 'Hapus' : (spec[0] === '-1' ? 'Naik' : 'Turun');
+          btn.disabled = (spec[0] === '-1' && i === 0) || (spec[0] === '1' && i === selected.length - 1);
+          btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="' + spec[2] + '"/></svg>';
+          li.appendChild(btn);
+        });
+        listEl.appendChild(li);
+      });
+      if (emptyEl) emptyEl.hidden = selected.length !== 0;
+    }
+
+    function syncSelectAll(el, itemSelector, cbSelector) {
+      if (!el) return;
+      var visible = 0, checkedVisible = 0;
+      muxModal.querySelectorAll(itemSelector).forEach(function(item) {
+        if (item.style.display === 'none') return;
+        visible++;
+        var cb = item.querySelector(cbSelector);
+        if (cb && cb.checked) checkedVisible++;
+      });
+      el.checked = visible > 0 && checkedVisible === visible;
+      el.indeterminate = checkedVisible > 0 && checkedVisible < visible;
+      el.disabled = visible === 0;
     }
 
     function syncMuxingState() {
@@ -664,15 +718,6 @@ function escapeHtml(value) {
         var checked = !!orderNum;
         cb.checked = checked;
         label.classList.toggle('active', checked);
-        var pill = label.querySelector('[data-order-pill]');
-        if (pill) {
-          pill.hidden = !checked;
-          pill.textContent = checked ? String(orderNum) : '';
-        }
-        label.querySelectorAll('.mux-move-btn').forEach(function(btn) {
-          var dir = Number(btn.getAttribute('data-move'));
-          btn.disabled = !checked || (dir < 0 && orderNum === 1) || (dir > 0 && orderNum === selectedVideos.length);
-        });
       });
 
       muxModal.querySelectorAll('.bpm-audio-item').forEach(function(label) {
@@ -683,19 +728,14 @@ function escapeHtml(value) {
         var checked = !!orderNum;
         cb.checked = checked;
         label.classList.toggle('active', checked);
-        var pill = label.querySelector('[data-order-pill]');
-        if (pill) {
-          pill.hidden = !checked;
-          pill.textContent = checked ? String(orderNum) : '';
-        }
-        label.querySelectorAll('.mux-move-btn').forEach(function(btn) {
-          var dir = Number(btn.getAttribute('data-move'));
-          btn.disabled = !checked || (dir < 0 && orderNum === 1) || (dir > 0 && orderNum === selectedAudios.length);
-        });
       });
 
       if (videoCountEl) videoCountEl.textContent = selectedVideos.length + ' dipilih';
       if (audioCountEl) audioCountEl.textContent = selectedAudios.length + ' dipilih';
+      renderOrder(videoOrderEl, videoOrderEmptyEl, selectedVideos, 'video');
+      renderOrder(audioOrderEl, audioOrderEmptyEl, selectedAudios, 'audio');
+      syncSelectAll(videoSelectAllEl, '.bpm-video-item', '.bpm-video-cb');
+      syncSelectAll(audioSelectAllEl, '.bpm-audio-item', '.bpm-audio-cb');
 
       if (hiddenContainer) {
         hiddenContainer.innerHTML = '';
@@ -764,35 +804,61 @@ function escapeHtml(value) {
       });
       if (emptyEl) emptyEl.hidden = visible !== 0;
     }
-    function filterVideoList() { filterList(videoSearchEl, videoFolderEl, videoEmptyEl, '.bpm-video-item'); }
-    function filterAudioList() { filterList(audioSearchEl, audioFolderEl, audioEmptyEl, '.bpm-audio-item'); }
+    function filterVideoList() { filterList(videoSearchEl, videoFolderEl, videoEmptyEl, '.bpm-video-item'); syncSelectAll(videoSelectAllEl, '.bpm-video-item', '.bpm-video-cb'); }
+    function filterAudioList() { filterList(audioSearchEl, audioFolderEl, audioEmptyEl, '.bpm-audio-item'); syncSelectAll(audioSelectAllEl, '.bpm-audio-item', '.bpm-audio-cb'); }
     if (videoSearchEl) videoSearchEl.addEventListener('input', filterVideoList);
     if (audioSearchEl) audioSearchEl.addEventListener('input', filterAudioList);
     if (videoFolderEl) videoFolderEl.addEventListener('change', filterVideoList);
     if (audioFolderEl) audioFolderEl.addEventListener('change', filterAudioList);
 
-    // Naik/turun urutan langsung di baris terpilih.
-    function bindMoveButtons(itemSelector, cbSelector, getSelected) {
-      muxModal.querySelectorAll(itemSelector + ' .mux-move-btn').forEach(function(btn) {
-        btn.addEventListener('click', function(e) {
-          e.preventDefault();
-          e.stopPropagation();
-          var row = btn.closest(itemSelector);
-          var cb = row ? row.querySelector(cbSelector) : null;
+    // Naik/turun/hapus di panel urutan.
+    muxModal.addEventListener('click', function(e) {
+      var btn = e.target.closest('[data-order-action]');
+      if (!btn) return;
+      e.preventDefault();
+      var kind = btn.getAttribute('data-order-kind');
+      var id = Number(btn.getAttribute('data-order-id'));
+      var dir = Number(btn.getAttribute('data-order-action'));
+      var selected = kind === 'video' ? selectedVideos : selectedAudios;
+      var idx = selected.findIndex(function(x) { return Number(x.id) === id; });
+      if (idx < 0) return;
+      if (dir === 0) {
+        selected.splice(idx, 1);
+      } else {
+        var target = idx + dir;
+        if (target < 0 || target >= selected.length) return;
+        var tmp = selected[target];
+        selected[target] = selected[idx];
+        selected[idx] = tmp;
+      }
+      syncMuxingState();
+    });
+
+    // Pilih semua: hanya baris yang sedang terlihat (hasil filter).
+    function bindSelectAll(el, itemSelector, cbSelector, isVideo) {
+      if (!el) return;
+      el.addEventListener('change', function() {
+        muxModal.querySelectorAll(itemSelector).forEach(function(item) {
+          if (item.style.display === 'none') return;
+          var cb = item.querySelector(cbSelector);
           if (!cb) return;
-          var selected = getSelected();
-          var idx = selected.findIndex(function(x) { return Number(x.id) === Number(cb.value); });
-          var target = idx + Number(btn.getAttribute('data-move'));
-          if (idx < 0 || target < 0 || target >= selected.length) return;
-          var tmp = selected[target];
-          selected[target] = selected[idx];
-          selected[idx] = tmp;
-          syncMuxingState();
+          var id = Number(cb.value);
+          var selected = isVideo ? selectedVideos : selectedAudios;
+          if (el.checked) {
+            if (!selected.some(function(x) { return Number(x.id) === id; })) {
+              selected.push({ id: id, title: cb.getAttribute('data-title') || ('#' + id) });
+            }
+          } else if (isVideo) {
+            selectedVideos = selectedVideos.filter(function(x) { return Number(x.id) !== id; });
+          } else {
+            selectedAudios = selectedAudios.filter(function(x) { return Number(x.id) !== id; });
+          }
         });
+        syncMuxingState();
       });
     }
-    bindMoveButtons('.bpm-video-item', '.bpm-video-cb', function() { return selectedVideos; });
-    bindMoveButtons('.bpm-audio-item', '.bpm-audio-cb', function() { return selectedAudios; });
+    bindSelectAll(videoSelectAllEl, '.bpm-video-item', '.bpm-video-cb', true);
+    bindSelectAll(audioSelectAllEl, '.bpm-audio-item', '.bpm-audio-cb', false);
 
     function resetForCreate() {
       isEditingMuxing = false;
