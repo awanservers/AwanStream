@@ -188,6 +188,7 @@
         <div class="asset-card-body">
           <h3 class="asset-card-title" title="<%= v.title %>"><%= v.title %></h3>
           <% if (metaParts.length) { %><p class="asset-card-meta"><%= metaParts.join(' · ') %></p><% } %>
+          <% if (v.usage_schedule_count > 0) { %><span class="asset-usage-badge" title="Video ini dipakai jadwal live, hati-hati sebelum menghapus">Dipakai di <%= v.usage_schedule_count %> jadwal</span><% } else if (v.usage_running_count > 0) { %><span class="asset-usage-badge" title="Video ini sedang dipakai stream aktif">Dipakai stream aktif</span><% } %>
           <div class="asset-card-actions">
             <button type="button" class="asset-act" data-open-modal="video-preview" data-video-id="<%= v.id %>" data-video-src="/videos/<%= v.id %>/file" data-video-title="<%= v.title %>" data-video-info="<%= [resStr, sizeStr].filter(Boolean).join(' · ') %>" title="Putar video" aria-label="Putar <%= v.title %>">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>

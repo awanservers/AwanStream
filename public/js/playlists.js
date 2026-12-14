@@ -631,6 +631,10 @@ function escapeHtml(value) {
     var videoSearchEl = document.getElementById('bpm-video-search');
     var audioCountEl = document.getElementById('bpm-audio-count');
     var audioSearchEl = document.getElementById('bpm-audio-search');
+    var videoFolderEl = document.getElementById('bpm-video-folder');
+    var audioFolderEl = document.getElementById('bpm-audio-folder');
+    var videoEmptyEl = document.getElementById('bpm-video-empty');
+    var audioEmptyEl = document.getElementById('bpm-audio-empty');
 
     var selectedVideos = []; // [{ id: number, title: string }]
     var selectedAudios = []; // [{ id: number, title: string }]
@@ -743,18 +747,29 @@ function escapeHtml(value) {
       });
     });
 
-    // Cari saja, hanya tampil bila daftar panjang (lihat markup).
-    function filterList(searchEl, itemSelector) {
+    // Pencarian + filter folder per bagian. Hanya menyembunyikan baris;
+    // centang dan urutan terpilih (selectedVideos/selectedAudios) tidak
+    // disentuh, jadi pilihan tetap utuh saat filter berubah.
+    function filterList(searchEl, folderEl, emptyEl, itemSelector) {
       var q = (searchEl ? searchEl.value : '').toLowerCase().trim();
+      var folder = folderEl ? folderEl.value : '';
+      var visible = 0;
       muxModal.querySelectorAll(itemSelector).forEach(function(item) {
         var title = (item.getAttribute('data-title') || '').toLowerCase();
-        item.style.display = (!q || title.includes(q)) ? '' : 'none';
+        var matchTitle = !q || title.includes(q);
+        var matchFolder = !folder || item.getAttribute('data-folder-id') === folder;
+        var show = matchTitle && matchFolder;
+        item.style.display = show ? '' : 'none';
+        if (show) visible++;
       });
+      if (emptyEl) emptyEl.hidden = visible !== 0;
     }
-    function filterVideoList() { filterList(videoSearchEl, '.bpm-video-item'); }
-    function filterAudioList() { filterList(audioSearchEl, '.bpm-audio-item'); }
+    function filterVideoList() { filterList(videoSearchEl, videoFolderEl, videoEmptyEl, '.bpm-video-item'); }
+    function filterAudioList() { filterList(audioSearchEl, audioFolderEl, audioEmptyEl, '.bpm-audio-item'); }
     if (videoSearchEl) videoSearchEl.addEventListener('input', filterVideoList);
     if (audioSearchEl) audioSearchEl.addEventListener('input', filterAudioList);
+    if (videoFolderEl) videoFolderEl.addEventListener('change', filterVideoList);
+    if (audioFolderEl) audioFolderEl.addEventListener('change', filterAudioList);
 
     // Naik/turun urutan langsung di baris terpilih.
     function bindMoveButtons(itemSelector, cbSelector, getSelected) {
@@ -787,6 +802,8 @@ function escapeHtml(value) {
       if (nameInputEl) nameInputEl.value = '';
       if (videoSearchEl) videoSearchEl.value = '';
       if (audioSearchEl) audioSearchEl.value = '';
+      if (videoFolderEl) videoFolderEl.value = '';
+      if (audioFolderEl) audioFolderEl.value = '';
       selectedVideos = [];
       selectedAudios = [];
       filterVideoList();
@@ -826,6 +843,8 @@ function escapeHtml(value) {
 
             if (videoSearchEl) videoSearchEl.value = '';
             if (audioSearchEl) audioSearchEl.value = '';
+            if (videoFolderEl) videoFolderEl.value = '';
+            if (audioFolderEl) audioFolderEl.value = '';
             filterVideoList();
             filterAudioList();
 

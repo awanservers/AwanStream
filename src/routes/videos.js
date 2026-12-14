@@ -10,6 +10,7 @@ const youtubeManager = require('../youtubeManager');
 const youtubeUploader = require('../youtubeUploader');
 const diskCheck = require('../diskCheck');
 const { safeRedirectPath } = require('../inputUtils');
+const { annotateUsage } = require('../usageCounts');
 
 const router = express.Router();
 const uploadDir = path.join(__dirname, '..', '..', 'public', 'uploads');
@@ -98,6 +99,7 @@ router.get('/', (req, res) => {
     }
   });
 
+  annotateUsage('video', videos);
   const youtubeConnected = !!youtubeManager.getAccount();
 
   // Annotate each video with stream-readiness assessment for UI badges.

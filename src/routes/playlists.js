@@ -139,7 +139,16 @@ router.get('/', (req, res) => {
         WHERE s.playlist_id = p.id
            OR s.title_playlist_id = p.id
            OR s.thumbnail_playlist_id = p.id
-      ) THEN 1 ELSE 0 END) AS is_used
+      ) THEN 1 ELSE 0 END) AS is_used,
+      (SELECT COUNT(DISTINCT sc.id) FROM schedules sc
+        JOIN streams s2 ON s2.id = sc.stream_id
+        WHERE sc.status NOT IN ('done', 'cancelled')
+          AND (s2.playlist_id = p.id OR s2.title_playlist_id = p.id
+               OR s2.thumbnail_playlist_id = p.id)) AS used_schedule_count,
+      (SELECT COUNT(*) FROM streams s3
+        WHERE s3.status = 'running'
+          AND (s3.playlist_id = p.id OR s3.title_playlist_id = p.id
+               OR s3.thumbnail_playlist_id = p.id)) AS used_running_count
     FROM playlists p
     WHERE p.type = ? ${userId !== null ? 'AND (p.user_id IS NULL OR p.user_id = ?)' : ''}
     ORDER BY p.created_at DESC, p.id DESC
@@ -184,6 +193,23 @@ router.get('/', (req, res) => {
   `);
   for (const p of playlists) {
     p.thumbs = thumbsStmt.all(p.id);
+  }
+
+  // Preview isi grup di baris daftar: 2 judul pertama / maks 4 thumbnail asli.
+  if (typeFilter === 'title') {
+    const stmt = db.prepare(
+      'SELECT title FROM playlist_title_items WHERE playlist_id = ? ORDER BY position ASC, id ASC LIMIT 2'
+    );
+    for (const p of playlists) p.preview_titles = stmt.all(p.id).map((r) => r.title);
+  } else if (typeFilter === 'thumbnail') {
+    const stmt = db.prepare(`
+      SELECT pti.id AS item_id, COALESCE(pti.custom_title, img.title) AS title
+      FROM playlist_thumbnail_items pti
+      JOIN images img ON img.id = pti.image_id
+      WHERE pti.playlist_id = ?
+      ORDER BY pti.position ASC, pti.id ASC LIMIT 4
+    `);
+    for (const p of playlists) p.preview_thumbs = stmt.all(p.id);
   }
 
   const videos = db.prepare(

@@ -111,10 +111,15 @@
               <h3 class="title-card-name" title="<%= p.name %>"><%= p.name %></h3>
               <div class="title-card-badges">
                 <span class="title-badge-count"><%= p.image_count || 0 %> Gambar</span>
-                <% if (p.is_used) { %>
-                  <span class="title-badge-status">DIGUNAKAN</span>
+                <% if (p.used_schedule_count > 0 || p.used_running_count > 0) { %>
+                  <span class="title-badge-status" title="<%= p.used_schedule_count > 0 ? 'Dipakai di ' + p.used_schedule_count + ' jadwal' : 'Dipakai stream aktif' %>">DIGUNAKAN</span>
                 <% } %>
               </div>
+              <% if (p.preview_thumbs && p.preview_thumbs.length) { %>
+                <div class="group-preview-thumbs">
+                  <% p.preview_thumbs.forEach(function(t) { %><img src="/playlists/thumbnail-item/<%= t.item_id %>/file" alt="" width="64" height="36" loading="lazy" title="<%= t.title || '' %>" /><% }); %>
+                </div>
+              <% } %>
             </div>
           </a>
 

@@ -182,6 +182,7 @@
         <div class="asset-card-body">
           <h3 class="asset-card-title" title="<%= t.title %>"><%= t.title %></h3>
           <% if (metaParts.length) { %><p class="asset-card-meta"><%= metaParts.join(' · ') %></p><% } %>
+          <% if (t.usage_schedule_count > 0) { %><span class="asset-usage-badge" title="Audio ini dipakai jadwal live, hati-hati sebelum menghapus">Dipakai di <%= t.usage_schedule_count %> jadwal</span><% } else if (t.usage_running_count > 0) { %><span class="asset-usage-badge" title="Audio ini sedang dipakai stream aktif">Dipakai stream aktif</span><% } %>
           <div class="asset-card-actions">
             <button type="button" class="asset-act" data-open-modal="audio-preview" data-audio-src="/audio/<%= t.id %>/download" data-audio-title="<%= t.title %>" title="Putar audio" aria-label="Putar <%= t.title %>">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>

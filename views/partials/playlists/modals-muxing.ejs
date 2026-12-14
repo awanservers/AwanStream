@@ -2,6 +2,8 @@
 <%
   var muxVideos = (typeof videos !== 'undefined' && videos) ? videos : [];
   var muxAudios = (typeof audioTracks !== 'undefined' && audioTracks) ? audioTracks : [];
+  var muxVideoFolders = (typeof folders !== 'undefined' && folders) ? folders : [];
+  var muxAudioFolders = (typeof audioFolders !== 'undefined' && audioFolders) ? audioFolders : [];
   var muxMissingVideo = muxVideos.length === 0;
   var muxMissingAudio = muxAudios.length === 0;
   function muxDur(sec) {
@@ -55,12 +57,17 @@
                 <h3 id="bpm-video-heading">Pilih Video</h3>
                 <span class="mux-count" id="bpm-video-count">0 dipilih</span>
               </div>
-              <% if (muxVideos.length > 8) { %>
+              <div class="mux-filter-row">
                 <input type="search" id="bpm-video-search" class="mux-search" placeholder="Cari video..." aria-label="Cari video" autocomplete="off" />
-              <% } %>
+                <select id="bpm-video-folder" class="mux-folder-filter" aria-label="Filter folder video">
+                  <option value="">Semua folder</option>
+                  <option value="none">Tanpa folder</option>
+                  <% muxVideoFolders.forEach(function(f) { %><option value="<%= f.id %>"><%= f.name %></option><% }); %>
+                </select>
+              </div>
               <div class="mux-list" id="bpm-video-list">
                 <% muxVideos.forEach(function(v) { var dispName = v.title || v.filename; %>
-                  <label class="mux-row bpm-video-item" data-title="<%= dispName.toLowerCase() %>">
+                  <label class="mux-row bpm-video-item" data-title="<%= dispName.toLowerCase() %>" data-folder-id="<%= v.folder_id || 'none' %>">
                     <input type="checkbox" class="mux-checkbox bpm-video-cb" value="<%= v.id %>" data-title="<%= dispName %>" />
                     <% if (v.thumbnail) { %>
                       <img class="mux-thumb" src="/videos/<%= v.id %>/thumb" alt="" width="56" height="32" loading="lazy" />
@@ -76,6 +83,7 @@
                     </span>
                   </label>
                 <% }); %>
+                <p class="mux-filter-empty" id="bpm-video-empty" hidden>Tidak ada video yang cocok dengan pencarian/folder ini.</p>
               </div>
             </section>
 
@@ -84,12 +92,17 @@
                 <h3 id="bpm-audio-heading">Pilih Audio</h3>
                 <span class="mux-count" id="bpm-audio-count">0 dipilih</span>
               </div>
-              <% if (muxAudios.length > 8) { %>
+              <div class="mux-filter-row">
                 <input type="search" id="bpm-audio-search" class="mux-search" placeholder="Cari audio..." aria-label="Cari audio" autocomplete="off" />
-              <% } %>
+                <select id="bpm-audio-folder" class="mux-folder-filter" aria-label="Filter folder audio">
+                  <option value="">Semua folder</option>
+                  <option value="none">Tanpa folder</option>
+                  <% muxAudioFolders.forEach(function(f) { %><option value="<%= f.id %>"><%= f.name %></option><% }); %>
+                </select>
+              </div>
               <div class="mux-list" id="bpm-audio-list">
                 <% muxAudios.forEach(function(a) { var dispName = a.title || a.filename; %>
-                  <label class="mux-row bpm-audio-item" data-title="<%= dispName.toLowerCase() %>">
+                  <label class="mux-row bpm-audio-item" data-title="<%= dispName.toLowerCase() %>" data-folder-id="<%= a.folder_id || 'none' %>">
                     <input type="checkbox" class="mux-checkbox bpm-audio-cb" value="<%= a.id %>" data-title="<%= dispName %>" />
                     <span class="mux-thumb mux-thumb-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>
                     <span class="mux-row-name" title="<%= dispName %>"><%= dispName %></span>
@@ -101,6 +114,7 @@
                     </span>
                   </label>
                 <% }); %>
+                <p class="mux-filter-empty" id="bpm-audio-empty" hidden>Tidak ada audio yang cocok dengan pencarian/folder ini.</p>
               </div>
             </section>
           </div>

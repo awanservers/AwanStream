@@ -91,10 +91,10 @@
         <option value="az">Nama A-Z</option>
       </select>
       <div class="live-view-switchers">
-        <button type="button" class="live-view-btn active" id="btn-view-grid" title="Grid View" onclick="setScheduleViewMode('grid')">
+        <button type="button" class="live-view-btn" id="btn-view-grid" title="Grid View" onclick="setScheduleViewMode('grid')">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         </button>
-        <button type="button" class="live-view-btn" id="btn-view-list" title="List View" onclick="setScheduleViewMode('list')">
+        <button type="button" class="live-view-btn active" id="btn-view-list" title="List View" onclick="setScheduleViewMode('list')">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
         </button>
         <button type="button" class="live-view-btn" id="btn-view-compact" title="Compact View" onclick="setScheduleViewMode('compact')">
@@ -133,14 +133,16 @@
     </div>
   <% } else { %>
     <!-- Cards Grid -->
-    <div class="schedule-cards-grid" id="schedule-cards-container" style="margin-top: 16px;">
+    <div class="schedule-cards-grid list-view" id="schedule-cards-container" style="margin-top: 16px;">
       <% schedules.forEach(sc => { %>
         <%
           const isDaily = sc.schedule_type === 'daily';
           const isDays = sc.schedule_type === 'days';
           const pillText = isDaily ? 'SETIAP HARI' : (isDays ? 'HARI TERTENTU' : 'SEKALI JALAN');
           const isPaused = sc.paused === 1;
-          const badgeText = isPaused ? 'PAUSED' : (sc.status === 'started' ? 'LIVE' : 'QUEUE');
+          const badgeText = isPaused ? 'JEDA' : (sc.status === 'started' ? 'LIVE' : 'MENUNGGU');
+          const modeText = sc.playlist_id ? 'Playlist' : (sc.stream_loop_video ? 'Loop' : 'Tanpa Loop');
+          const startClock = sc.daily_time_start || formatTimeOnly(sc.start_at) || '-';
           const badgeClass = isPaused ? 'badge-paused' : (sc.status === 'started' ? 'badge-live' : '');
           
           let startTimeText = '-';
@@ -163,7 +165,7 @@
           // Raw stream_key never reaches the view; the route supplies a masked copy.
           let streamKeyDisplay = sc.stream_key_masked ? sc.stream_key_masked : 'Otomatis';
         %>
-        <div class="schedule-card"
+        <div class="schedule-card<%= isPaused ? ' is-paused' : '' %>"
              data-name="<%= (sc.stream_name || '').toLowerCase() %>"
              data-type="<%= sc.schedule_type || 'daily' %>"
              data-start="<%= sc.start_at ? new Date(sc.start_at).getTime() : 0 %>">
@@ -180,7 +182,7 @@
           <!-- Channel & Category Row -->
           <div class="schedule-channel-row">
             <span class="schedule-channel-dot"></span>
-            <span class="schedule-channel-name"><%= sc.channel_name || sc.stream_name %></span>
+            <span class="schedule-channel-name" title="<%= [sc.channel_name || sc.stream_name, mediaTitle, modeText].join(' · ') %>"><%= [sc.channel_name || sc.stream_name, mediaTitle, modeText].join(' · ') %></span>
             <span class="schedule-category-badge"><%= sc.stream_category || 'Music' %></span>
           </div>
 
@@ -189,7 +191,7 @@
             <!-- Thumb Box -->
             <div class="schedule-thumb-box">
               <% if (sc.video_thumbnail) { %>
-                <img src="/uploads/<%= sc.video_thumbnail %>" alt="thumb" class="schedule-thumb-img" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
+                <img src="/videos/<%= sc.video_id %>/thumb" alt="" width="128" height="72" loading="lazy" class="schedule-thumb-img" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
                 <div class="schedule-no-thumb" style="display: none;">
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="18" height="14" x="3" y="5" rx="2"/><circle cx="12" cy="12" r="3.5"/></svg>
                   <span>NO THUMBNAIL</span>
@@ -221,6 +223,11 @@
                 Stop: <strong><%= stopTimeText %></strong>
               </div>
             </div>
+          </div>
+
+          <div class="schedule-row-time" title="Mulai: <%= startTimeText %>">
+            <span class="schedule-row-clock"><%= startClock %></span>
+            <span class="schedule-row-when"><%= pillText.toLowerCase() %></span>
           </div>
 
           <!-- Bottom Action Row -->

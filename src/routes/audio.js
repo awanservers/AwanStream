@@ -7,6 +7,7 @@ const diskCheck = require('../diskCheck');
 const aiService = require('../aiService');
 const audioNormalizerService = require('../services/audioNormalizerService');
 const { safeRedirectPath } = require('../inputUtils');
+const { annotateUsage } = require('../usageCounts');
 
 const router = express.Router();
 
@@ -81,6 +82,7 @@ router.get('/', (req, res) => {
     t._readiness = audioManager.assessStreamReadiness(t);
     return t;
   });
+  annotateUsage('audio', tracks);
 
   res.render('audio', {
     imageCount,

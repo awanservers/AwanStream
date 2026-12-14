@@ -9,6 +9,15 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.17] - 2026-12-14
+
+### Changed
+- Judul kartu aset Video/Audio/Images satu baris ellipsis (nama penuh di tooltip). Daftar playlist semua tab jadi list vertikal satu kolom full width, bukan grid.
+- Kartu video/audio yang dipakai jadwal menampilkan badge "Dipakai di N jadwal" (atau "Dipakai stream aktif"); grup judul/thumbnail yang dipakai jadwal ber-badge DIGUNAKAN teal ringkas.
+- Daftar jadwal jadi list ringkas sebagai tampilan bawaan: thumbnail kecil, judul satu baris, subjudul channel, playlist, dan mode, jam mulai mono di kanan, badge status, aksi ikon; jadwal jeda barisnya abu-abu.
+- Baris grup judul menampilkan preview 2 judul pertama; baris grup thumbnail menampilkan thumbnail asli (maks 4).
+- Modal muxing: kotak pencarian dan filter folder sendiri-sendiri di bagian video dan audio; filter hanya menyembunyikan baris, centang dan urutan terpilih tidak hilang.
+
 ## [0.2.16] - 2026-12-14
 
 ### Changed

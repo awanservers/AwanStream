@@ -3724,3 +3724,167 @@ dialog.bulk-modal .bp-close-btn:focus-visible {
   .sh-playlist-thumb-wrap { width: 128px !important; }
   .muxing-card-actions .muxing-action-btn span { display: none; }
 }
+
+/* UI CLEANUP 8: judul kartu aset 1 baris ellipsis + playlist list vertikal */
+/* Judul file: satu baris, dipotong ellipsis (nama penuh di tooltip title) */
+.asset-card-title {
+  display: block !important;
+  min-height: 0 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  overflow-wrap: normal !important;
+}
+/* Daftar playlist: list vertikal satu kolom full width, bukan grid */
+.streamhib-muxing-grid,
+.asset-playlist-grid,
+.title-playlist-grid {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 8px !important;
+}
+.streamhib-muxing-card,
+.streamhib-playlist-card,
+.title-playlist-card {
+  width: 100% !important;
+  box-shadow: none !important;
+}
+.muxing-card-title,
+.sh-playlist-title,
+.title-card-name {
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  max-width: 100%;
+}
+.sh-playlist-title { display: block !important; }
+.title-playlist-card:hover,
+.thumbnail-playlist-card:hover {
+  border-color: #2b3d5c !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+.title-playlist-card:hover .title-card-name,
+.thumbnail-playlist-card:hover .title-card-name { color: #ffffff !important; }
+.title-playlist-card:hover .title-card-icon-box {
+  background: rgba(20, 184, 166, 0.12) !important;
+  border-color: rgba(20, 184, 166, 0.35) !important;
+  color: #2dd4bf !important;
+}
+.title-card-icon-box, .thumbnail-icon-box {
+  background: rgba(20, 184, 166, 0.12) !important;
+  border-color: rgba(20, 184, 166, 0.35) !important;
+  color: #2dd4bf !important;
+}
+.title-card-hover-actions { opacity: 1 !important; pointer-events: auto !important; }
+
+/* UI CLEANUP 9: contekan StreamHib dipoles, satu aksen teal.
+   Alasan: badge pemakaian dan preview isi membantu keputusan hapus/edit;
+   list jadwal padat enak dipindai; tanpa glow dan warna pelangi. */
+/* Badge pemakaian di kartu aset */
+.asset-usage-badge {
+  align-self: flex-start;
+  padding: 2px 8px; border-radius: 999px;
+  border: 1px solid rgba(20, 184, 166, 0.45);
+  background: rgba(20, 184, 166, 0.12); color: #5eead4;
+  font-size: 0.7rem; font-weight: 650; line-height: 1.5;
+  white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+/* DIGUNAKAN: teal ringkas, bukan merah mencolok */
+.title-badge-status {
+  background: rgba(20, 184, 166, 0.12) !important;
+  border: 1px solid rgba(20, 184, 166, 0.45) !important;
+  color: #5eead4 !important;
+}
+/* Preview isi grup judul/thumbnail di baris daftar */
+.group-preview-titles { display: flex; flex-direction: column; gap: 1px; margin-top: 4px; min-width: 0; }
+.group-preview-title {
+  font-size: 0.8rem; color: #8b97a5;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.group-preview-thumbs { display: flex; gap: 6px; margin-top: 6px; }
+.group-preview-thumbs img {
+  width: 64px; height: 36px; object-fit: cover;
+  border-radius: 6px; border: 1px solid #22314a; display: block;
+}
+/* Filter pencarian + folder modal muxing */
+dialog#new-playlist-muxing .mux-filter-row {
+  display: flex; gap: 8px; margin-bottom: 8px;
+}
+dialog#new-playlist-muxing .mux-filter-row .mux-search {
+  flex: 1 1 auto; min-width: 0; margin-bottom: 0;
+}
+dialog#new-playlist-muxing .mux-folder-filter {
+  flex: 0 1 150px; min-width: 0; box-sizing: border-box;
+  background: #111a28; border: 1px solid #263449; border-radius: 8px;
+  padding: 0.5rem 0.6rem; font-size: 0.87rem; color: #f1f5f9; cursor: pointer;
+}
+dialog#new-playlist-muxing .mux-folder-filter:focus {
+  border-color: #14b8a6; outline: 2px solid rgba(20, 184, 166, 0.35); outline-offset: 0;
+}
+dialog#new-playlist-muxing .mux-filter-empty {
+  margin: 10px 8px; font-size: 0.85rem; color: #8b97a5;
+}
+@media (max-width: 560px) {
+  dialog#new-playlist-muxing .mux-filter-row { flex-direction: column; }
+  dialog#new-playlist-muxing .mux-folder-filter { flex: none; width: 100%; }
+}
+/* List jadwal ringkas (default): baris padat vertikal */
+.schedule-row-time { display: none; }
+.schedule-cards-grid.list-view { gap: 8px !important; }
+.schedule-cards-grid.list-view .schedule-card {
+  display: grid !important;
+  grid-template-columns: 76px minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "thumb header time actions"
+    "thumb channel time actions";
+  align-items: center;
+  column-gap: 14px; row-gap: 2px;
+  padding: 10px 14px !important;
+  box-shadow: none !important;
+}
+.schedule-cards-grid.list-view .schedule-card:hover { box-shadow: none !important; border-color: #2b3d5c; }
+.schedule-cards-grid.list-view .schedule-middle-row {
+  grid-area: thumb; display: block !important;
+}
+.schedule-cards-grid.list-view .schedule-thumb-box {
+  width: 76px !important; min-width: 76px !important; height: 46px !important;
+}
+.schedule-cards-grid.list-view .schedule-thumb-pill { display: none; }
+.schedule-cards-grid.list-view .schedule-meta-list { display: none !important; }
+.schedule-cards-grid.list-view .schedule-card-header {
+  grid-area: header; justify-content: flex-start !important; min-width: 0;
+}
+.schedule-cards-grid.list-view .schedule-channel-row {
+  grid-area: channel; min-width: 0;
+}
+.schedule-cards-grid.list-view .schedule-channel-dot { display: none; }
+.schedule-cards-grid.list-view .schedule-category-badge {
+  border-color: rgba(20, 184, 166, 0.45); background: rgba(20, 184, 166, 0.1); color: #5eead4;
+}
+.schedule-cards-grid.list-view .schedule-row-time {
+  grid-area: time; display: flex; flex-direction: column; align-items: flex-end; gap: 1px;
+}
+.schedule-row-clock {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 1rem; font-weight: 700; color: #f1f5f9;
+  font-variant-numeric: tabular-nums; line-height: 1.2;
+}
+.schedule-row-when { font-size: 0.72rem; color: #8b97a5; white-space: nowrap; }
+.schedule-cards-grid.list-view .schedule-action-row {
+  grid-area: actions; margin-top: 0 !important; flex-wrap: nowrap;
+}
+.schedule-card.is-paused { filter: saturate(0.3); opacity: 0.78; }
+.schedule-card.is-paused:hover, .schedule-card.is-paused:focus-within { opacity: 0.92; }
+@media (max-width: 720px) {
+  .schedule-cards-grid.list-view .schedule-card {
+    grid-template-columns: 60px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "thumb header time"
+      "thumb channel time"
+      "thumb actions actions";
+  }
+  .schedule-cards-grid.list-view .schedule-thumb-box {
+    width: 60px !important; min-width: 60px !important; height: 40px !important;
+  }
+}
