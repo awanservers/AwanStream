@@ -9,6 +9,13 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.16] - 2026-12-14
+
+### Changed
+- Modal detail video: tombol Download Thumbnail dan Set Thumbnail dari frame dihapus.
+- Kartu audio diperbaiki: area atas 16/9 utuh, ikon musik di tengah, badge LUFS dan durasi tidak terpotong.
+- Kartu playlist (muxing, video, judul, thumbnail) jadi persegi panjang lebar dengan meta satu baris dan aksi di kanan, efek glow/neon dihapus.
+
 ## [0.2.15] - 2026-12-14
 
 ### Changed

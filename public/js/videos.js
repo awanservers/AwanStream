@@ -661,9 +661,6 @@ if (workspaceFilterSelect) {
   const titleEl = document.getElementById('preview-title');
   const infoEl = document.getElementById('preview-info');
   const errorEl = document.getElementById('preview-error');
-  const captureBtn = document.getElementById('preview-capture-thumb');
-  const downloadBtn = document.getElementById('preview-download-thumb');
-  const statusEl = document.getElementById('preview-thumb-status');
   let currentVideoId = null;
 
   document.addEventListener('modal:before-open', (e) => {
@@ -678,15 +675,6 @@ if (workspaceFilterSelect) {
     player.style.display = 'block';
     player.src = src;
     player.load();
-    statusEl.textContent = '';
-    if (currentVideoId) {
-      downloadBtn.href = '/videos/' + currentVideoId + '/thumb/download';
-      downloadBtn.style.display = 'inline-flex';
-      captureBtn.style.display = 'inline-flex';
-    } else {
-      downloadBtn.style.display = 'none';
-      captureBtn.style.display = 'none';
-    }
   });
 
   player.addEventListener('error', () => {
@@ -701,39 +689,6 @@ if (workspaceFilterSelect) {
     currentVideoId = null;
   });
 
-  if (captureBtn) {
-    captureBtn.addEventListener('click', async () => {
-      if (!currentVideoId) return;
-      const t = player.currentTime;
-      if (!Number.isFinite(t)) {
-        statusEl.textContent = 'Player belum siap.';
-        return;
-      }
-      captureBtn.disabled = true;
-      statusEl.textContent = `⏳ Capturing frame at ${t.toFixed(1)}s…`;
-      try {
-        const fd = new FormData();
-        fd.append('at_second', t.toFixed(3));
-        const r = await fetch('/videos/' + currentVideoId + '/regen-thumb', {
-          method: 'POST',
-          headers: { 'Accept': 'application/json' },
-          body: fd,
-        });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        const j = await r.json();
-        if (!j.ok) throw new Error(j.error || 'Failed');
-        statusEl.textContent = `✓ Thumbnail updated (frame at ${t.toFixed(1)}s). Refresh library untuk lihat.`;
-        // Bust cache on thumbnail images for this video in any open tab.
-        document.querySelectorAll('img[src^="/videos/' + currentVideoId + '/thumb"]').forEach(img => {
-          img.src = '/videos/' + currentVideoId + '/thumb?v=' + Date.now();
-        });
-      } catch (err) {
-        statusEl.textContent = '✗ Gagal: ' + err.message;
-      } finally {
-        captureBtn.disabled = false;
-      }
-    });
-  }
 })();
 
 // Populate edit-video modal with current data.
