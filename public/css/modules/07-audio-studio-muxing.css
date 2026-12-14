@@ -4140,3 +4140,194 @@ dialog#new-playlist-muxing .mux-order-name { color: #f1f5f9; }
 .streamhib-muxing-card .muxing-action-btn:focus-visible {
   outline: 2px solid #2dd4bf; outline-offset: 2px;
 }
+
+/* UI CLEANUP 12: muxing modern rata, tanpa kotak-dalam-kotak.
+   Alasan: user menilai panel berkotak dan warna navy bertumpuk
+   terasa kuno; hierarki dibangun dari tipografi, ruang, dan garis
+   rambut putih 8%, satu aksen teal hanya untuk keadaan terpilih
+   dan tombol utama. Tanpa glow/neon/gradasi pelangi. */
+/* Modal: permukaan gelap bersih, satu bayangan lembut */
+dialog#new-playlist-muxing .modal-card {
+  background: #0c1220;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+dialog#new-playlist-muxing .bp-modal-header {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+  background: transparent !important;
+}
+dialog#new-playlist-muxing .bp-modal-footer {
+  border-top: 1px solid rgba(255, 255, 255, 0.06) !important;
+  background: transparent !important;
+}
+dialog#new-playlist-muxing .bp-label {
+  font-size: 0.72rem !important; font-weight: 600 !important;
+  letter-spacing: 0.08em; text-transform: uppercase; color: #8b97a5 !important;
+}
+/* Input rata: putih 4%, border putih 8%, fokus ring teal tipis */
+dialog#new-playlist-muxing .bp-input-text,
+dialog#new-playlist-muxing .mux-search,
+dialog#new-playlist-muxing .mux-folder-filter {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 10px !important; color: #f1f5f9 !important;
+  box-shadow: none !important;
+}
+dialog#new-playlist-muxing .bp-input-text::placeholder,
+dialog#new-playlist-muxing .mux-search::placeholder { color: #64748b !important; }
+dialog#new-playlist-muxing .bp-input-text:focus,
+dialog#new-playlist-muxing .mux-search:focus,
+dialog#new-playlist-muxing .mux-folder-filter:focus {
+  border-color: rgba(45, 212, 191, 0.55) !important;
+  outline: none !important;
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.16) !important;
+}
+/* Dua kolom tanpa panel: pemisah garis vertikal sangat tipis */
+dialog#new-playlist-muxing .mux-columns { gap: 0; }
+dialog#new-playlist-muxing .mux-col {
+  background: transparent; border: none; border-radius: 0;
+  padding: 0 24px 0 0 !important;
+}
+dialog#new-playlist-muxing .mux-col + .mux-col {
+  border-left: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 0 0 0 24px !important;
+}
+@media (max-width: 720px) {
+  dialog#new-playlist-muxing .mux-col { padding: 0 !important; }
+  dialog#new-playlist-muxing .mux-col + .mux-col {
+    border-left: none; border-top: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 18px 0 0 !important; margin-top: 18px;
+  }
+}
+dialog#new-playlist-muxing .mux-col-head { align-items: center; margin-bottom: 12px; }
+dialog#new-playlist-muxing .mux-col-head h3 {
+  color: #f8fafc; font-size: 0.94rem; font-weight: 600; letter-spacing: -0.01em;
+}
+dialog#new-playlist-muxing .mux-count {
+  padding: 2px 10px; border-radius: 999px;
+  background: rgba(20, 184, 166, 0.12); color: #5eead4;
+  font-size: 0.74rem; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+dialog#new-playlist-muxing .mux-select-all {
+  padding: 4px 10px; margin: 6px 0 4px;
+  color: #94a3b8; font-size: 0.83rem; font-weight: 550;
+}
+dialog#new-playlist-muxing .mux-select-all:hover { color: #e2e8f0; }
+/* Baris checklist rata: tanpa kotak, hover putih 4%, terpilih teal 10% */
+dialog#new-playlist-muxing .mux-list { gap: 2px; max-height: 264px; }
+dialog#new-playlist-muxing .mux-row {
+  background: transparent; border: 1px solid transparent; border-radius: 12px;
+  padding: 7px 10px; min-height: 48px;
+  transition: background 0.12s ease;
+}
+dialog#new-playlist-muxing .mux-row:hover {
+  background: rgba(255, 255, 255, 0.04); border-color: transparent;
+}
+dialog#new-playlist-muxing .mux-row.active {
+  background: rgba(20, 184, 166, 0.1); border-color: transparent;
+}
+dialog#new-playlist-muxing .mux-row-name { color: #cbd5e1; font-weight: 500; }
+dialog#new-playlist-muxing .mux-row.active .mux-row-name { color: #f8fafc; }
+dialog#new-playlist-muxing .mux-row-dur { color: #64748b; }
+dialog#new-playlist-muxing .mux-thumb { border-radius: 8px; }
+dialog#new-playlist-muxing .mux-thumb-icon {
+  background: rgba(255, 255, 255, 0.05); color: #7d8ea3;
+}
+dialog#new-playlist-muxing .mux-row.active .mux-thumb-icon { color: #2dd4bf; }
+dialog#new-playlist-muxing .mux-filter-empty { color: #64748b; margin: 6px 10px; font-size: 0.83rem; }
+/* Urutan tanpa kotak inset: judul kecil + baris rata */
+dialog#new-playlist-muxing .mux-order-panel {
+  margin-top: 18px; padding: 0;
+  background: transparent; border: none; border-radius: 0;
+}
+dialog#new-playlist-muxing .mux-order-panel h4 {
+  margin: 0 0 6px; font-size: 0.7rem; font-weight: 600;
+  letter-spacing: 0.09em; text-transform: uppercase; color: #64748b;
+}
+dialog#new-playlist-muxing .mux-order-empty { color: #64748b; font-size: 0.82rem; }
+dialog#new-playlist-muxing .mux-order-list { gap: 2px; }
+dialog#new-playlist-muxing .mux-order-row {
+  background: transparent; border: 1px solid transparent; border-radius: 10px;
+  padding: 5px 8px;
+}
+dialog#new-playlist-muxing .mux-order-row:hover { background: rgba(255, 255, 255, 0.04); }
+dialog#new-playlist-muxing .mux-order-num {
+  background: rgba(20, 184, 166, 0.16); color: #5eead4; font-weight: 650;
+}
+dialog#new-playlist-muxing .mux-order-name { color: #e2e8f0; }
+dialog#new-playlist-muxing .bp-btn-cancel {
+  background: transparent !important; color: #94a3b8 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important; border-radius: 10px !important;
+}
+dialog#new-playlist-muxing .bp-btn-cancel:hover {
+  background: rgba(255, 255, 255, 0.05) !important; color: #f1f5f9 !important;
+}
+dialog#new-playlist-muxing .bpm-btn-submit { border-radius: 10px !important; }
+
+/* Kartu hasil muxing rata: statistik tanpa kotak inset, aksi ghost */
+.streamhib-muxing-card {
+  background: rgba(255, 255, 255, 0.02) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 16px !important; padding: 20px !important; gap: 16px !important;
+  box-shadow: none !important;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.streamhib-muxing-card:hover {
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  background: rgba(255, 255, 255, 0.03) !important;
+  transform: none !important; box-shadow: none !important;
+}
+.muxing-card-head .muxing-card-icon {
+  background: rgba(20, 184, 166, 0.1) !important;
+  border: 1px solid rgba(20, 184, 166, 0.22) !important;
+  color: #2dd4bf !important; border-radius: 10px !important;
+}
+.muxing-card-head .muxing-card-title {
+  color: #f8fafc; font-size: 1rem !important; font-weight: 600; letter-spacing: -0.01em;
+}
+.muxing-date-chip {
+  background: transparent; border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #7d8ea3;
+}
+.muxing-card-boxes { gap: 24px; }
+.muxing-inset-box {
+  background: transparent; border: none; border-radius: 0;
+  padding: 0; gap: 3px;
+}
+.muxing-inset-label {
+  font-size: 0.68rem; font-weight: 600; letter-spacing: 0.09em; color: #64748b;
+}
+.muxing-inset-count { color: #7d8ea3; font-size: 0.83rem; }
+.muxing-inset-count strong {
+  color: #f8fafc; font-size: 1.5rem; font-weight: 650; letter-spacing: -0.02em;
+}
+.streamhib-muxing-card .muxing-card-actions {
+  gap: 8px !important; padding-top: 14px !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.06) !important;
+}
+.streamhib-muxing-card .muxing-action-btn {
+  min-height: 36px; border-radius: 9px !important; font-size: 0.85rem !important;
+  font-weight: 550; transition: background 0.12s ease, color 0.12s ease;
+}
+.streamhib-muxing-card .muxing-edit-btn {
+  background: transparent !important; border: 1px solid transparent !important;
+  color: #2dd4bf !important;
+}
+.streamhib-muxing-card .muxing-edit-btn:hover {
+  background: rgba(20, 184, 166, 0.1) !important; color: #5eead4 !important;
+  border-color: transparent !important;
+}
+.streamhib-muxing-card .muxing-delete-btn {
+  background: transparent !important; border: 1px solid transparent !important;
+  color: #f87171 !important;
+}
+.streamhib-muxing-card .muxing-delete-btn:hover {
+  background: rgba(239, 68, 68, 0.1) !important; color: #fca5a5 !important;
+  border-color: transparent !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog#new-playlist-muxing .mux-row,
+  .streamhib-muxing-card,
+  .streamhib-muxing-card .muxing-action-btn { transition: none; }
+}

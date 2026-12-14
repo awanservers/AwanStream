@@ -9,6 +9,11 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.20] - 2026-12-14
+
+### Changed
+- Tampilan muxing dimodernkan rata tanpa kotak-dalam-kotak: modal dua kolom dipisah garis vertikal sangat tipis, panel Urutan tanpa kotak inset, baris checklist transparan dengan hover putih 4% dan terpilih teal 10%, permukaan modal gelap bersih border putih 8% radius 20, input putih 4% dengan ring fokus teal tipis, hitungan dipilih jadi pill teal lembut. Kartu hasil muxing rata border putih 8% radius 16, statistik Video Loop/Audio Track tanpa kotak inset (label kecil abu, angka besar putih), tombol Edit/Hapus ghost, hover border naik halus. Tanpa glow/neon.
+
 ## [0.2.19] - 2026-12-14
 
 ### Changed
