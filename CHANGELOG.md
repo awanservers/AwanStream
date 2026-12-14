@@ -9,6 +9,11 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.23] - 2026-12-14
+
+### Changed
+- Sekeliling menu Aset/Koleksi disamakan dengan StreamHib: latar halaman #0F172A, sidebar #1E293B bertepi #4B5563 dengan item aktif #334155, toggle File Media aktif hijau #16A34A dan Koleksi/Playlist aktif indigo #4F46E5 di atas track #334155, tab playlist aktif mengikuti warna tabnya (Video indigo, Muxing pink #DB2777, Judul oranye, Thumbnail cyan) dengan tab nonaktif #334155, tombol Buat Muxing gradasi pink ke rose dan tombol buat lain mengikuti warna tabnya, input pencarian halaman #334155 bertepi #4B5563, kartu folder/aset/playlist #1E293B, tombol Upload mengikuti warna tipe file. Teks utama putih, sekunder #CBD5E1, redup #94A3B8.
+
 ## [0.2.22] - 2026-12-14
 
 ### Changed

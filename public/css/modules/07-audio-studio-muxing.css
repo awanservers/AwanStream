@@ -4726,3 +4726,208 @@ dialog#new-playlist-muxing .bp-close-btn:focus-visible {
 .streamhib-muxing-card .muxing-action-btn:focus-visible {
   outline: 2px solid #94A3B8; outline-offset: 2px;
 }
+
+/* UI CLEANUP 15: sekeliling menu Aset/Koleksi samakan StreamHib.
+   Tangga slate terukur: latar halaman #0F172A, sidebar/kartu
+   #1E293B, kotak dalam #243143, input/chip/aktif #334155,
+   border input #4B5563. Aksen semantik per bagian seperti
+   StreamHib: File Media hijau, Koleksi indigo, tab playlist
+   indigo/pink/oranye/cyan, tombol buat mengikuti warna tabnya. */
+
+/* Latar + sidebar global (konsisten di semua halaman) */
+body.app { background: #0F172A; color: #FFFFFF; }
+aside.sidebar {
+  background: #1E293B !important;
+  border-right: 1px solid #4B5563 !important;
+}
+.sidebar-brand, .sidebar-brand-block { border-bottom-color: #303A4B !important; }
+.sidebar-brand-sub { color: #94A3B8 !important; }
+.nav-item { color: #CBD5E1 !important; }
+.nav-item:hover { background: #243143 !important; color: #FFFFFF !important; }
+.nav-item.active {
+  background: #334155 !important;
+  color: #FFFFFF !important;
+  font-weight: 600 !important;
+}
+.sidebar-user-trigger { border-top-color: #303A4B !important; }
+.sidebar-user-trigger:hover { background: #243143 !important; }
+.user-name { color: #FFFFFF !important; }
+.user-role { color: #94A3B8 !important; }
+.topbar {
+  background: rgba(15, 23, 42, 0.85) !important;
+  border-bottom: 1px solid #303A4B !important;
+  color: #FFFFFF;
+}
+
+/* Kepala halaman aset */
+.asset-page-title { color: #FFFFFF !important; }
+.asset-title-icon { color: #CBD5E1 !important; }
+
+/* Toggle File Media / Koleksi: track slate, aktif hijau/indigo */
+.asset-view-switch {
+  background: #334155 !important;
+  border: 1px solid #4B5563 !important;
+}
+.asset-switch-btn { color: #CBD5E1 !important; background: transparent !important; }
+.asset-switch-btn:hover { color: #FFFFFF !important; text-decoration: none !important; }
+.asset-switch-btn[href="/videos"].active {
+  background: #16A34A !important; color: #FFFFFF !important;
+  box-shadow: none !important; font-weight: 600 !important;
+}
+.asset-switch-btn[href="/playlists"].active {
+  background: #4F46E5 !important; color: #FFFFFF !important;
+  box-shadow: none !important; font-weight: 600 !important;
+}
+
+/* Tab tipe file: aksen semantik StreamHib (video hijau,
+   audio pink, images ungu) */
+.asset-tab-btn { color: #CBD5E1 !important; }
+.asset-tab-btn:hover { color: #FFFFFF !important; text-decoration: none !important; }
+.asset-tab-btn[href="/videos"].active {
+  color: #4ADE80 !important; border-bottom-color: #22C55E !important;
+}
+.asset-tab-btn[href="/videos"].active svg { color: #4ADE80 !important; }
+.asset-tab-btn[href="/audio"].active {
+  color: #F472B6 !important; border-bottom-color: #EC4899 !important;
+}
+.asset-tab-btn[href="/audio"].active svg { color: #F472B6 !important; }
+.asset-tab-btn[href="/images"].active {
+  color: #C084FC !important; border-bottom-color: #A855F7 !important;
+}
+.asset-tab-btn[href="/images"].active svg { color: #C084FC !important; }
+.asset-tab-badge {
+  background: #334155 !important; color: #CBD5E1 !important;
+}
+
+/* Tab playlist: nonaktif slate, aktif warna tabnya */
+.playlist-pill-btn {
+  background: #334155 !important;
+  border: 1px solid #4B5563 !important;
+  color: #CBD5E1 !important;
+  box-shadow: none !important;
+}
+.playlist-pill-btn:hover {
+  background: #3D4E68 !important; color: #FFFFFF !important;
+  border-color: #94A3B8 !important; text-decoration: none !important;
+}
+.playlist-pill-count {
+  background: #1E293B !important; color: #94A3B8 !important;
+}
+.playlist-pill-btn.active { color: #FFFFFF !important; font-weight: 600 !important; box-shadow: none !important; }
+.playlist-pill-btn.active .playlist-pill-count {
+  background: rgba(0, 0, 0, 0.28) !important; color: #FFFFFF !important;
+}
+.playlist-pill-btn[href="/playlists?type=video"].active {
+  background: #4F46E5 !important; border-color: #4F46E5 !important;
+}
+.playlist-pill-btn[href="/playlists?type=muxing"].active {
+  background: #DB2777 !important; border-color: #DB2777 !important;
+}
+.playlist-pill-btn[href="/playlists?type=title"].active {
+  background: #EA580C !important; border-color: #EA580C !important;
+}
+.playlist-pill-btn[href="/playlists?type=thumbnail"].active {
+  background: #0891B2 !important; border-color: #0891B2 !important;
+}
+
+/* Pencarian + sortir halaman: input slate terang */
+.asset-search-input {
+  background: #334155 !important;
+  border: 1px solid #4B5563 !important;
+  color: #FFFFFF !important;
+}
+.asset-search-input::placeholder { color: #9CA3AF !important; }
+.asset-search-input:focus {
+  border-color: #94A3B8 !important;
+  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.25) !important;
+  background: #334155 !important; outline: none !important;
+}
+.asset-search-icon { color: #9CA3AF !important; }
+.asset-select {
+  background-color: #334155 !important;
+  border: 1px solid #4B5563 !important;
+  color: #FFFFFF !important;
+}
+.asset-select:focus {
+  border-color: #94A3B8 !important;
+  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.25) !important;
+}
+
+/* Tombol sekunder toolbar + pengalih grid/list */
+.btn-asset-action {
+  background: #334155 !important;
+  border: 1px solid #4B5563 !important;
+  color: #FFFFFF !important;
+}
+.btn-asset-action:hover {
+  background: #3D4E68 !important; border-color: #94A3B8 !important;
+  color: #FFFFFF !important;
+}
+.asset-view-icons {
+  background: #1E293B !important;
+  border: 1px solid #4B5563 !important;
+}
+.view-btn { color: #94A3B8 !important; }
+.view-btn:hover { color: #FFFFFF !important; }
+.view-btn.active { background: #334155 !important; color: #FFFFFF !important; }
+
+/* Tombol buat mengikuti warna tabnya; muxing gradasi pink-rose */
+.btn-buat-playlist.btn-asset-primary {
+  background: #4F46E5 !important; border-color: #4F46E5 !important;
+}
+.btn-buat-muxing.btn-asset-primary {
+  background: linear-gradient(90deg, #DB2777, #E11D48) !important;
+  border-color: #DB2777 !important;
+}
+.btn-buat-grup-judul.btn-asset-primary {
+  background: #EA580C !important; border-color: #EA580C !important;
+}
+.btn-buat-grup-thumbnail.btn-asset-primary {
+  background: #0891B2 !important; border-color: #0891B2 !important;
+}
+.btn-buat-playlist.btn-asset-primary:hover,
+.btn-buat-muxing.btn-asset-primary:hover,
+.btn-buat-grup-judul.btn-asset-primary:hover,
+.btn-buat-grup-thumbnail.btn-asset-primary:hover {
+  filter: brightness(1.12) !important; color: #FFFFFF !important;
+}
+.btn-buat-playlist.btn-asset-primary:focus-visible,
+.btn-buat-muxing.btn-asset-primary:focus-visible,
+.btn-buat-grup-judul.btn-asset-primary:focus-visible,
+.btn-buat-grup-thumbnail.btn-asset-primary:focus-visible,
+.playlist-pill-btn:focus-visible,
+.asset-switch-btn:focus-visible,
+.asset-tab-btn:focus-visible {
+  outline: 2px solid #94A3B8; outline-offset: 2px;
+}
+
+/* Kartu di halaman aset/koleksi: permukaan slate yang sama */
+.asset-folder-card,
+.asset-card,
+.streamhib-playlist-card,
+.title-playlist-card,
+.thumbnail-playlist-card {
+  background: #1E293B !important;
+  border-color: #303A4B !important;
+  color: #FFFFFF;
+}
+.asset-folder-card:hover,
+.asset-card:hover,
+.streamhib-playlist-card:hover,
+.title-playlist-card:hover,
+.thumbnail-playlist-card:hover {
+  border-color: #4B5563 !important;
+}
+.asset-card-title, .folder-name { color: #FFFFFF !important; }
+.asset-card-meta { color: #94A3B8 !important; }
+
+/* Tombol Upload mengikuti warna tipe file */
+.btn-asset-primary[data-open-modal="upload"] {
+  background: #16A34A !important; border-color: #16A34A !important;
+}
+.btn-asset-primary[data-open-modal="upload-audio"] {
+  background: #DB2777 !important; border-color: #DB2777 !important;
+}
+.btn-asset-primary[data-open-modal="upload-image"] {
+  background: #9333EA !important; border-color: #9333EA !important;
+}
