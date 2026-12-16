@@ -9,6 +9,11 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.24] - 2026-12-16
+
+### Fixed
+- Stream playlist tidak lagi bangkit sendiri sesudah di-stop atau dihapus tepat saat satu video selesai dan video berikutnya belum mulai: timer perpindahan video kini dibatalkan saat stop dan status stream dicek ulang sebelum video berikutnya dijalankan.
+
 ## [0.2.23] - 2026-12-14
 
 ### Changed

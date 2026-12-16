@@ -403,9 +403,13 @@ router.post('/:id/schedule', (req, res) => {
 
 router.post('/:id/delete', (req, res) => {
   const id = Number(req.params.id);
-  const stream = db.prepare('SELECT playlist_id FROM streams WHERE id=?').get(id);
+  const stream = db.prepare('SELECT playlist_id, status FROM streams WHERE id=?').get(id);
   const back = stream && stream.playlist_id ? '/streams/playlist' : '/streams/single';
-  if (streamManager.isRunning(id)) streamManager.stopStream(id);
+  // status='running' with no process means a playlist advance is pending;
+  // stopStream cancels that timer so the stream cannot resurrect post-delete.
+  if (streamManager.isRunning(id) || (stream && stream.status === 'running')) {
+    streamManager.stopStream(id);
+  }
   db.prepare('DELETE FROM streams WHERE id=?').run(id);
   // Cleanup log files for this stream.
   const logPath = path.join(__dirname, '..', 'logs', `stream-${id}.log`);

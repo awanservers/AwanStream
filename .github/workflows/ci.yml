@@ -36,6 +36,9 @@ jobs:
       - name: Timezone conversion test
         run: node scripts/test-tz.js
 
+      - name: Playlist advance stop/delete regression test
+        run: node scripts/test-playlist-advance.js
+
       - name: Codec validation test (dry run)
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg

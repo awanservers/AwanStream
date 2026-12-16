@@ -20,6 +20,7 @@ const running = new Map();          // streamId -> { process, logStream, lastAct
 const retryCount = new Map();       // streamId -> number
 const retryTimers = new Map();      // streamId -> Timeout
 const retryStopped = new Set();     // streamIds where user explicitly stopped (no retry)
+const advanceTimers = new Map();    // streamId -> Timeout for the next playlist video
 
 const state = {
   running,
@@ -315,6 +316,14 @@ function stopStream(streamId) {
   const entry = running.get(id);
   // Mark as user-stopped so retry logic won't kick in.
   markStopped(id);
+  // A playlist video may have just ended and scheduled the next one;
+  // stopping in that window must cancel the pending start, otherwise
+  // the stream resurrects ~1s after the user stopped it.
+  const advanceTimer = advanceTimers.get(id);
+  if (advanceTimer) {
+    clearTimeout(advanceTimer);
+    advanceTimers.delete(id);
+  }
   // Read stream info before updating status (we need started_at for duration calc).
   const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(id);
   db.prepare(`UPDATE streams
@@ -401,24 +410,33 @@ function advancePlaylist(stream) {
   // Update stream's current video_id to the next one.
   db.prepare('UPDATE streams SET video_id=? WHERE id=?').run(nextItem.video_id, stream.id);
 
-  // Re-read stream with updated video_id.
-  const updatedStream = db.prepare('SELECT * FROM streams WHERE id=?').get(stream.id);
-
   // Small delay to avoid rapid restart loops on error.
-  setTimeout(() => {
+  const existingTimer = advanceTimers.get(stream.id);
+  if (existingTimer) clearTimeout(existingTimer);
+  const timer = setTimeout(() => {
+    advanceTimers.delete(stream.id);
+    // Re-check at fire time: the user may have stopped or deleted the
+    // stream during the delay. Starting anyway would resurrect a live
+    // session they explicitly ended (or orphan one with no DB row).
+    if (state.isShuttingDown || retryStopped.has(stream.id)) return;
+    const freshStream = db.prepare('SELECT * FROM streams WHERE id=?').get(stream.id);
+    if (!freshStream || freshStream.status !== 'running') return;
+    if (freshStream.playlist_id !== stream.playlist_id) return;
+    if (freshStream.video_id !== nextItem.video_id) return;
     try {
       // Resolve audio overlay path if configured.
       let audioPath = null;
-      if (updatedStream.audio_id) {
+      if (freshStream.audio_id) {
         const audioManager = require('./audioManager');
-        audioPath = audioManager.getFilePath(updatedStream.audio_id);
+        audioPath = audioManager.getFilePath(freshStream.audio_id);
       }
-      startStream(updatedStream, videoPath, audioPath);
+      startStream(freshStream, videoPath, audioPath);
     } catch (e) {
       db.prepare(`UPDATE streams SET status='error', last_error=? WHERE id=?`)
         .run('Playlist advance failed: ' + e.message, stream.id);
     }
   }, 1000);
+  advanceTimers.set(stream.id, timer);
 
   return true;
 }
@@ -438,6 +456,9 @@ async function shutdown() {
   }
   retryTimers.clear();
   retryCount.clear();
+
+  for (const timer of advanceTimers.values()) clearTimeout(timer);
+  advanceTimers.clear();
 
   const entries = Array.from(running.entries());
   await Promise.allSettled(entries.map(async ([streamId, entry]) => {
@@ -472,6 +493,7 @@ module.exports = {
   isRunning,
   getRetryInfo,
   getStreamRuntimeInfo,
+  advancePlaylist,
   reconcileOnBoot,
   tailLog,
   shutdown,
