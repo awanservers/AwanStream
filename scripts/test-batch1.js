@@ -65,6 +65,7 @@ async function main() {
   require(path.join(ROOT, 'app.js'));
   const { db } = require(path.join(ROOT, 'src', 'db'));
   const bcrypt = require('bcryptjs');
+  const { decryptSecret } = require(path.join(ROOT, 'src', 'secretBox'));
 
   console.log('\n[0] Isolation guard');
   check('DB handle points at temp file, not production',
@@ -90,13 +91,28 @@ async function main() {
 
   // ---- http helpers ------------------------------------------------------------
   const form = (pairs) => new URLSearchParams(pairs).toString();
+  let csrfToken = '';
+  const cookiesOf = (r) => r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
   async function login() {
+    // CSRF: token is bound to the session, so fetch the form first and
+    // carry both its cookie and its hidden _csrf field into the POST.
+    const page = await fetch(base + '/login', { redirect: 'manual' });
+    const html = await page.text();
+    csrfToken = (/name="_csrf" value="([^"]+)"/.exec(html) || [])[1] || '';
+    const anonCookie = cookiesOf(page);
     const r = await fetch(base + '/login', {
       method: 'POST', redirect: 'manual',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: form([['username', 'tester'], ['password', 'secret123']]),
+      headers: { cookie: anonCookie, 'content-type': 'application/x-www-form-urlencoded' },
+      body: form([['username', 'tester'], ['password', 'secret123'], ['_csrf', csrfToken]]),
     });
-    return r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    await r.text();
+    const cookie = cookiesOf(r) || anonCookie;
+    // Login regenerates the session, which rotates the CSRF token; read
+    // the fresh one from the dashboard meta tag for later POSTs.
+    const home = await fetch(base + '/', { headers: { cookie }, redirect: 'manual' });
+    const homeHtml = await home.text();
+    csrfToken = (/name="csrf-token" content="([^"]+)"/.exec(homeHtml) || [])[1] || csrfToken;
+    return cookie;
   }
   const get = async (p, cookie) => {
     const r = await fetch(base + p, { headers: { cookie }, redirect: 'manual' });
@@ -106,8 +122,9 @@ async function main() {
     const r = await fetch(base + p, {
       method: 'POST', redirect: 'manual',
       headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
-      body: form(pairs),
+      body: form([...pairs, ['_csrf', csrfToken]]),
     });
+    await r.text();
     return { status: r.status, location: r.headers.get('location') || '' };
   };
   async function readSse(cookie, maxMs) {
@@ -184,13 +201,13 @@ async function main() {
 
   console.log('\n[4] Backend still has the real key (FFmpeg needs it)');
   const rowAfter = db.prepare('SELECT stream_key FROM streams WHERE id=?').get(runningId);
-  check('DB row keeps the raw stream_key', rowAfter.stream_key === RAW_KEY);
+  check('DB row keeps the raw stream_key', decryptSecret(rowAfter.stream_key) === RAW_KEY);
   const sm = require(path.join(ROOT, 'src', 'streamManager'));
   check('streamManager public API intact (unchanged export list)',
-    Object.keys(sm).sort().join(',') === ['getRetryInfo', 'getStreamRuntimeInfo', 'isRunning', 'reconcileOnBoot', 'shutdown', 'startStream', 'stopStream', 'tailLog'].join(',')
+    Object.keys(sm).sort().join(',') === ['advancePlaylist', 'assertValidRtmpUrl', 'getRetryInfo', 'getStreamRuntimeInfo', 'isRunning', 'reconcileOnBoot', 'shutdown', 'startStream', 'stopStream', 'tailLog'].join(',')
     && Object.values(sm).every((f) => typeof f === 'function'), Object.keys(sm).join(','));
   const full = db.prepare('SELECT * FROM streams WHERE id=?').get(runningId);
-  check('SELECT * (as used by start/stop routes) still yields raw key', full.stream_key === RAW_KEY);
+  check('SELECT * (as used by start/stop routes) still yields raw key', decryptSecret(full.stream_key) === RAW_KEY);
 
   console.log('\n[5] "Muat Dari Stream Tersimpan" works without exposing the key');
   const countStreams = () => db.prepare('SELECT COUNT(*) c FROM streams').get().c;
@@ -200,14 +217,14 @@ async function main() {
     ['rtmp_url', 'rtmp://x.rtmp.youtube.com/live2'], ['stream_key', ''], ['reuse_stream_id', idleId]], cookie);
   const reused = db.prepare("SELECT stream_key FROM streams WHERE name='Reuse Test'").get();
   check('POST /streams with reuse_stream_id succeeds', r.status === 302 && !/error=/.test(r.location), r.location);
-  check('reused stream got the saved key server-side', reused && reused.stream_key === IDLE_KEY);
+  check('reused stream got the saved key server-side', reused && decryptSecret(reused.stream_key) === IDLE_KEY);
   r = await post('/streams', [['name', 'No Key'], ['video_id', V], ['platform', 'youtube'],
     ['rtmp_url', 'rtmp://x.rtmp.youtube.com/live2'], ['stream_key', '']], cookie);
   check('POST /streams without key and without reuse is rejected', /error=All\+fields\+are\+required/.test(r.location), r.location);
   r = await post('/streams', [['name', 'Array Key'], ['video_id', V], ['platform', 'youtube'],
     ['rtmp_url', 'rtmp://x.rtmp.youtube.com/live2'], ['stream_key', 'ak-first-1234'], ['stream_key', 'ak-second']], cookie);
   const arr = db.prepare("SELECT stream_key FROM streams WHERE name='Array Key'").get();
-  check('POST /streams with array stream_key does not crash', r.status === 302 && arr && arr.stream_key === 'ak-first-1234', r.location);
+  check('POST /streams with array stream_key does not crash', r.status === 302 && arr && decryptSecret(arr.stream_key) === 'ak-first-1234', r.location);
   check('reuse of non-existent stream id is ignored safely',
     (await post('/streams', [['name', 'Ghost'], ['video_id', V], ['platform', 'youtube'],
       ['rtmp_url', 'rtmp://x'], ['stream_key', ''], ['reuse_stream_id', 99999]], cookie)).location.includes('error='));
@@ -255,7 +272,7 @@ async function main() {
   check('once schedule -> redirect with notice', r.status === 302 && /\/schedules\?notice=/.test(r.location), r.location);
   check('exactly +1 stream and +1 schedule', countStreams() === s0 + 1 && countSched() === c0 + 1);
   let row = db.prepare("SELECT * FROM streams WHERE name='Sched Normal'").get();
-  check('stream row fields stored', row && row.stream_key === 'nk-1111-2222-3333-4444' && row.channel_name === 'Chan' && row.category === 'Music' && row.video_id === V);
+  check('stream row fields stored', row && decryptSecret(row.stream_key) === 'nk-1111-2222-3333-4444' && row.channel_name === 'Chan' && row.category === 'Music' && row.video_id === V);
   let sc = db.prepare('SELECT * FROM schedules WHERE stream_id=?').get(row.id);
   check('schedule row stored (pending, once, UTC ISO)', sc && sc.status === 'pending' && sc.schedule_type === 'once' && /Z$/.test(sc.start_at), sc && sc.start_at);
 
@@ -287,7 +304,7 @@ async function main() {
   row = db.prepare("SELECT * FROM streams WHERE name='Sched Arrays'").get();
   check('duplicated (array) fields -> no 500, schedule created', r.status === 302 && /notice=/.test(r.location) && row, r.location);
   check('array -> first non-empty scalar (channel, category, key, platform)',
-    row && row.channel_name === 'First' && row.category === 'Gaming' && row.stream_key === 'ak-1' && row.platform === 'youtube');
+    row && row.channel_name === 'First' && row.category === 'Gaming' && decryptSecret(row.stream_key) === 'ak-1' && row.platform === 'youtube');
   check('playlist ids normalised to integers',
     row && Number.isInteger(row.title_playlist_id) && row.title_playlist_id === T1 && row.thumbnail_playlist_id === TH && row.video_id === V);
   check('audio_volume normalised', row && row.audio_volume === 0.5 || row.audio_volume === '0.5');
@@ -312,8 +329,10 @@ async function main() {
     ['schedule_type', 'once'], ['start_at', '2099-05-01T10:00'], ['title_playlist_id', T1], ['rotation_title_playlist_id', T2],
     ['youtube_channel_name', 'YT Chan'], ['channel_name', ''], ['youtube_category', 'Education'], ['category', 'Music']], cookie);
   row = db.prepare("SELECT * FROM streams WHERE name='Rot ON'").get();
-  check('rotation ON: rotation_* wins, YouTube channel/category used',
-    row && row.title_playlist_id === T2 && row.channel_name === 'YT Chan' && row.category === 'Education', JSON.stringify(row));
+  // Auto YouTube-event creation was removed: the flag is rejected with a
+  // clear error and nothing is written (manual RTMP key is the only path).
+  check('auto_youtube_event rejected cleanly, nothing written',
+    /error=/.test(r.location) && !row, r.location);
   r = await post('/schedules', [['name', 'Rot OFF'], ['video_id', V], ['stream_key', 'ro-1111-2222'],
     ['schedule_type', 'once'], ['start_at', '2099-05-01T10:00'], ['title_playlist_id', T1], ['rotation_title_playlist_id', T2],
     ['youtube_channel_name', 'YT Chan'], ['channel_name', ''], ['youtube_category', 'Education'], ['category', 'Music']], cookie);

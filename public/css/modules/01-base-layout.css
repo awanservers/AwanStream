@@ -1,3 +1,8 @@
+/* Wajib baris pertama bundle: @import sesudah aturan lain tidak valid dan
+   dibuang browser (font Inter tidak pernah termuat). Dijaga
+   scripts/test-css-bundle.js di CI. */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
 :root {
   color-scheme: dark;
   --bg: #0b0d14;
@@ -17,8 +22,6 @@
   --radius-lg: 12px;
   --transition: 0.15s ease;
 }
-
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }

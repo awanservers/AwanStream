@@ -9,6 +9,11 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.25] - 2026-12-17
+
+### Fixed
+- Font Inter panel kini benar-benar termuat: `@import` Google Fonts sebelumnya berada sesudah blok `:root` di bundle CSS sehingga tidak valid dan dibuang browser, panel selalu memakai font sistem. Import dipindah ke baris pertama bundle dan dijaga tes regresi di CI.
+
 ## [0.2.24] - 2026-12-16
 
 ### Fixed

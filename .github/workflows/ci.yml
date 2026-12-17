@@ -39,6 +39,21 @@ jobs:
       - name: Playlist advance stop/delete regression test
         run: node scripts/test-playlist-advance.js
 
+      - name: CSS bundle font import regression test
+        run: node scripts/test-css-bundle.js
+
+      - name: Batch 1 regression tests (stream-key masking, scheduler form)
+        run: node scripts/test-batch1.js
+
+      - name: Batch 3 regression tests
+        run: node scripts/test-batch3.js
+
+      - name: Batch 3.1 regression tests
+        run: node scripts/test-batch3-1.js
+
+      - name: Batch 4 regression tests
+        run: node scripts/test-batch4.js
+
       - name: Codec validation test (dry run)
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
