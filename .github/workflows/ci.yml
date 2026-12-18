@@ -45,6 +45,9 @@ jobs:
       - name: Batch 1 regression tests (stream-key masking, scheduler form)
         run: node scripts/test-batch1.js
 
+      - name: Batch 2 regression tests (graceful shutdown, orphan processes)
+        run: node scripts/test-batch2.js
+
       - name: Batch 3 regression tests
         run: node scripts/test-batch3.js
 
@@ -54,10 +57,16 @@ jobs:
       - name: Batch 4 regression tests
         run: node scripts/test-batch4.js
 
+      # Muxing + codec suites spawn real ffmpeg (fixtures + a local RTMP
+      # listener sink), so ffmpeg must exist before them.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Muxing integration tests (playlist muxing, live RTMP push)
+        run: node scripts/test-muxing.js
+
       - name: Codec validation test (dry run)
-        run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
-          node scripts/test-codec.js || true
+        run: node scripts/test-codec.js || true
 
   # ─── Stage 1b: Trivy scan (dependencies, secrets, misconfig) ───────────
   # Gates the image build: HIGH/CRITICAL findings with a fix available

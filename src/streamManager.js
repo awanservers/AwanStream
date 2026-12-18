@@ -333,11 +333,13 @@ function stopStream(streamId) {
   if (!entry) return false;
   cleanupStreamEntry(entry);
   running.delete(id);
-  try { entry.process.kill('SIGTERM'); } catch (_) {}
-  const killTimer = setTimeout(() => {
-    try { if (entry.process && !entry.process.killed) entry.process.kill('SIGKILL'); } catch (_) {}
-  }, 500);
-  if (typeof killTimer.unref === 'function') killTimer.unref();
+  // terminateProcess escalates SIGTERM -> SIGKILL based on exitCode/signalCode.
+  // The old hand-rolled timer checked !process.killed, which is always false
+  // once SIGTERM has been sent, so a hung ffmpeg was never force-killed and
+  // Stop left it pushing RTMP as an orphan.
+  if (entry.process) {
+    terminateProcess(entry.process, { sigtermTimeout: 1000, sigkillTimeout: 1000 }).catch(() => {});
+  }
   return true;
 }
 

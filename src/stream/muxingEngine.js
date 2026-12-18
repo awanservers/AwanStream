@@ -35,10 +35,17 @@ function cleanupStreamEntry(entry) {
     try { if (ap.stdout) ap.stdout.unpipe(); } catch (_) {}
     try { ap.kill('SIGTERM'); } catch (_) {}
     const killTimer = setTimeout(() => {
-      try { if (!ap.killed) ap.kill('SIGKILL'); } catch (_) {}
+      // exitCode/signalCode, not ap.killed: Node sets killed=true as soon as
+      // SIGTERM is sent, so the old check never escalated to SIGKILL.
+      try { if (ap.exitCode === null && ap.signalCode === null) ap.kill('SIGKILL'); } catch (_) {}
     }, 200);
     if (typeof killTimer.unref === 'function') killTimer.unref();
   }
+  // End the main ffmpeg's PCM stdin. Without this it blocks forever reading
+  // the starved pipe (feeder just killed, parent still holds the write end)
+  // and never processes SIGTERM — Stop left an orphan pushing RTMP.
+  // Non-muxing entries spawn with stdin 'ignore', so stdin is null there.
+  try { if (entry.process && entry.process.stdin) entry.process.stdin.end(); } catch (_) {}
   if (entry.concatFilePath) {
     const cf = entry.concatFilePath;
     entry.concatFilePath = null;

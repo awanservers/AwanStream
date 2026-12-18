@@ -9,6 +9,8 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.26] - 2026-12-18
+
 ## [0.2.25] - 2026-12-17
 
 ### Fixed

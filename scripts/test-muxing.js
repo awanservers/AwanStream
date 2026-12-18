@@ -3,16 +3,47 @@
 // regular video playlist compatibility, live muxing FFmpeg execution,
 // seamless audio track transition without interrupting video, missing/corrupt
 // media handling, and child process cleanup.
+//
+// ISOLATION: same pattern as test-batch1.js — better-sqlite3 is redirected to
+// a throw-away temp database before any src module loads, so this suite never
+// touches the real db/awanstream.db. Media fixtures use timestamped names in
+// public/uploads and are removed in cleanupFixtures().
+//
+// RTMP TARGET: streamManager/muxingEngine reject non-rtmp(s):// URLs, so the
+// old trick (rtmp_url='/tmp', stream_key='<file>.flv') no longer works — and
+// must not be re-allowed. Instead each live test pushes to a real local RTMP
+// sink: an ffmpeg listener (`-listen 1`) on 127.0.0.1 that records to FLV.
 
 const assert = require('assert');
+const os = require('os');
+const net = require('net');
 const path = require('path');
 const fs = require('fs');
-const { execSync } = require('child_process');
+const Module = require('module');
+const { execSync, spawn } = require('child_process');
+
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'awanstream-muxing-'));
+const TMP_DB = path.join(TMP_DIR, 'test.db');
+const origLoad = Module._load;
+Module._load = function patchedLoad(request) {
+  const mod = origLoad.apply(this, arguments);
+  if (request === 'better-sqlite3') {
+    const Real = mod;
+    function PatchedDatabase(_file, opts) { return new Real(TMP_DB, opts); }
+    Object.assign(PatchedDatabase, Real);
+    PatchedDatabase.prototype = Real.prototype;
+    return PatchedDatabase;
+  }
+  return mod;
+};
+
 const { db, ensureSchema } = require('../src/db');
 const streamManager = require('../src/streamManager');
 const playlistsRouter = require('../src/routes/playlists');
 
 ensureSchema();
+assert.strictEqual(path.resolve(db.name), path.resolve(TMP_DB),
+  'DB handle must point at temp file, not production');
 
 const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
 const audioDir = path.join(uploadDir, 'audio');
@@ -52,6 +83,67 @@ async function waitForPidExit(pid, timeoutMs = 3000) {
     await sleep(100);
   }
   return !isPidAlive(pid);
+}
+
+// --- local RTMP sink ---------------------------------------------------------
+const rtmpSinks = [];
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => resolve(p)); });
+    srv.on('error', reject);
+  });
+}
+
+// Wait until something LISTENs on `port` without connecting to it: a plain TCP
+// probe would be accepted as the RTMP client and kill the ffmpeg listener
+// ("Unable to read handshake"). /proc/net/tcp state 0A == LISTEN (Linux/CI);
+// elsewhere fall back to a short settle delay.
+async function waitForListening(port, timeoutMs = 5000) {
+  const hexPort = port.toString(16).toUpperCase().padStart(4, '0');
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    let sawProc = false;
+    for (const f of ['/proc/net/tcp', '/proc/net/tcp6']) {
+      try {
+        const lines = fs.readFileSync(f, 'utf8').split('\n');
+        sawProc = true;
+        for (const line of lines) {
+          const cols = line.trim().split(/\s+/);
+          if (cols[1] && cols[1].endsWith(':' + hexPort) && cols[3] === '0A') return true;
+        }
+      } catch (_) {}
+    }
+    if (!sawProc) { await sleep(700); return true; }
+    await sleep(50);
+  }
+  return false;
+}
+
+// Start an ffmpeg RTMP listener recording to outFile. Returns the rtmp_url /
+// stream_key pair to store on the stream row (buildRtmpTarget joins them).
+async function startRtmpSink(outFile, key) {
+  const port = await freePort();
+  const proc = spawn('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error',
+    '-listen', '1', '-i', `rtmp://127.0.0.1:${port}/live/${key}`,
+    '-c', 'copy', '-y', outFile,
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  proc.stderr.on('data', (d) => { stderr += d.toString(); });
+  const sink = { proc, port, outFile, stderr: () => stderr };
+  rtmpSinks.push(sink);
+  const listening = await waitForListening(port);
+  assert.ok(listening && isPidAlive(proc.pid),
+    `RTMP sink failed to listen on ${port}: ${stderr}`);
+  return { sink, rtmpUrl: `rtmp://127.0.0.1:${port}/live`, streamKey: key };
+}
+
+function stopRtmpSinks() {
+  for (const sink of rtmpSinks) {
+    try { if (isPidAlive(sink.proc.pid)) sink.proc.kill('SIGTERM'); } catch (_) {}
+  }
 }
 
 // Helper to invoke an Express router handler directly with mock req/res
@@ -186,6 +278,7 @@ function createFixtures() {
 }
 
 function cleanupFixtures() {
+  stopRtmpSinks();
   for (const sid of createdStreamIds) {
     try { if (streamManager.isRunning(sid)) streamManager.stopStream(sid); } catch (_) {}
     try { db.prepare('DELETE FROM stream_history WHERE stream_id=?').run(sid); } catch (_) {}
@@ -362,9 +455,13 @@ async function main() {
     let initialMainPid = null;
     let activeAudioPidBeforeStop = null;
 
+    let liveSink = null;
+    let liveOutFlv = null;
     await runTest('7. Start stream muxing (visual concat loop + sequential PCM audio feeder)', async () => {
-      const outFlv = path.join('/tmp', `test_mux_live_${fx.ts}.flv`);
-      createdFiles.push(outFlv);
+      liveOutFlv = path.join('/tmp', `test_mux_live_${fx.ts}.flv`);
+      createdFiles.push(liveOutFlv);
+      const target = await startRtmpSink(liveOutFlv, `muxlive${fx.ts}`);
+      liveSink = target.sink;
 
       // Configure muxing playlist with [a1, a2] and loop_playlist=1
       await invokeRoute(playlistsRouter, 'POST', `/${muxPlaylistId}/edit`, {
@@ -381,8 +478,8 @@ async function main() {
 
       liveStreamId = Number(db.prepare(`
         INSERT INTO streams (name, video_id, playlist_id, platform, rtmp_url, stream_key, loop_video, re_encode, status)
-        VALUES (?, ?, ?, 'custom', '/tmp', ?, 0, 0, 'idle')
-      `).run('Test Mux Stream', fx.v1, muxPlaylistId, path.basename(outFlv)).lastInsertRowid);
+        VALUES (?, ?, ?, 'custom', ?, ?, 0, 0, 'idle')
+      `).run('Test Mux Stream', fx.v1, muxPlaylistId, target.rtmpUrl, target.streamKey).lastInsertRowid);
       createdStreamIds.push(liveStreamId);
 
       const streamRow = db.prepare('SELECT * FROM streams WHERE id=?').get(liveStreamId);
@@ -399,10 +496,14 @@ async function main() {
     });
 
     await runTest('8. Pergantian track audio tanpa menghentikan visual (main FFmpeg PID tetap berjalan)', async () => {
-      // Wait ~1.8s so track 1 (1.1s) finishes and transitions to track 2
-      await sleep(1800);
-
-      const infoAfterTransition = streamManager.getStreamRuntimeInfo(liveStreamId);
+      // Track 1 is 1.1s; poll (bounded) for the transition instead of a fixed
+      // sleep so slow CI runners don't flake.
+      let infoAfterTransition = null;
+      for (let waited = 0; waited < 8000; waited += 100) {
+        infoAfterTransition = streamManager.getStreamRuntimeInfo(liveStreamId);
+        if (infoAfterTransition && infoAfterTransition.audioTransitions >= 1) break;
+        await sleep(100);
+      }
       assert.ok(infoAfterTransition, 'Stream must still be running after audio track transition');
       assert.strictEqual(infoAfterTransition.mainPid, initialMainPid, 'Main visual FFmpeg PID must NOT change or restart during audio transition');
       assert.ok(isPidAlive(initialMainPid), 'Main visual FFmpeg process must still be alive');
@@ -424,12 +525,20 @@ async function main() {
 
       const concatFile = path.join(logsDir, `stream-${liveStreamId}-mux-videos.txt`);
       assert.strictEqual(fs.existsSync(concatFile), false, 'Temporary video concat file must be cleaned up');
+
+      // The RTMP sink must have received real media over rtmp:// (proves the
+      // push path end-to-end, not just process liveness).
+      const sinkExited = await waitForPidExit(liveSink.proc.pid, 5000);
+      assert.strictEqual(sinkExited, true, 'RTMP sink should exit after pusher disconnects');
+      assert.ok(fs.existsSync(liveOutFlv) && fs.statSync(liveOutFlv).size > 0,
+        'RTMP sink recording must contain received media');
     });
 
     // 9. Penanganan audio/video yang hilang atau gagal diproses
     await runTest('9. Penanganan audio/video yang hilang atau gagal diproses (skip corrupt track & reject missing video)', async () => {
       const outFlv2 = path.join('/tmp', `test_mux_corrupt_${fx.ts}.flv`);
       createdFiles.push(outFlv2);
+      const target2 = await startRtmpSink(outFlv2, `muxcorrupt${fx.ts}`);
 
       // Update muxing playlist to have [aCorrupt, a1] — corrupt first track should be skipped automatically!
       await invokeRoute(playlistsRouter, 'POST', `/${muxPlaylistId}/edit`, {
@@ -446,16 +555,21 @@ async function main() {
 
       const streamId2 = Number(db.prepare(`
         INSERT INTO streams (name, video_id, playlist_id, platform, rtmp_url, stream_key, loop_video, re_encode, status)
-        VALUES (?, ?, ?, 'custom', '/tmp', ?, 0, 0, 'idle')
-      `).run('Test Corrupt Skip Stream', fx.v1, muxPlaylistId, path.basename(outFlv2)).lastInsertRowid);
+        VALUES (?, ?, ?, 'custom', ?, ?, 0, 0, 'idle')
+      `).run('Test Corrupt Skip Stream', fx.v1, muxPlaylistId, target2.rtmpUrl, target2.streamKey).lastInsertRowid);
       createdStreamIds.push(streamId2);
 
       const streamRow2 = db.prepare('SELECT * FROM streams WHERE id=?').get(streamId2);
       streamManager.startStream(streamRow2, fx.v1Path, null);
 
-      // Wait 500ms: aCorrupt fails immediately and feeder should skip to a1 while keeping stream running!
-      await sleep(500);
-      const info2 = streamManager.getStreamRuntimeInfo(streamId2);
+      // aCorrupt fails immediately; poll (bounded) until the feeder has
+      // skipped to a1 while keeping the stream running.
+      let info2 = null;
+      for (let waited = 0; waited < 8000; waited += 100) {
+        info2 = streamManager.getStreamRuntimeInfo(streamId2);
+        if (info2 && info2.currentAudioId === fx.a1) break;
+        await sleep(100);
+      }
       assert.ok(info2 && info2.isRunning, 'Stream must stay running after skipping corrupt audio track');
       assert.strictEqual(info2.currentAudioId, fx.a1, 'Feeder must have skipped corrupt track and advanced to valid track a1');
 
@@ -477,7 +591,7 @@ async function main() {
 
       const brokenStreamId = Number(db.prepare(`
         INSERT INTO streams (name, video_id, playlist_id, platform, rtmp_url, stream_key, loop_video, re_encode, status)
-        VALUES ('Broken Stream', ?, ?, 'custom', '/tmp', 'broken.flv', 0, 0, 'idle')
+        VALUES ('Broken Stream', ?, ?, 'custom', 'rtmp://127.0.0.1:9/live', 'brokenkey', 0, 0, 'idle')
       `).run(missingVidId, brokenPlId).lastInsertRowid);
       createdStreamIds.push(brokenStreamId);
 
@@ -514,11 +628,13 @@ async function main() {
   }
 
   console.log(`\n=== Muxing Integration Tests Summary: ${passed} PASS, ${failed} FAIL ===`);
+  try { fs.rmSync(TMP_DIR, { recursive: true, force: true }); } catch (_) {}
   process.exit(failed > 0 ? 1 : 0);
 }
 
 main().catch((err) => {
   console.error(err);
   cleanupFixtures();
+  try { fs.rmSync(TMP_DIR, { recursive: true, force: true }); } catch (_) {}
   process.exit(1);
 });
