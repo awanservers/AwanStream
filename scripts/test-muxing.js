@@ -514,6 +514,12 @@ async function main() {
     });
 
     await runTest('10. Stop stream muxing & pembersihan child process beserta concat file setelah stream berhenti', async () => {
+      // Beri waktu media benar-benar sampai ke sink sebelum stop; runner CI
+      // lambat bisa membuat rekaman masih kosong walau push jalan.
+      for (let waited = 0; waited < 10000; waited += 200) {
+        if (fs.existsSync(liveOutFlv) && fs.statSync(liveOutFlv).size > 0) break;
+        await sleep(200);
+      }
       const stopped = streamManager.stopStream(liveStreamId);
       assert.strictEqual(stopped, true);
       assert.strictEqual(streamManager.isRunning(liveStreamId), false);
