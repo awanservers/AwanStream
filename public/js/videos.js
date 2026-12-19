@@ -348,6 +348,10 @@ if (workspaceFilterSelect) {
     acceptExt: ['mp4', 'mkv', 'mov', 'flv', 'ts', 'webm'],
     onChange: function (items) {
       // File cocok dengan resume: langsung jalan sebagai resume.
+      // Banner disembunyikan saja, pendingResume JANGAN dikosongkan di
+      // sini — handler submit yang memakainya untuk tahu chunk mana
+      // yang sudah ada di server. Mengosongkannya sebelum submit
+      // membuat resume mulai sesi baru dan upload ulang semua chunk.
       if (pendingResume && items.length === 1 &&
           fileMatches(pendingResume.savedFile, items[0].file)) {
         hideResumeBanner();
@@ -361,13 +365,18 @@ if (workspaceFilterSelect) {
   const resumeBtn = document.getElementById('resume-banner-resume');
   const discardBtn = document.getElementById('resume-banner-discard');
 
+  // Visual only: pendingResume stays until the submit handler consumes
+  // it (or clearPendingResume below drops it for good).
   function hideResumeBanner() {
     if (resumeBanner) resumeBanner.style.display = 'none';
+  }
+  function clearPendingResume() {
+    hideResumeBanner();
     pendingResume = null;
   }
 
   async function checkPendingUpload() {
-    hideResumeBanner();
+    clearPendingResume();
     const saved = lsGet();
     if (!saved) return;
     let info;
@@ -376,38 +385,93 @@ if (workspaceFilterSelect) {
       if (!r.ok) { lsClear(); return; }
       info = await r.json();
     } catch (_) { return; }
-    if (!info || info.complete) { lsClear(); return; }
+    if (!info) { lsClear(); return; }
     pendingResume = {
       uploadId: info.uploadId,
       filename: info.filename,
       fileSize: info.fileSize,
       totalChunks: info.totalChunks,
       receivedChunks: info.receivedChunks || [],
+      complete: !!info.complete,
       savedFile: saved.file || null,
       title: saved.title || '',
       folderId: saved.folderId || '',
     };
     const pct = Math.round((pendingResume.receivedChunks.length / pendingResume.totalChunks) * 100);
     if (resumeBannerInfo) {
-      resumeBannerInfo.textContent = pendingResume.filename + ' · ' +
-        window.BulkUpload.fmtBytes(pendingResume.fileSize) + ' · ' + pct + '% selesai. ' +
-        'Pilih file yang sama untuk melanjutkan.';
+      resumeBannerInfo.textContent = pendingResume.complete
+        ? pendingResume.filename + ' · ' +
+          window.BulkUpload.fmtBytes(pendingResume.fileSize) +
+          ' · 100% terkirim, penyelesaian (finalize) belum berhasil. ' +
+          'Klik Lanjutkan untuk menyelesaikan tanpa upload ulang.'
+        : pendingResume.filename + ' · ' +
+          window.BulkUpload.fmtBytes(pendingResume.fileSize) + ' · ' + pct + '% selesai. ' +
+          'Pilih file yang sama untuk melanjutkan.';
     }
     if (resumeBanner) resumeBanner.style.display = 'flex';
   }
 
   if (discardBtn) {
     discardBtn.addEventListener('click', async () => {
-      if (!pendingResume) { hideResumeBanner(); return; }
+      if (!pendingResume) { clearPendingResume(); return; }
       try {
         await fetch('/videos/chunked/' + encodeURIComponent(pendingResume.uploadId), { method: 'DELETE' });
       } catch (_) {}
       lsClear();
-      hideResumeBanner();
+      clearPendingResume();
     });
   }
   if (resumeBtn) {
-    resumeBtn.addEventListener('click', () => { if (pendingResume) fileInput.click(); });
+    resumeBtn.addEventListener('click', async () => {
+      if (!pendingResume) return;
+      const resume = pendingResume;
+      if (!resume.complete) { fileInput.click(); return; }
+      // All chunks are already on the server: retry finalize directly,
+      // no file pick and no re-upload needed.
+      resumeBtn.disabled = true;
+      try {
+        const finRes = await fetch('/videos/chunked/' + resume.uploadId + '/finalize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: resume.title || '',
+            folder_id: resume.folderId || null,
+          }),
+        });
+        if (!finRes.ok) {
+          const err = await finRes.json().catch(() => ({ error: 'HTTP ' + finRes.status }));
+          throw new Error(err.error || 'finalize gagal');
+        }
+        lsClear();
+        clearPendingResume();
+        window.location.reload();
+      } catch (err) {
+        // Re-check the session: if a chunk turned out missing/corrupt
+        // the server dropped it from the received set, so this is no
+        // longer finalize-only — the same file must be picked again to
+        // re-upload just the missing chunk(s). Without this the banner
+        // would retry a finalize that can never succeed.
+        let stillComplete = true;
+        try {
+          const st = await fetch('/videos/chunked/' + resume.uploadId + '/status');
+          if (st.ok) {
+            const info = await st.json();
+            resume.receivedChunks = info.receivedChunks || [];
+            resume.complete = !!info.complete;
+            stillComplete = resume.complete;
+          }
+        } catch (_) { /* keep finalize-retry wording */ }
+        if (resumeBannerInfo) {
+          resumeBannerInfo.textContent = stillComplete
+            ? 'Finalize gagal: ' + err.message +
+              ' Chunk tetap tersimpan di server, klik Lanjutkan untuk mencoba lagi.'
+            : 'Finalize gagal: ' + err.message +
+              ' Ada chunk yang hilang di server. Klik Lanjutkan lalu pilih file yang sama untuk mengupload ulang chunk yang hilang saja.';
+        }
+      } finally {
+        resumeBtn.disabled = false;
+      }
+    });
   }
 
   function uploadSimple(file, title, folderId, onProgress) {
@@ -614,6 +678,7 @@ if (workspaceFilterSelect) {
       submitBtn.textContent = 'Upload ulang yang gagal';
       label.textContent = result.ok + ' selesai, ' + result.failed +
         ' gagal. Perbaiki penyebabnya lalu upload ulang, atau tutup modal untuk melihat yang sudah masuk.';
+      checkPendingUpload();
     }
   });
 
@@ -630,7 +695,9 @@ if (workspaceFilterSelect) {
   }, true);
 
   dlg.addEventListener('cancel', (e) => {
-    if (queue.isRunning()) e.preventDefault();
+    // stopPropagation too: the global modal controller listens for
+    // 'cancel' on document and would close the dialog anyway.
+    if (queue.isRunning()) { e.preventDefault(); e.stopPropagation(); }
   });
   dlg.addEventListener('click', (e) => {
     if (!queue.isRunning()) return;

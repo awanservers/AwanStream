@@ -12,7 +12,7 @@ const path = require('path');
 const fs = require('fs');
 const Database = require('better-sqlite3');
 
-const { isPrivateIp, parseImportUrl, parsePublicHttpsUrl, safeGet, safeLookup } = require('../src/urlGuard');
+const { isPrivateIp, parseImportUrl, safeGet, safeLookup } = require('../src/urlGuard');
 const { safeRedirectPath } = require('../src/inputUtils');
 
 let passes = 0;
@@ -45,7 +45,7 @@ async function run() {
 
   // ───────────────────────────────────────────────────────────────────────────
   // 1. SSRF Protection Tests — against src/urlGuard.js, the guard that
-  // actually runs in production (downloader import + AI base URL).
+  // actually runs in production (downloader import).
   // (The former ssrfProtection.js module was dead code and is deleted.)
   // ───────────────────────────────────────────────────────────────────────────
   console.log('1. SSRF Protection (urlGuard: IP & URL Validation)');
@@ -118,15 +118,6 @@ async function run() {
     assert.throws(() => parseImportUrl('http://100.64.0.1/'), /tidak diizinkan/);
     assert.throws(() => parseImportUrl('http://[::1]:8080/'), /tidak diizinkan/);
     assert.throws(() => parseImportUrl('https://user:pass@example.com/'), /username/);
-  });
-
-  test('parsePublicHttpsUrl requires https + public host (AI base URL rule)', () => {
-    assert.throws(() => parsePublicHttpsUrl('http://generativelanguage.googleapis.com'), /https/);
-    assert.throws(() => parsePublicHttpsUrl('https://169.254.169.254/'), /tidak diizinkan/);
-    assert.throws(() => parsePublicHttpsUrl('https://100.64.0.1/'), /tidak diizinkan/);
-    assert.throws(() => parsePublicHttpsUrl('https://localhost/'), /tidak diizinkan/);
-    const ok = parsePublicHttpsUrl('https://generativelanguage.googleapis.com');
-    assert.strictEqual(ok.hostname, 'generativelanguage.googleapis.com');
   });
 
   await test('safeLookup rejects private/CGNAT literals, accepts public literal', async () => {

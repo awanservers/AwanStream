@@ -254,12 +254,6 @@ const pages = [
         channelId: 'UCabc',
         connectedAt: '2026-05-14 10:00:00',
       },
-      aiSettings: {
-        ai_provider: 'gemini',
-        ai_model: 'gemini-1.5-flash',
-        ai_api_key: 'test',
-        ai_base_url: 'https://generativelanguage.googleapis.com',
-      },
     },
   },
   {

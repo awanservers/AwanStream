@@ -170,6 +170,39 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
       (t.streamId === sch.stream_id || (myKey && t.key === myKey && t.url === myUrl)));
     if (busy) continue;
 
+    // Defer (stay pending) while a normalize is active/queued for any
+    // audio this stream plays, its video is still unverified, or its
+    // audio overlay is unverified/error:
+    // starting now would race the normalize file swap / stream an
+    // unchecked file. The window logic above closes the schedule if
+    // the wait outlasts stop_at.
+    try {
+      const streamRow = activeDb.prepare('SELECT * FROM streams WHERE id=?').get(sch.stream_id);
+      const audioManager = require('./audioManager');
+      const normBusy = streamRow ? audioManager.normalizeActiveForStream(streamRow) : null;
+      const vidRow = streamRow
+        ? activeDb.prepare('SELECT status FROM videos WHERE id=?').get(streamRow.video_id)
+        : null;
+      const audRow = streamRow && streamRow.audio_id
+        ? activeDb.prepare('SELECT status FROM audio_tracks WHERE id=?').get(streamRow.audio_id)
+        : null;
+      const deferReason = normBusy
+        ? `Menunggu normalize audio "${normBusy.title}" selesai`
+        : (vidRow && vidRow.status === 'unverified'
+          ? 'Menunggu verifikasi video selesai'
+          : (audRow && audRow.status === 'unverified'
+            ? 'Menunggu verifikasi audio selesai'
+            : (audRow && audRow.status === 'error'
+              ? 'Audio overlay berstatus error, stream ditunda' : null)));
+      if (deferReason) {
+        if (sch.last_error !== deferReason) {
+          activeDb.prepare('UPDATE schedules SET last_error=? WHERE id=?')
+            .run(deferReason, sch.id);
+        }
+        continue;
+      }
+    } catch (_) { /* check must never break the tick */ }
+
     // ATOMIC CLAIM: Only one runner / process can transition pending -> started.
     // If another tick or callback already claimed it, claim.changes === 0.
     const claim = activeDb.prepare(`

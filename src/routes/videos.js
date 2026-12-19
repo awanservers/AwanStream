@@ -4,6 +4,7 @@ const fs = require('fs');
 const multer = require('multer');
 const { db } = require('../db');
 const videoProbe = require('../videoProbe');
+const mediaProbe = require('../mediaProbe');
 const downloader = require('../downloader');
 const chunkUpload = require('../chunkUpload');
 const youtubeManager = require('../youtubeManager');
@@ -11,6 +12,7 @@ const youtubeUploader = require('../youtubeUploader');
 const diskCheck = require('../diskCheck');
 const { safeRedirectPath } = require('../inputUtils');
 const { annotateUsage } = require('../usageCounts');
+const assetGuard = require('../assetGuard');
 
 const router = express.Router();
 const uploadDir = path.join(__dirname, '..', '..', 'public', 'uploads');
@@ -19,8 +21,8 @@ if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, uploadDir),
   filename: (_req, file, cb) => {
-    const safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, `${Date.now()}_${safe}`);
+    try { cb(null, assetGuard.reserveUniqueFilename(uploadDir, file.originalname)); }
+    catch (e) { cb(e); }
   },
 });
 
@@ -106,7 +108,9 @@ router.get('/', (req, res) => {
   videos.forEach((v) => {
     if (v.status === 'ready') {
       v._readiness = { level: 'ready', reasons: ['stream-ready'] };
-    } else if (v.status === 'uploaded') {
+    } else if (v.status === 'uploaded' || v.status === 'error' || v.status === 'unverified') {
+      // Error rows carry their reason so the badge tooltip explains the
+      // rejection (e.g. fake file) instead of a bare 'error'.
       v._readiness = videoProbe.assessStreamReadiness(v);
     } else {
       v._readiness = null;
@@ -128,6 +132,13 @@ router.get('/', (req, res) => {
   });
 });
 
+
+// Background content validation + probe + thumbnail for a freshly stored
+// video lives in downloader.probeUploadedVideo (shared with URL import
+// and queue-full re-probe): fake files -> error + removed, queue-full ->
+// 'unverified' + automatic re-probe, never ready/picker before verified.
+const probeUploadedVideo = downloader.probeUploadedVideo;
+
 router.post('/upload', (req, res) => {
   // Pre-check disk before letting multer drain the request body to disk.
   // Trust content-length as a hint; final safety is multer's onError.
@@ -141,42 +152,22 @@ router.post('/upload', (req, res) => {
   upload.single('video')(req, res, (err) => {
     if (err) return res.redirect('/videos?error=' + encodeURIComponent(err.message));
     if (!req.file) return res.redirect('/videos?error=No+file+uploaded');
-    const rawTitle = (req.body.title || req.file.originalname).trim();
+    const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'video');
+    if (folder.error) {
+      try { fs.unlinkSync(path.join(uploadDir, req.file.filename)); } catch (_) {}
+      return res.redirect('/videos?error=' + encodeURIComponent(folder.error));
+    }
+    const folderId = folder.folderId;
+    const rawTitle = assetGuard.nonEmptyTitle(req.body.title, req.file.originalname);
     const title = uniqueTitle(rawTitle);
-    const folderId = req.body.folder_id ? Number(req.body.folder_id) : null;
     // Insert row immediately — don't block on ffprobe.
     const result = db.prepare(`INSERT INTO videos
       (title, filename, size_bytes, status, folder_id)
-      VALUES (?, ?, ?, 'uploaded', ?)`)
+      VALUES (?, ?, ?, 'unverified', ?)`)
       .run(title, req.file.filename, req.file.size, folderId);
     const videoId = result.lastInsertRowid;
     const uploadedPath = path.join(uploadDir, req.file.filename);
-    // Probe + thumbnail in background after response is sent.
-    setImmediate(() => {
-      try {
-        const info = videoProbe.probeVideoInfo(uploadedPath);
-        if (info.duration || info.width || info.height || info.fps || info.audioCodec !== undefined) {
-          db.prepare(`UPDATE videos SET duration_seconds=?, src_width=?, src_height=?, src_fps=?, has_audio=?,
-            gop_seconds=?, video_bitrate_kbps=?, video_codec=?, audio_codec=? WHERE id=?`)
-            .run(info.duration, info.width, info.height, info.fps,
-              info.audioCodec ? 1 : 0, info.gopSeconds, info.videoBitrateKbps,
-              info.videoCodec, info.audioCodec, videoId);
-        }
-        // Auto-ready: if codec is H.264 + AAC and GOP ≤ 2.5s, mark as ready
-        // immediately so user can stream it as-is.
-        const isH264 = info.videoCodec === 'h264';
-        const isAac = !info.audioCodec || info.audioCodec === 'aac';
-        const gopOk = info.gopSeconds != null && info.gopSeconds <= 2.5;
-        if (isH264 && isAac && gopOk) {
-          db.prepare("UPDATE videos SET status='ready' WHERE id=? AND status='uploaded'")
-            .run(videoId);
-        }
-      } catch (_) {}
-      try {
-        const thumb = videoProbe.generateThumbnail(uploadedPath, videoId);
-        if (thumb) db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, videoId);
-      } catch (_) {}
-    });
+    probeUploadedVideo(videoId, uploadedPath);
     const back = folderId ? '/videos?folder=' + folderId + '&notice=Upload+selesai.+Video+dicek+otomatis%3A+yang+sesuai+langsung+ready.' : '/videos?notice=Upload+selesai.+Video+dicek+otomatis%3A+yang+sesuai+langsung+ready.';
     res.redirect(back);
   });
@@ -208,22 +199,28 @@ router.get('/disk-check', (req, res) => {
 
 // Initialize chunked upload session.
 router.post('/chunked/init', express.json(), (req, res) => {
-  const { filename, fileSize } = req.body;
+  const { filename, fileSize } = req.body || {};
   if (!filename || !fileSize) {
     return res.status(400).json({ error: 'filename and fileSize required' });
   }
-  if (!/\.(mp4|mkv|mov|flv|ts|webm)$/i.test(filename)) {
+  if (typeof filename !== 'string' || !/\.(mp4|mkv|mov|flv|ts|webm)$/i.test(filename)) {
     return res.status(400).json({ error: 'Unsupported video format' });
   }
-  if (!Number.isFinite(Number(fileSize)) || Number(fileSize) <= 0 || Number(fileSize) > 5 * 1024 * 1024 * 1024) {
-    return res.status(400).json({ error: 'Ukuran file melebihi batas 5 GB' });
+  // Integer only: a fractional fileSize must be a 400 here, not an
+  // uncaught throw from initSession turning into a 500.
+  if (typeof fileSize !== 'number' || !Number.isInteger(fileSize) || fileSize <= 0 || fileSize > 5 * 1024 * 1024 * 1024) {
+    return res.status(400).json({ error: 'Ukuran file tidak valid atau melebihi batas 5 GB' });
   }
   // Disk check: chunks accumulate to fileSize, then merge briefly doubles it
   // until cleanup. Reserve 1.1× for safety.
   try { diskCheck.ensureSpace(Number(fileSize) * 1.1, 'Upload'); }
   catch (e) { return res.status(507).json({ error: e.message }); }
-  const session = chunkUpload.initSession(filename, Number(fileSize));
-  res.json(session);
+  try {
+    const session = chunkUpload.initSession(filename, Number(fileSize));
+    res.json(session);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
 // Get session status (for resume).
@@ -234,12 +231,13 @@ router.get('/chunked/:uploadId/status', (req, res) => {
 });
 
 // Upload a single chunk (raw binary body).
-// Reads body up to CHUNK_SIZE + small slack to avoid memory bombs from
-// malformed clients sending unbounded data.
+// Reads body up to CHUNK_SIZE to avoid memory bombs from malformed
+// clients sending unbounded data; saveChunk then validates the exact
+// expected size for this index (last chunk may be smaller).
 router.put('/chunked/:uploadId/:chunkIndex', (req, res) => {
   const uploadId = req.params.uploadId;
   const chunkIndex = Number(req.params.chunkIndex);
-  const MAX_BYTES = chunkUpload.CHUNK_SIZE + 64 * 1024; // 64 KB slack
+  const MAX_BYTES = chunkUpload.CHUNK_SIZE;
   const chunks = [];
   let total = 0;
   let aborted = false;
@@ -274,44 +272,31 @@ router.put('/chunked/:uploadId/:chunkIndex', (req, res) => {
 router.post('/chunked/:uploadId/finalize', express.json(), (req, res) => {
   const uploadId = req.params.uploadId;
   const title = (req.body.title || '').trim();
-  const folderId = req.body.folder_id ? Number(req.body.folder_id) : null;
+  const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'video');
+  if (folder.error) return res.status(400).json({ error: folder.error });
+  const folderId = folder.folderId;
+  let merged = null;
   try {
-    const { filename, filePath, fileSize } = chunkUpload.finalize(uploadId);
-    const rawTitle = title || filename;
+    merged = chunkUpload.finalize(uploadId);
+    const { filename, filePath, fileSize } = merged;
+    const rawTitle = assetGuard.nonEmptyTitle(title, filename);
     const finalTitle = uniqueTitle(rawTitle);
     // Insert row immediately — probe in background.
     const result = db.prepare(`INSERT INTO videos
       (title, filename, size_bytes, status, folder_id)
-      VALUES (?, ?, ?, 'uploaded', ?)`)
+      VALUES (?, ?, ?, 'unverified', ?)`)
       .run(finalTitle, filename, fileSize, folderId);
     const videoId = result.lastInsertRowid;
-    // Probe + thumbnail in background.
-    setImmediate(() => {
-      try {
-        const info = videoProbe.probeVideoInfo(filePath);
-        if (info.duration || info.width || info.height || info.fps) {
-          db.prepare(`UPDATE videos SET duration_seconds=?, src_width=?, src_height=?, src_fps=?, has_audio=?,
-            gop_seconds=?, video_bitrate_kbps=?, video_codec=?, audio_codec=? WHERE id=?`)
-            .run(info.duration, info.width, info.height, info.fps,
-              info.audioCodec ? 1 : 0, info.gopSeconds, info.videoBitrateKbps,
-              info.videoCodec, info.audioCodec, videoId);
-        }
-        // Auto-ready: if codec is H.264 + AAC and GOP ≤ 2.5s, mark as ready.
-        const isH264 = info.videoCodec === 'h264';
-        const isAac = !info.audioCodec || info.audioCodec === 'aac';
-        const gopOk = info.gopSeconds != null && info.gopSeconds <= 2.5;
-        if (isH264 && isAac && gopOk) {
-          db.prepare("UPDATE videos SET status='ready' WHERE id=? AND status='uploaded'")
-            .run(videoId);
-        }
-      } catch (_) {}
-      try {
-        const thumb = videoProbe.generateThumbnail(filePath, videoId);
-        if (thumb) db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, videoId);
-      } catch (_) {}
-    });
+    // Chunks are only discarded once the row exists. If anything above
+    // failed, the complete chunk set survives and finalize can be
+    // retried from the resume banner without re-uploading.
+    chunkUpload.cleanup(uploadId);
+    probeUploadedVideo(videoId, filePath);
     res.json({ ok: true, videoId, title: finalTitle });
   } catch (e) {
+    // Remove the merged file so a failed finalize leaves no orphan;
+    // chunks stay for resume (see above).
+    if (merged) try { fs.unlinkSync(merged.filePath); } catch (_) {}
     res.status(400).json({ error: e.message });
   }
 });
@@ -347,18 +332,33 @@ router.get('/:id/status', (req, res) => {
 // Import video from URL (Google Drive, Mega, MediaFire, direct link).
 async function handleVideoUrlImport(req, res) {
   const { url, title, folder_id } = req.body;
-  const backBase = folder_id ? '/videos?folder=' + encodeURIComponent(folder_id) : '/videos';
+  const folder = assetGuard.resolveFolder(db, folder_id, 'video');
+  if (folder.error) {
+    return res.redirect('/videos?error=' + encodeURIComponent(folder.error));
+  }
+  const folderId = folder.folderId;
+  const backBase = folderId ? '/videos?folder=' + folderId : '/videos';
   const sep = backBase.includes('?') ? '&' : '?';
+  const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.includes('json'));
   if (!url || !url.trim()) {
+    if (wantsJson) return res.status(400).json({ ok: false, error: 'URL is required' });
     return res.redirect(backBase + sep + 'error=URL+is+required');
   }
   // Await start(): URL validation and filename resolution happen there,
   // and their errors must reach the user — not become an unhandled
   // rejection that takes the whole process down.
   try {
-    await downloader.start(url.trim(), title, folder_id || null);
+    const { jobId } = await downloader.start(url.trim(), title, folderId);
+    if (wantsJson) {
+      return res.json({
+        ok: true, jobId,
+        progressUrl: '/videos/download/' + jobId + '/progress',
+        cancelUrl: '/videos/download/' + jobId + '/cancel',
+      });
+    }
     res.redirect(backBase + sep + 'notice=Download+started+in+background');
   } catch (e) {
+    if (wantsJson) return res.status(400).json({ ok: false, error: e.message });
     res.redirect(backBase + sep + 'error=' + encodeURIComponent(e.message));
   }
 }
@@ -368,20 +368,24 @@ router.post('/url', handleVideoUrlImport);
 
 // Download progress for import jobs.
 router.get('/download/:jobId/progress', (req, res) => {
-  const progress = downloader.getProgress(req.params.jobId);
+  const progress = downloader.getProgress(req.params.jobId, 'video');
   if (!progress) return res.json({ status: 'unknown', percent: null });
   res.json(progress);
+});
+
+router.post('/download/:jobId/cancel', (req, res) => {
+  res.json({ ok: downloader.cancel(req.params.jobId, 'video') });
 });
 
 router.post('/:id/delete', (req, res) => {
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
   const back = safeRedirectPath(req.body.back, '/videos');
   if (!video) return res.redirect(back + (back.includes('?') ? '&' : '?') + 'error=Video+not+found');
-  const inUse = db.prepare(`SELECT COUNT(*) AS c FROM streams
-    WHERE video_id=? AND status='running'`).get(video.id).c;
+  const inUse = assetGuard.runningStreamCountForVideo(db, video.id);
   if (inUse > 0) {
     return res.redirect(back + (back.includes('?') ? '&' : '?') + 'error=Video+is+used+by+a+running+stream');
   }
+  downloader.cancelVideoReprobe(video.id);
   db.prepare('DELETE FROM streams WHERE video_id=?').run(video.id);
   db.prepare('DELETE FROM playlist_items WHERE video_id=?').run(video.id);
   db.prepare('DELETE FROM videos WHERE id=?').run(video.id);
@@ -398,18 +402,16 @@ router.post('/:id/delete', (req, res) => {
 // --- Folder management ---
 
 router.post('/folders/create', (req, res) => {
-  const { name } = req.body;
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/videos');
-  if (!name || !name.trim()) {
+  const created = assetGuard.createFolder(db, req.body.name, req.body.type || 'video');
+  if (created.error) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
-      return res.status(400).json({ ok: false, error: 'Folder name is required' });
+      return res.status(400).json({ ok: false, error: created.error });
     }
-    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Folder+name+is+required');
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(created.error));
   }
-  const type = req.body.type || 'video';
-  const info = db.prepare('INSERT INTO folders (name, type) VALUES (?, ?)').run(name.trim(), type);
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
-    return res.json({ ok: true, id: info.lastInsertRowid, name: name.trim() });
+    return res.json({ ok: true, id: created.id, name: created.name });
   }
   res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'notice=Folder+created');
 });
@@ -418,7 +420,12 @@ router.post('/folders/:id/rename', (req, res) => {
   const { name } = req.body;
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/videos');
   if (!name || !name.trim()) return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Name+is+required');
-  db.prepare('UPDATE folders SET name=? WHERE id=?').run(name.trim(), Number(req.params.id));
+  const folder = db.prepare('SELECT * FROM folders WHERE id=?').get(Number(req.params.id));
+  if (!folder) return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Folder+not+found');
+  if (assetGuard.folderNameTaken(db, name, folder.type, folder.id)) {
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent('Folder dengan nama itu sudah ada'));
+  }
+  db.prepare('UPDATE folders SET name=? WHERE id=?').run(name.trim(), folder.id);
   const delim = redirect.includes('?') ? '&' : '?';
   res.redirect(redirect + delim + 'folder=' + req.params.id + '&notice=Folder+renamed');
 });
@@ -426,9 +433,14 @@ router.post('/folders/:id/rename', (req, res) => {
 router.post('/folders/:id/delete', (req, res) => {
   const folderId = Number(req.params.id);
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/videos');
-  // Move videos and audio back to unfiled (don't delete them).
+  const folder = db.prepare('SELECT id FROM folders WHERE id=?').get(folderId);
+  if (!folder) {
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Folder+not+found');
+  }
+  // Move assets back to unfiled (don't delete them).
   db.prepare('UPDATE videos SET folder_id=NULL WHERE folder_id=?').run(folderId);
   db.prepare('UPDATE audio_tracks SET folder_id=NULL WHERE folder_id=?').run(folderId);
+  try { db.prepare('UPDATE images SET folder_id=NULL WHERE folder_id=?').run(folderId); } catch (_) {}
   db.prepare('DELETE FROM folders WHERE id=?').run(folderId);
   res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'notice=Folder+deleted');
 });
@@ -440,11 +452,10 @@ router.post('/folders/:id/delete-videos', (req, res) => {
   let deleted = 0;
   let skipped = 0;
   for (const video of videos) {
-    // Skip if currently streaming.
-    const inUse = db.prepare(
-      "SELECT COUNT(*) AS c FROM streams WHERE video_id=? AND status='running'"
-    ).get(video.id).c;
+    // Skip if currently streaming (langsung atau lewat playlist/muxing).
+    const inUse = assetGuard.runningStreamCountForVideo(db, video.id);
     if (inUse > 0) { skipped++; continue; }
+    downloader.cancelVideoReprobe(video.id);
     db.prepare('DELETE FROM streams WHERE video_id=?').run(video.id);
     db.prepare('DELETE FROM playlist_items WHERE video_id=?').run(video.id);
     db.prepare('DELETE FROM videos WHERE id=?').run(video.id);
@@ -490,9 +501,20 @@ router.post('/folders/:id/create-playlist', (req, res) => {
 
 router.post('/:id/move-folder', (req, res) => {
   const videoId = Number(req.params.id);
-  const rawFolder = req.body.folder_id;
-  const folderId = (rawFolder && rawFolder !== '0' && rawFolder !== 'null' && String(rawFolder).trim() !== '') ? Number(rawFolder) : null;
-  db.prepare('UPDATE videos SET folder_id=? WHERE id=?').run(folderId, videoId);
+  const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.includes('application/json'));
+  const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'video');
+  if (folder.error) {
+    if (wantsJson) return res.status(400).json({ ok: false, error: folder.error });
+    const backErr = safeRedirectPath(req.body.back, '/videos');
+    return res.redirect(backErr + (backErr.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(folder.error));
+  }
+  const folderId = folder.folderId;
+  const info = db.prepare('UPDATE videos SET folder_id=? WHERE id=?').run(folderId, videoId);
+  if (info.changes === 0) {
+    if (wantsJson) return res.status(404).json({ ok: false, error: 'Video not found' });
+    const backErr = safeRedirectPath(req.body.back, '/videos');
+    return res.redirect(backErr + (backErr.includes('?') ? '&' : '?') + 'error=Video+not+found');
+  }
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('application/json'))) {
     return res.json({ ok: true, videoId, folderId });
   }
@@ -506,8 +528,10 @@ router.post('/:id/edit', (req, res) => {
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(videoId);
   if (!video) return res.redirect('/videos?error=Video+not+found');
   const newTitle = (req.body.title || '').trim();
-  const folderId = req.body.folder_id ? Number(req.body.folder_id) : null;
   if (!newTitle) return res.redirect('/videos?error=Title+is+required');
+  const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'video');
+  if (folder.error) return res.redirect('/videos?error=' + encodeURIComponent(folder.error));
+  const folderId = folder.folderId;
   // Check title uniqueness (only if changed).
   if (newTitle !== video.title) {
     const exists = db.prepare('SELECT 1 FROM videos WHERE title=? AND id<>?').get(newTitle, videoId);
@@ -519,30 +543,47 @@ router.post('/:id/edit', (req, res) => {
   res.redirect(back + (back.includes('?') ? '&' : '?') + 'notice=Video+updated');
 });
 
-router.post('/:id/regen-thumb', (req, res) => {
+router.post('/:id/regen-thumb', async (req, res) => {
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
-  if (!video) return res.redirect('/videos?error=Video+not+found');
+  const wantsJson = req.xhr || req.headers.accept === 'application/json';
+  if (!video) {
+    return wantsJson
+      ? res.status(404).json({ ok: false, error: 'Video not found' })
+      : res.redirect('/videos?error=Video+not+found');
+  }
   const videoPath = path.join(uploadDir, video.filename);
-  if (!fs.existsSync(videoPath)) return res.redirect('/videos?error=File+not+found');
+  if (!fs.existsSync(videoPath)) {
+    return wantsJson
+      ? res.status(404).json({ ok: false, error: 'File not found' })
+      : res.redirect('/videos?error=File+not+found');
+  }
 
   // Optional time (seconds) from body — user picked a specific frame.
   const atSecond = parseFloat(req.body.at_second);
-  const opts = Number.isFinite(atSecond) && atSecond >= 0 ? { atSecond } : {};
+  const opts = Number.isFinite(atSecond) && atSecond >= 0
+    ? { atSecond, duration: video.duration_seconds, ...mediaProbe.INTERACTIVE }
+    : { duration: video.duration_seconds, ...mediaProbe.INTERACTIVE };
 
-  const thumb = videoProbe.generateThumbnail(videoPath, video.id, opts);
+  let thumb = null;
+  try {
+    thumb = await videoProbe.generateThumbnailAsync(videoPath, video.id, opts);
+  } catch (e) {
+    // Probe queue full: tell the user to retry, don't hang the request.
+    return wantsJson
+      ? res.status(503).json({ ok: false, error: e.message })
+      : res.redirect('/videos?error=' + encodeURIComponent(e.message));
+  }
   if (thumb) {
     db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, video.id);
-    // AJAX request? Return JSON so client can refresh preview without page reload.
-    if (req.xhr || req.headers.accept === 'application/json') {
+    if (wantsJson) {
       return res.json({ ok: true, thumbnail: thumb, atSecond: opts.atSecond ?? null });
     }
-    res.redirect('/videos?notice=Thumbnail+generated');
-  } else {
-    if (req.xhr || req.headers.accept === 'application/json') {
-      return res.status(500).json({ ok: false, error: 'Failed to generate thumbnail' });
-    }
-    res.redirect('/videos?error=Failed+to+generate+thumbnail');
+    return res.redirect('/videos?notice=Thumbnail+generated');
   }
+  if (wantsJson) {
+    return res.status(500).json({ ok: false, error: 'Failed to generate thumbnail' });
+  }
+  return res.redirect('/videos?error=Failed+to+generate+thumbnail');
 });
 
 // -- Media serving (auth-protected) ---------------------------------------
@@ -558,7 +599,7 @@ function safeDownloadName(title, fallbackExt = 'mp4') {
   return clean;
 }
 
-router.get('/:id/metadata', (req, res) => {
+router.get('/:id/metadata', async (req, res) => {
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
   if (!video) return res.status(404).json({ error: 'Video not found' });
   const filePath = path.join(uploadDir, video.filename);
@@ -566,47 +607,44 @@ router.get('/:id/metadata', (req, res) => {
     return res.status(404).json({ error: 'Video file missing on disk' });
   }
 
-  const { spawnSync } = require('child_process');
-  const r = spawnSync('ffprobe', [
-    '-v', 'error', '-protocol_whitelist', 'file',
-    '-show_format',
-    '-show_streams',
-    '-of', 'json',
-    filePath
-  ], { encoding: 'utf8', timeout: 30000 });
-
+  // Async through the bounded probe queue — never spawnSync in a request.
   let probeData = null;
-  if (r.status === 0) {
-    try {
-      probeData = JSON.parse(r.stdout);
-    } catch (_) {}
-  }
-
-  let gopSeconds = null;
+  let gopSeconds = video.gop_seconds;
   try {
-    gopSeconds = videoProbe.measureGopSeconds(filePath);
-    const vStream = probeData && probeData.streams
-      ? probeData.streams.find((st) => st.codec_type === 'video') : null;
-    const aStream = probeData && probeData.streams
-      ? probeData.streams.find((st) => st.codec_type === 'audio') : null;
-    if (vStream || aStream) {
-      db.prepare('UPDATE videos SET video_codec=?, audio_codec=? WHERE id=?')
-        .run(vStream ? vStream.codec_name : video.video_codec,
-             aStream ? aStream.codec_name : video.audio_codec, video.id);
+    const probe = await mediaProbe.probeMedia(filePath, mediaProbe.INTERACTIVE);
+    if (probe.ok) {
+      probeData = { streams: probe.streams, format: probe.format };
+      const info = videoProbe.infoFromProbe(probe);
+      gopSeconds = await videoProbe.measureGopSecondsAsync(filePath, mediaProbe.INTERACTIVE);
+      db.prepare(`UPDATE videos SET video_codec=?, audio_codec=?, gop_seconds=?,
+        duration_seconds=COALESCE(?, duration_seconds), has_audio=? WHERE id=?`)
+        .run(info.videoCodec || video.video_codec,
+             info.audioCodec || video.audio_codec,
+             gopSeconds, info.duration, info.audioCodec ? 1 : 0, video.id);
+      video.video_codec = info.videoCodec || video.video_codec;
+      video.audio_codec = info.audioCodec || video.audio_codec;
+      video.gop_seconds = gopSeconds;
+      // A legacy short clip that is actually compliant becomes ready
+      // once probed here (badge and stream picker agree afterwards).
+      if (video.status === 'unverified') {
+        // Metadata probe alone never verifies/promotes: the full
+        // validation pipeline (re-probe) decides ready vs error.
+        downloader.scheduleVideoReprobe(video.id, 0);
+      } else if (video.status === 'uploaded'
+        && videoProbe.isAutoReady({ ...info, gopSeconds })) {
+        db.prepare("UPDATE videos SET status='ready' WHERE id=? AND status='uploaded'")
+          .run(video.id);
+        video.status = 'ready';
+      }
     }
-    if (gopSeconds !== video.gop_seconds) {
-      db.prepare('UPDATE videos SET gop_seconds=? WHERE id=?').run(gopSeconds, video.id);
-      video.gop_seconds = gopSeconds; // update local object to reflect correct data in response
+  } catch (e) {
+    if (e && (e.code === 'QUEUE_FULL' || e.code === 'QUEUE_TIMEOUT')) {
+      return res.status(503).json({ error: e.message });
     }
-  } catch (_) {
-    gopSeconds = video.gop_seconds;
+    /* other probe failures: return cached row only */
   }
 
-  res.json({
-    video,
-    probe: probeData,
-    gopSeconds
-  });
+  res.json({ video, probe: probeData, gopSeconds });
 });
 
 // Stream a video file inline (for HTML5 <video> preview). Supports HTTP Range.
@@ -652,4 +690,6 @@ router.get('/:id/thumb/download', (req, res) => {
   res.download(thumbPath, downloadName);
 });
 
+// Exported for regression tests (background validation pipeline).
+router.probeUploadedVideo = probeUploadedVideo;
 module.exports = router;

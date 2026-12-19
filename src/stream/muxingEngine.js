@@ -95,7 +95,7 @@ function createMuxingEngine({
     const audioManager = getAudioManager();
 
     const rawVideos = db.prepare(`
-      SELECT pi.video_id, pi.position, v.title, v.filename
+      SELECT pi.video_id, pi.position, v.title, v.filename, v.status
       FROM playlist_items pi
       JOIN videos v ON v.id = pi.video_id
       WHERE pi.playlist_id = ?
@@ -110,7 +110,8 @@ function createMuxingEngine({
       .map((v) => ({ ...v, filePath: path.join(uploadDir, v.filename) }))
       .filter((v) => {
         try {
-          return v.filename && fs.existsSync(v.filePath) && fs.statSync(v.filePath).size > 0;
+          return v.status !== 'unverified' && v.status !== 'error'
+            && v.filename && fs.existsSync(v.filePath) && fs.statSync(v.filePath).size > 0;
         } catch (_) {
           return false;
         }
@@ -121,7 +122,7 @@ function createMuxingEngine({
     }
 
     const rawAudios = db.prepare(`
-      SELECT pai.audio_id, pai.position, a.title, a.filename
+      SELECT pai.audio_id, pai.position, a.title, a.filename, a.status
       FROM playlist_audio_items pai
       JOIN audio_tracks a ON a.id = pai.audio_id
       WHERE pai.playlist_id = ?
@@ -136,7 +137,8 @@ function createMuxingEngine({
       .map((a) => ({ ...a, filePath: audioManager.getFilePath(a.audio_id) }))
       .filter((a) => {
         try {
-          return a.filePath && fs.existsSync(a.filePath) && fs.statSync(a.filePath).size > 0;
+          return a.status !== 'unverified' && a.status !== 'error'
+            && a.filePath && fs.existsSync(a.filePath) && fs.statSync(a.filePath).size > 0;
         } catch (_) {
           return false;
         }
@@ -285,7 +287,11 @@ function createMuxingEngine({
     running.set(stream.id, entry);
 
     // Per-stream mode wins; NULL columns inherit the playlist's settings.
-    let audioQueue = buildOrderedAudioQueue(rawAudios, effectivePlaylistMode(stream, playlist).shuffle, null);
+    // First cycle must come from validAudios, not rawAudios: raw includes
+    // unverified/error/missing tracks that validAudios already excluded,
+    // so the first cycle used to play unchecked audio (later cycles
+    // re-queried with the status filter and were clean).
+    let audioQueue = buildOrderedAudioQueue(validAudios, effectivePlaylistMode(stream, playlist).shuffle, null);
     let queueIdx = -1;
     let consecutiveFailures = 0;
 
@@ -298,10 +304,10 @@ function createMuxingEngine({
         const latestStream = db.prepare('SELECT playlist_shuffle, playlist_loop FROM streams WHERE id=?').get(stream.id);
         const latestMode = effectivePlaylistMode(latestStream || stream, latestPl || playlist);
         const freshAudios = db.prepare(`
-          SELECT pai.audio_id, pai.position, a.title, a.filename
+          SELECT pai.audio_id, pai.position, a.title, a.filename, a.status
           FROM playlist_audio_items pai
           JOIN audio_tracks a ON a.id = pai.audio_id
-          WHERE pai.playlist_id = ?
+          WHERE pai.playlist_id = ? AND a.status NOT IN ('unverified', 'error')
           ORDER BY pai.position ASC, pai.id ASC
         `).all(playlist.id);
 
@@ -323,7 +329,12 @@ function createMuxingEngine({
       const track = audioQueue[queueIdx];
       const trackPath = track ? audioManager.getFilePath(track.audio_id) : null;
       let fileValid = false;
-      if (trackPath) {
+      // Fresh status: a track demoted to unverified/error mid-cycle
+      // (re-probe, delete race) must be skipped, not played from the
+      // status captured when the queue was built.
+      const freshTrack = track ? audioManager.get(track.audio_id) : null;
+      if (trackPath && freshTrack
+        && freshTrack.status !== 'unverified' && freshTrack.status !== 'error') {
         try {
           fileValid = fs.existsSync(trackPath) && fs.statSync(trackPath).size > 0;
         } catch (_) {

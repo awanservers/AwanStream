@@ -1,6 +1,6 @@
 'use strict';
 // Encryption at rest for secrets stored in SQLite (RTMP stream keys,
-// YouTube OAuth tokens, AI API key). AES-256-GCM with a key derived
+// YouTube OAuth tokens). AES-256-GCM with a key derived
 // from ENCRYPTION_KEY when set, otherwise SESSION_SECRET, via scrypt
 // with a fixed application salt (the secret itself is the entropy).
 //
@@ -82,12 +82,6 @@ function migrateSecrets(db) {
       }
     } catch (_) { /* table may not exist on very old DBs */ }
   }
-  try {
-    const row = db.prepare("SELECT value FROM settings WHERE key='ai_api_key'").get();
-    if (row && row.value && !isEncrypted(row.value)) {
-      db.prepare("UPDATE settings SET value=? WHERE key='ai_api_key'").run(encryptSecret(row.value));
-    }
-  } catch (_) { /* settings table optional */ }
 }
 
 module.exports = { encryptSecret, decryptSecret, isEncrypted, migrateSecrets };

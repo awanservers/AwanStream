@@ -143,6 +143,8 @@ function ensureSchema() {
       height INTEGER DEFAULT 0,
       mime_type TEXT,
       folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'uploaded', -- uploaded | unverified | error
+      last_error TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -199,16 +201,11 @@ function ensureSchema() {
     );
   `);
 
-  // Seed default AI settings
+  // Fitur AI sudah dihapus: bersihkan sisa pengaturannya (termasuk API
+  // key tersimpan) dari install lama. Idempotent, aman tiap boot.
   try {
-    const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
-    insertSetting.run('ai_provider', 'gemini');
-    insertSetting.run('ai_base_url', 'https://generativelanguage.googleapis.com');
-    insertSetting.run('ai_api_key', '');
-    insertSetting.run('ai_model', 'gemini-1.5-flash');
-  } catch (err) {
-    console.error('Error seeding AI settings:', err);
-  }
+    db.prepare("DELETE FROM settings WHERE key IN ('ai_provider', 'ai_base_url', 'ai_api_key', 'ai_model')").run();
+  } catch (_) { /* settings table optional on very old DBs */ }
 
   // Lightweight migrations: add encode-related columns to existing installs.
   const cols = db.prepare('PRAGMA table_info(streams)').all().map((c) => c.name);
@@ -291,7 +288,24 @@ function ensureSchema() {
   adda('normalized', 'INTEGER NOT NULL', '0'); // 1 if file has been loudness-normalized
   adda('status_log', 'TEXT', 'NULL');          // normalization log for real-time progress modal
   adda('folder_id', 'INTEGER', 'NULL');
-  adda('ai_analysis', 'TEXT', 'NULL');
+  // Kolom hasil analisis AI lama dibuang bila ada (fitur AI dihapus).
+  // DROP COLUMN butuh SQLite >= 3.35; bila gagal, kolom yatim dibiarkan
+  // saja — tidak ada kode yang membacanya, jadi tidak crash.
+  if (acols.includes('ai_analysis')) {
+    try { db.exec('ALTER TABLE audio_tracks DROP COLUMN ai_analysis'); } catch (_) {}
+  }
+  adda('prior_status', 'TEXT', 'NULL');       // pre-job status while analyzing/normalizing, restored on crash reconcile
+
+  // Images migrations: verification status (queue-full imports stay
+  // 'unverified' + re-probe instead of being deleted or orphaned).
+  const icols = db.prepare('PRAGMA table_info(images)').all().map((c) => c.name);
+  const addi = (name, type, def) => {
+    if (!icols.includes(name)) {
+      db.exec(`ALTER TABLE images ADD COLUMN ${name} ${type} DEFAULT ${def}`);
+    }
+  };
+  addi('status', 'TEXT NOT NULL', "'uploaded'");
+  addi('last_error', 'TEXT', 'NULL');
 
   // Schedules migrations.
   const scols = db.prepare('PRAGMA table_info(schedules)').all().map((c) => c.name);

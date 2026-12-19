@@ -246,7 +246,9 @@
                   analyzing <span data-progress-badge-pct="<%= t.id %>">…</span>
                 </button>
               <% } else if (t.status === 'error') { %>
-                <span class="badge badge-error">error</span>
+                <span class="badge badge-error" title="<%= t.last_error || '' %>">error</span>
+              <% } else if (t.status === 'unverified') { %>
+                <span class="badge badge-idle" title="<%= t.last_error || '' %>">belum terverifikasi</span>
               <% } else { %>
                 <span class="badge badge-success">ready</span>
               <% } %>
@@ -323,7 +325,7 @@
       </div>
       <h3 style="color:#f8fafc; font-size: 1.05rem; margin-bottom: 0.4rem; font-weight: 600;">Import dari Google Drive</h3>
       <p class="muted small" style="margin-bottom: 1.25rem; line-height: 1.5;">Masukkan link Google Drive publik atau direct download audio untuk diunduh langsung ke server AwanStream.</p>
-      <form method="POST" action="/audio/import-url" style="text-align: left;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
+      <form method="POST" action="/audio/import-url" data-import-form style="text-align: left;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
         <% if (_folderFilter) { %><input type="hidden" name="folder_id" value="<%= _folderFilter %>" /><% } %>
         <label style="font-size: 0.85rem; color: #94a3b8; display: block; margin-bottom: 0.4rem; font-weight: 500;">Link Google Drive / URL Audio</label>
         <input type="url" name="url" placeholder="https://drive.google.com/file/d/..." required style="width: 100%; height: 40px; border-radius: 8px; background: #0b1322; border: 1px solid rgba(255,255,255,0.12); color: #fff; padding: 0 0.85rem; margin-bottom: 1rem; outline: none; font-size: 0.9rem;" />
@@ -521,6 +523,7 @@
 </dialog>
 
 <script src="/js/bulk-upload.js?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>"></script>
+<script src="/js/import-url.js?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>"></script>
 <script>
 function escapeHtml(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 (function() {

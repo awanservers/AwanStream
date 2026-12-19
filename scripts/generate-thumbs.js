@@ -19,6 +19,7 @@ let generated = 0;
 let skipped = 0;
 let failed = 0;
 
+(async () => {
 for (const v of videos) {
   if (v.thumbnail && !force) {
     // Check if file actually exists.
@@ -36,7 +37,7 @@ for (const v of videos) {
     continue;
   }
 
-  const thumb = videoProbe.generateThumbnail(videoPath, v.id);
+  const thumb = await videoProbe.generateThumbnailAsync(videoPath, v.id).catch(() => null);
   if (thumb) {
     db.prepare('UPDATE videos SET thumbnail=? WHERE id=?').run(thumb, v.id);
     console.log(`OK id=${v.id} — ${thumb}`);
@@ -48,3 +49,4 @@ for (const v of videos) {
 }
 
 console.log(`\nDone: ${generated} generated, ${skipped} skipped, ${failed} failed`);
+})();

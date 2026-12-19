@@ -91,18 +91,6 @@ function parseImportUrl(raw) {
 }
 
 
-// Stricter variant for server-side API calls carrying secrets (AI
-// providers): https only, public host. Callers must also send the
-// request through safeHttpsAgent so the connected address is checked
-// at socket level (anti DNS rebinding) and disable redirects, or a
-// public host could bounce the request (and the API key) inward.
-function parsePublicHttpsUrl(raw) {
-  const url = parseImportUrl(raw);
-  if (url.protocol !== 'https:') {
-    throw new Error('URL harus https:// (http polos tidak diizinkan).');
-  }
-  return url;
-}
 
 // GET with manual redirects so every hop is re-validated, through agents
 // whose DNS lookup validates the address actually connected to.
@@ -132,4 +120,4 @@ async function safeGet(rawUrl, options = {}) {
   throw new Error('Terlalu banyak redirect.');
 }
 
-module.exports = { isPrivateIp, parseImportUrl, parsePublicHttpsUrl, safeGet, safeLookup, safeHttpAgent, safeHttpsAgent };
+module.exports = { isPrivateIp, parseImportUrl, safeGet, safeLookup, safeHttpAgent, safeHttpsAgent };

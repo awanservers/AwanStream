@@ -1,11 +1,28 @@
+'use strict';
 // Audio tracks manager — separate from videos.
-// Handles ffprobe for audio files, stores metadata, cleanup on delete,
-// and EBU R128 loudness normalization (target -14 LUFS = YouTube standard).
+// Handles async ffprobe for audio files, stores metadata, cleanup on
+// delete, and EBU R128 loudness normalization (target -14 LUFS).
+//
+// Concurrency rules (QA 2026-12-18):
+//  - Every loudness ffmpeg (upload analysis, manual analyze, normalize
+//    pass 1/2, post-normalize re-measure) runs through ONE bounded queue:
+//    at most 2 at a time, however many files were uploaded at once.
+//  - One job per track: activeJobs doubles as the per-track lock, so
+//    double-normalize / normalize+analyze on the same track is rejected
+//    instead of racing on the same file.
+//  - Normalize never overwrites the original in place: it writes a temp
+//    .m4a, validates + re-measures it, and only then swaps it in (with
+//    rollback). The stored filename always matches the real format.
 const fs = require('fs');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
 const { db } = require('./db');
 const { terminateProcess } = require('./processUtils');
+const assetGuard = require('./assetGuard');
+const mediaProbe = require('./mediaProbe');
+const { createQueue } = require('./jobQueue');
+const { scheduleReprobe, cancelReprobe } = require('./reprobe');
 
 const audioDir = path.join(__dirname, '..', 'public', 'uploads', 'audio');
 if (!fs.existsSync(audioDir)) fs.mkdirSync(audioDir, { recursive: true });
@@ -13,48 +30,82 @@ if (!fs.existsSync(audioDir)) fs.mkdirSync(audioDir, { recursive: true });
 const logsDir = path.join(__dirname, '..', 'logs');
 if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
 
-// activeJobs map for tracking progress percentage of loudness normalization.
-// Key: audioId (number) -> Value: { percent: number }
+// Per-track job lock + progress. Key: audioId -> jobState object.
 const activeJobs = new Map();
 let isShuttingDown = false;
+
+// At most 2 loudness ffmpeg processes at once (upload analysis included).
+const loudnessQueue = createQueue({ name: 'analisis loudness', concurrency: 2, maxQueue: 100 });
 
 function getActiveJob(id) {
   return activeJobs.get(Number(id)) || null;
 }
 
+// Acquire the per-track lock. Returns false when another job (upload
+// analysis, analyze, normalize) already owns this track.
+function acquireJob(id, jobState) {
+  const numId = Number(id);
+  if (activeJobs.has(numId)) return false;
+  activeJobs.set(numId, jobState);
+  return true;
+}
+
+function releaseJob(id, jobState) {
+  const numId = Number(id);
+  // Only the owner releases; a stale finally must not drop a newer job.
+  if (!jobState || activeJobs.get(numId) === jobState) activeJobs.delete(numId);
+}
+
+// Running stream using this track, directly or via a muxing playlist.
+function runningStreamUsing(audioId) {
+  const id = Number(audioId);
+  return db.prepare(`
+    SELECT s.id, s.name FROM streams s
+    LEFT JOIN playlist_audio_items pai ON pai.playlist_id = s.playlist_id AND pai.audio_id = ?
+    WHERE (s.audio_id = ? OR pai.audio_id IS NOT NULL) AND s.status = 'running'
+    LIMIT 1
+  `).get(id, id) || null;
+}
+
 /**
  * Assess how stream-ready an audio file is.
- *
- * Levels:
- *   'ready'           - Normalized (-14 LUFS) AND codec is AAC (100% standard).
- *   'ok'              - Normalized but codec is NOT AAC (e.g. MP3/Opus). Works, but transcode is needed / suboptimal.
- *   'needs-normalize' - Not normalized (normalized = 0).
+ * Levels: 'ready' | 'ok' | 'needs-normalize' | 'unknown' | 'error'.
+ * Never invents values: unmeasured loudness / unknown codec say so.
  */
 function assessStreamReadiness(track) {
   if (!track) return { level: 'unknown', reasons: ['data tidak tersedia'] };
+  if (track.status === 'error') {
+    return { level: 'error', reasons: [track.last_error || 'file error'] };
+  }
+  if (track.status === 'unverified') {
+    return { level: 'unknown', reasons: [track.last_error || 'file belum terverifikasi, menunggu probe ulang'] };
+  }
 
   const reasons = [];
   let level = 'ready';
 
-  // 1. Loudness normalization check: considered OK if explicitly normalized OR within -16.0 to -12.0 LUFS range
-  const isLoudnessOk = track.normalized || (
-    track.integrated_lufs !== null &&
-    track.integrated_lufs >= -16.0 &&
-    track.integrated_lufs <= -12.0
+  const measured = track.integrated_lufs !== null && track.integrated_lufs !== undefined
+    && Number.isFinite(Number(track.integrated_lufs));
+  const isLoudnessOk = !!track.normalized || (
+    measured && track.integrated_lufs >= -16.0 && track.integrated_lufs <= -12.0
   );
 
   if (!isLoudnessOk) {
     level = 'needs-normalize';
-    reasons.push('Loudness belum dinormalisasi ke standar -14 LUFS');
+    reasons.push(measured
+      ? `Loudness ${Number(track.integrated_lufs).toFixed(1)} LUFS, belum standar -14 LUFS`
+      : 'Loudness belum diukur/dinormalisasi ke standar -14 LUFS');
+  } else if (measured) {
+    reasons.push(`Loudness ok: ${Number(track.integrated_lufs).toFixed(1)} LUFS`);
   } else {
-    reasons.push(`Loudness ok: ${track.integrated_lufs ? track.integrated_lufs.toFixed(1) : '-14'} LUFS`);
+    reasons.push('Loudness sudah dinormalisasi (nilai akhir belum terukur)');
   }
 
-  // 2. Codec check
-  if (track.codec && track.codec.toLowerCase() !== 'aac') {
-    if (level === 'ready') {
-      level = 'ok'; // Normalized but suboptimal codec
-    }
+  if (!track.codec) {
+    if (level === 'ready') level = 'ok';
+    reasons.push('Codec belum terdeteksi');
+  } else if (track.codec.toLowerCase() !== 'aac') {
+    if (level === 'ready') level = 'ok';
     reasons.push(`Codec "${track.codec.toUpperCase()}" (Disarankan AAC untuk live streaming tanpa transcode audio)`);
   } else {
     reasons.push('Codec AAC (standar streaming)');
@@ -70,122 +121,206 @@ const LOUDNESS_TARGET = {
   LRA: 11,   // loudness range (LU)
 };
 
-// Supported audio extensions for the upload filter.
 const SUPPORTED_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac|wma)$/i;
 
 function isSupportedFilename(filename) {
   return SUPPORTED_EXT.test(filename);
 }
 
+function logNormalizeFailure(label, filePath, detail) {
+  try {
+    fs.appendFileSync(
+      path.join(logsDir, 'audio-normalize.log'),
+      `[${new Date().toISOString()}] ${label} for ${filePath}\n${detail}\n`);
+  } catch (_) {}
+}
+
+// Shared progress-stdout parser for loudness ffmpeg runs.
+function wireProgress(child, onProgress) {
+  let buf = '';
+  child.stdout.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let idx;
+    while ((idx = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      const eq = line.indexOf('=');
+      if (eq === -1) continue;
+      if (line.slice(0, eq) === 'out_time_ms') {
+        const ms = Number(line.slice(eq + 1));
+        if (Number.isFinite(ms) && ms > 0 && onProgress) onProgress(ms / 1_000_000);
+      }
+    }
+  });
+}
+
 /**
- * Pass 1 of two-pass loudness normalization: analyze.
- * Runs `loudnorm` filter with `print_format=json` and parses the resulting
- * measurements from FFmpeg's stderr.
- *
- * Returns measurement object on success, null on failure.
- *   { input_i, input_tp, input_lra, input_thresh, target_offset }
+ * Pass 1: analyze loudness (loudnorm print_format=json).
+ * Resolves measurements or null. Rejects QueueFullError when the
+ * loudness queue is full so callers can say so honestly.
  */
-function analyzeLoudness(filePath, onProgress, onSpawn) {
+// A hung loudness ffmpeg must not hold a queue slot forever. Budget
+// scales with duration (loudnorm on a weak CPU can be slower than
+// realtime) and is capped; unknown duration gets 30 minutes.
+function loudnessTimeoutMs(opts = {}) {
+  if (Number(opts.timeoutMs) > 0) return Number(opts.timeoutMs);
+  const dur = Number(opts.durationSeconds);
+  if (Number.isFinite(dur) && dur > 0) {
+    return Math.min(4 * 60 * 60 * 1000, Math.max(180000, dur * 3000 + 120000));
+  }
+  return 30 * 60 * 1000;
+}
+
+// Wire timeout + abort into a loudness child. Returns state + cleanup;
+// state.timedOut tells the close handler why the child died.
+function wireLoudnessLimits(child, opts, signal) {
+  const state = { timedOut: false };
+  let killTimer = null;
+  const kill = () => {
+    try { child.kill('SIGTERM'); } catch (_) {}
+    killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} }, 5000);
+    if (killTimer.unref) killTimer.unref();
+  };
+  const timer = setTimeout(() => { state.timedOut = true; kill(); }, loudnessTimeoutMs(opts));
+  if (timer.unref) timer.unref();
+  const onAbort = () => kill();
+  if (signal) {
+    if (signal.aborted) kill();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  state.cleanup = () => {
+    clearTimeout(timer);
+    if (killTimer) clearTimeout(killTimer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  };
+  return state;
+}
+
+function analyzeLoudness(filePath, onProgress, onSpawn, opts = {}) {
   if (isShuttingDown) return Promise.resolve(null);
+  return loudnessQueue.run(
+    (signal) => analyzeLoudnessImpl(filePath, onProgress, onSpawn, opts, signal),
+    { signal: opts.signal || null, priority: opts.priority || 0 });
+}
+
+function analyzeLoudnessImpl(filePath, onProgress, onSpawn, opts = {}, signal = null) {
   return new Promise((resolve) => {
     const args = [
       '-hide_banner', '-nostats',
       '-progress', 'pipe:1',
       '-protocol_whitelist', 'file', '-i', filePath,
+      '-vn', '-map', '0:a:0',
       '-af', `loudnorm=I=${LOUDNESS_TARGET.I}:TP=${LOUDNESS_TARGET.TP}:LRA=${LOUDNESS_TARGET.LRA}:print_format=json`,
       '-f', 'null', '-',
     ];
     const child = spawn('ffmpeg', args);
     if (onSpawn) onSpawn(child);
+    const limits = wireLoudnessLimits(child, opts, signal);
     let stderr = '';
-    child.stderr.on('data', (data) => {
-      stderr += data.toString();
-    });
+    child.stderr.on('data', (d) => { stderr = (stderr + d.toString()).slice(-65536); });
+    wireProgress(child, onProgress);
 
-    let stdoutBuf = '';
-    child.stdout.on('data', (chunk) => {
-      stdoutBuf += chunk.toString('utf8');
-      let idx;
-      while ((idx = stdoutBuf.indexOf('\n')) !== -1) {
-        const line = stdoutBuf.slice(0, idx).trim();
-        stdoutBuf = stdoutBuf.slice(idx + 1);
-        const eq = line.indexOf('=');
-        if (eq === -1) continue;
-        const k = line.slice(0, eq);
-        const v = line.slice(eq + 1);
-        if (k === 'out_time_ms') {
-          const ms = Number(v);
-          if (Number.isFinite(ms) && ms > 0) {
-            const time = ms / 1_000_000;
-            if (onProgress) onProgress(time);
-          }
-        }
-      }
-    });
-
+    let settled = false;
+    const done = (v) => { if (!settled) { settled = true; limits.cleanup(); resolve(v); } };
     child.on('close', (code) => {
-      if (code !== 0) {
-        try {
-          const logPath = path.join(logsDir, 'audio-normalize.log');
-          const tail = stderr.split('\n').slice(-30).join('\n');
-          fs.appendFileSync(logPath, `[${new Date().toISOString()}] analyzeLoudness failed (exit ${code}) for ${filePath}\n=== stderr tail ===\n${tail}\n=== end ===\n`);
-        } catch (_) {}
-        return resolve(null);
+      if (limits.timedOut) {
+        logNormalizeFailure('analyzeLoudness timeout', filePath,
+          `melewati batas ${Math.round(loudnessTimeoutMs(opts) / 1000)} detik`);
+        return done(null);
       }
-
-      // FFmpeg prints the JSON block at the end of stderr. Find it.
+      if (code !== 0) {
+        logNormalizeFailure(`analyzeLoudness failed (exit ${code})`, filePath,
+          stderr.split('\n').slice(-30).join('\n'));
+        return done(null);
+      }
       const start = stderr.lastIndexOf('{');
       const end = stderr.lastIndexOf('}');
-      if (start === -1 || end === -1 || end <= start) {
-        try {
-          const logPath = path.join(logsDir, 'audio-normalize.log');
-          fs.appendFileSync(logPath, `[${new Date().toISOString()}] analyzeLoudness JSON parse failed (braces not found) for ${filePath}\n=== stderr tail ===\n${stderr.slice(-500)}\n=== end ===\n`);
-        } catch (_) {}
-        return resolve(null);
+      if (start === -1 || end <= start) {
+        logNormalizeFailure('analyzeLoudness JSON not found', filePath, stderr.slice(-500));
+        return done(null);
       }
-
       try {
         const json = JSON.parse(stderr.slice(start, end + 1));
-        resolve({
+        const measured = {
           input_i: parseFloat(json.input_i),
           input_tp: parseFloat(json.input_tp),
           input_lra: parseFloat(json.input_lra),
           input_thresh: parseFloat(json.input_thresh),
           target_offset: parseFloat(json.target_offset),
-        });
+        };
+        // Silence measures -inf: loudnorm pass 2 would fail/garbage.
+        if (!Object.values(measured).every(Number.isFinite)) {
+          logNormalizeFailure('analyzeLoudness non-finite measurement (silent file?)',
+            filePath, JSON.stringify(measured));
+          return done(null);
+        }
+        done(measured);
       } catch (err) {
-        try {
-          const logPath = path.join(logsDir, 'audio-normalize.log');
-          fs.appendFileSync(logPath, `[${new Date().toISOString()}] analyzeLoudness JSON parse error: ${err.message} for ${filePath}\n=== JSON text ===\n${stderr.slice(start, end + 1)}\n=== end ===\n`);
-        } catch (_) {}
-        resolve(null);
+        logNormalizeFailure('analyzeLoudness JSON parse error', filePath, err.message);
+        done(null);
       }
     });
     child.on('error', (err) => {
-      try {
-        const logPath = path.join(logsDir, 'audio-normalize.log');
-        fs.appendFileSync(logPath, `[${new Date().toISOString()}] analyzeLoudness spawned child error: ${err.message} for ${filePath}\n`);
-      } catch (_) {}
-      resolve(null);
+      logNormalizeFailure('analyzeLoudness spawn error', filePath, err.message);
+      done(null);
     });
   });
 }
 
-/**
- * Pass 2 of two-pass loudness normalization: apply with measured values.
- * Re-encodes the audio file to the input file path (overwrites). Returns
- * true on success, false on failure.
- */
-function applyLoudnessNormalization(filePath, measured, onProgress, onSpawn) {
-  if (isShuttingDown) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    // Force the standard streaming audio codec (AAC) for all normalized files
-    const outCodec = 'aac';
-    const outExt = '.m4a';
-    const tmpPath = filePath + '.norm-tmp' + outExt;
+// Sensible AAC bitrate: stereo up to 192k, mono up to 96k, multichannel
+// up to 256k; never inflate far beyond a low-bitrate source.
+function chooseBitrateKbps({ channels, sourceBitrateBps } = {}) {
+  const ch = Number(channels) || 2;
+  const cap = ch <= 1 ? 96 : ch === 2 ? 192 : 256;
+  const floor = ch <= 1 ? 64 : 96;
+  const srcKbps = Number(sourceBitrateBps) > 0 ? Number(sourceBitrateBps) / 1000 : null;
+  if (!srcKbps) return cap;
+  const rounded = Math.round(srcKbps / 16) * 16;
+  return Math.min(cap, Math.max(floor, rounded));
+}
 
-    const af = [
-      'loudnorm',
+/**
+ * Pass 2: apply loudnorm into a TEMP .m4a (AAC). The original file is
+ * not touched here at all; finalizeNormalizedFile() swaps the result in
+ * after validation. Metadata (title/artist/…) and attached cover art are
+ * carried over when present.
+ * Resolves { ok, tmpPath, bitrateKbps, error }.
+ */
+async function applyLoudnessNormalization(filePath, measured, onProgress, onSpawn, opts = {}) {
+  if (isShuttingDown) return { ok: false, error: 'Server shutting down' };
+  if (!measured || !Object.values(measured).every(Number.isFinite)) {
+    return { ok: false, error: 'Pengukuran loudness tidak valid' };
+  }
+  // Probe (own bounded queue) for channels/bitrate/cover-art. Failure
+  // only loses the extras, never blocks normalization.
+  let probe = opts.probe || null;
+  if (!probe) {
+    try {
+      probe = await mediaProbe.probeMedia(filePath, { signal: opts.signal || null });
+    } catch (_) { probe = null; }
+  }
+  return loudnessQueue.run(
+    (signal) => applyLoudnessImpl(filePath, measured, onProgress, onSpawn, opts, probe, signal),
+    { signal: opts.signal || null, priority: opts.priority || 0 });
+}
+
+function applyLoudnessImpl(filePath, measured, onProgress, onSpawn, opts, probe, signal = null) {
+  return new Promise((resolve) => {
+    const tmpPath = opts.outputPath
+      || `${filePath}.norm-tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}.m4a`;
+    if (opts.onTmpPath) { try { opts.onTmpPath(tmpPath); } catch (_) {} }
+
+    const streams = (probe && probe.streams) || [];
+    const audioStream = streams.find((s) => s.codec_type === 'audio');
+    const coverStream = streams.find(
+      (s) => s.codec_type === 'video' && mediaProbe.isAttachedPic(s));
+    const bitrateKbps = chooseBitrateKbps({
+      channels: (audioStream && audioStream.channels) || opts.channels,
+      sourceBitrateBps: (audioStream && audioStream.bit_rate)
+        || (probe && probe.format && probe.format.bit_rate) || opts.sourceBitrateBps,
+    });
+
+    const afStr = 'loudnorm=' + [
       `I=${LOUDNESS_TARGET.I}`,
       `TP=${LOUDNESS_TARGET.TP}`,
       `LRA=${LOUDNESS_TARGET.LRA}`,
@@ -195,147 +330,160 @@ function applyLoudnessNormalization(filePath, measured, onProgress, onSpawn) {
       `measured_thresh=${measured.input_thresh}`,
       `offset=${measured.target_offset}`,
       'print_format=summary',
-    ];
-    const afStr = af[0] + '=' + af.slice(1).join(':') + ',alimiter=limit=-1.5dB:level=disabled';
+    ].join(':') + ',alimiter=limit=-1.5dB:level=disabled';
 
     const args = [
       '-hide_banner', '-nostats', '-y',
       '-progress', 'pipe:1',
       '-protocol_whitelist', 'file', '-i', filePath,
-      '-vn',           // drop any video stream (MP3 album art etc.) — audio only
-      '-map', '0:a',   // explicitly map only audio stream
-      '-af', afStr,
-      '-c:a', outCodec,
-      '-ar', '48000',  // resample to 48k for consistency (loudnorm requires 192k internally anyway)
-      tmpPath,
+      '-map', '0:a:0',
     ];
+    if (coverStream) args.push('-map', `0:${coverStream.index}`);
+    args.push(
+      '-af', afStr,
+      '-c:a', 'aac',
+      '-b:a', `${bitrateKbps}k`,
+      '-ar', '48000',
+      '-map_metadata', '0',
+    );
+    if (coverStream) args.push('-c:v', 'copy', '-disposition:v:0', 'attached_pic');
+    args.push('-movflags', '+faststart', tmpPath);
 
     const child = spawn('ffmpeg', args);
     if (onSpawn) onSpawn(child);
+    const limits = wireLoudnessLimits(child, opts, signal);
     let stderr = '';
-    child.stderr.on('data', (data) => {
-      stderr += data.toString();
-    });
+    child.stderr.on('data', (d) => { stderr = (stderr + d.toString()).slice(-65536); });
+    wireProgress(child, onProgress);
 
-    let stdoutBuf = '';
-    child.stdout.on('data', (chunk) => {
-      stdoutBuf += chunk.toString('utf8');
-      let idx;
-      while ((idx = stdoutBuf.indexOf('\n')) !== -1) {
-        const line = stdoutBuf.slice(0, idx).trim();
-        stdoutBuf = stdoutBuf.slice(idx + 1);
-        const eq = line.indexOf('=');
-        if (eq === -1) continue;
-        const k = line.slice(0, eq);
-        const v = line.slice(eq + 1);
-        if (k === 'out_time_ms') {
-          const ms = Number(v);
-          if (Number.isFinite(ms) && ms > 0) {
-            const time = ms / 1_000_000;
-            if (onProgress) onProgress(time);
-          }
-        }
-      }
-    });
-
+    let settled = false;
+    const done = (v) => { if (!settled) { settled = true; limits.cleanup(); resolve(v); } };
+    const cleanupTmp = () => { try { fs.unlinkSync(tmpPath); } catch (_) {} };
     child.on('close', (code) => {
+      if (limits.timedOut) {
+        logNormalizeFailure('applyLoudness timeout', filePath,
+          `melewati batas ${Math.round(loudnessTimeoutMs(opts) / 1000)} detik`);
+        cleanupTmp();
+        return done({
+          ok: false,
+          timeout: true,
+          error: `Normalize melewati batas waktu ${Math.round(loudnessTimeoutMs(opts) / 60000)} menit, file asli tidak diubah`,
+        });
+      }
       if (code !== 0) {
-        try {
-          const errLog = path.join(logsDir, 'audio-normalize.log');
-          const stderrTail = stderr.split('\n').slice(-30).join('\n');
-          fs.appendFileSync(errLog,
-            `[${new Date().toISOString()}]   pass 2 ffmpeg failed (exit ${code})\n` +
-            `=== stderr tail ===\n${stderrTail}\n=== end ===\n`
-          );
-        } catch (_) {}
-        if (fs.existsSync(tmpPath)) try { fs.unlinkSync(tmpPath); } catch (_) {}
-        return resolve(false);
+        logNormalizeFailure(`applyLoudness failed (exit ${code})`, filePath,
+          stderr.split('\n').slice(-30).join('\n'));
+        cleanupTmp();
+        return done({ ok: false, error: 'Loudness normalization failed (Pass 2)' });
       }
-
-      // Replace original with normalized version. If extension changed (e.g. .wav → .flac),
-      // we keep the original filename but the actual content is the new format.
-      try {
-        fs.unlinkSync(filePath);
-        fs.renameSync(tmpPath, filePath);
-        resolve(true);
-      } catch (e) {
-        if (fs.existsSync(tmpPath)) try { fs.unlinkSync(tmpPath); } catch (_) {}
-        resolve(false);
-      }
+      done({ ok: true, tmpPath, bitrateKbps });
     });
-    child.on('error', () => {
-      if (fs.existsSync(tmpPath)) try { fs.unlinkSync(tmpPath); } catch (_) {}
-      resolve(false);
+    child.on('error', (err) => {
+      logNormalizeFailure('applyLoudness spawn error', filePath, err.message);
+      cleanupTmp();
+      done({ ok: false, error: 'Loudness normalization failed (Pass 2)' });
     });
   });
 }
 
-/**
- * Run the full two-pass normalization pipeline on an audio file.
- * Returns { ok, measured, error }.
- */
-async function normalize(filePath) {
-  const logPath = path.join(logsDir, 'audio-normalize.log');
-  const log = (msg) => {
-    try { fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`); } catch (_) {}
-  };
-
-  log(`normalize start: ${filePath}`);
-  const measured = await analyzeLoudness(filePath);
-  if (!measured) {
-    log(`  pass 1 failed (analyze)`);
-    return { ok: false, error: 'Loudness analysis failed (pass 1)' };
+// Pick the honest final filename: same basename, .m4a extension, never
+// clobbering another track's file.
+function normalizedFilename(oldPath) {
+  const dir = path.dirname(oldPath);
+  const base = path.basename(oldPath).replace(/\.[^.]+$/, '');
+  let candidate = `${base}.m4a`;
+  for (let i = 2; fs.existsSync(path.join(dir, candidate))
+    && path.join(dir, candidate) !== oldPath; i++) {
+    candidate = `${base}-normalized${i > 2 ? `-${i}` : ''}.m4a`;
   }
-  log(`  pass 1: I=${measured.input_i} TP=${measured.input_tp} LRA=${measured.input_lra}`);
-
-  const ok = await applyLoudnessNormalization(filePath, measured);
-  if (!ok) {
-    log(`  pass 2 failed (apply)`);
-    return { ok: false, error: 'Loudness normalization failed (pass 2)', measured };
-  }
-  log(`  pass 2: applied successfully → ${LOUDNESS_TARGET.I} LUFS target`);
-  return { ok: true, measured };
+  return candidate;
 }
 
+/**
+ * Swap a validated normalized temp file in for the original.
+ * commit(newFilename) runs after the new file is in place but before the
+ * original is deleted; if commit throws, everything rolls back and the
+ * original is byte-identical to before. Returns the new file path.
+ */
+function finalizeNormalizedFile(tmpPath, oldPath, commit) {
+  const dir = path.dirname(oldPath);
+  const newFilename = normalizedFilename(oldPath);
+  const newPath = path.join(dir, newFilename);
 
-function probe(filePath) {
-  const out = { duration: null, codec: null, bitrate: null, sampleRate: null, channels: null };
-  const r = spawnSync('ffprobe', [
-    '-v', 'error', '-protocol_whitelist', 'file',
-    '-select_streams', 'a:0',
-    '-show_entries', 'stream=codec_name,bit_rate,sample_rate,channels',
-    '-show_entries', 'format=duration,bit_rate',
-    '-of', 'json',
-    filePath,
-  ], { encoding: 'utf8', timeout: 30000 });
+  if (newPath === oldPath) {
+    const backupPath = `${oldPath}.norm-backup-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+    fs.renameSync(oldPath, backupPath);
+    try {
+      fs.renameSync(tmpPath, newPath);
+      if (commit) commit(newFilename);
+    } catch (e) {
+      try { fs.unlinkSync(newPath); } catch (_) {}
+      try { fs.renameSync(backupPath, oldPath); } catch (_) {}
+      throw e;
+    }
+    try { fs.unlinkSync(backupPath); } catch (_) {}
+    return newPath;
+  }
 
-  if (r.status !== 0) return out;
+  fs.renameSync(tmpPath, newPath);
+  try {
+    if (commit) commit(newFilename);
+  } catch (e) {
+    try { fs.unlinkSync(newPath); } catch (_) {}
+    throw e;
+  }
+  try { fs.unlinkSync(oldPath); } catch (_) {}
+  return newPath;
+}
+
+/**
+ * Full two-pass normalization of a file on disk (no DB). The original is
+ * only replaced after the temp result validates and re-measures.
+ * Resolves { ok, measured, measuredAfter, filePath, error }.
+ */
+async function normalize(filePath) {
+  const measured = await analyzeLoudness(filePath);
+  if (!measured) return { ok: false, error: 'Loudness analysis failed (pass 1)' };
+
+  const applied = await applyLoudnessNormalization(filePath, measured);
+  if (!applied.ok) return { ok: false, error: applied.error, measured };
 
   try {
-    const j = JSON.parse(r.stdout);
-    const s = j.streams && j.streams[0];
-    if (s) {
-      out.codec = s.codec_name || null;
-      out.sampleRate = s.sample_rate ? Number(s.sample_rate) : null;
-      out.channels = s.channels || null;
-      if (s.bit_rate) out.bitrate = Number(s.bit_rate);
+    const check = await mediaProbe.validateContent(applied.tmpPath, 'audio');
+    if (!check.ok || !check.audio || check.audio.codec_name !== 'aac') {
+      try { fs.unlinkSync(applied.tmpPath); } catch (_) {}
+      return { ok: false, error: 'Hasil normalize tidak valid, file asli tidak diubah', measured };
     }
-    if (j.format) {
-      if (j.format.duration) {
-        const d = parseFloat(j.format.duration);
-        out.duration = Number.isFinite(d) && d > 0 ? d : null;
-      }
-      // Prefer format bitrate if stream bitrate missing.
-      if (!out.bitrate && j.format.bit_rate) out.bitrate = Number(j.format.bit_rate);
-    }
-  } catch (_) {}
+    const measuredAfter = await analyzeLoudness(applied.tmpPath).catch(() => null);
+    const newPath = finalizeNormalizedFile(applied.tmpPath, filePath, null);
+    return { ok: true, measured, measuredAfter, filePath: newPath };
+  } catch (e) {
+    try { fs.unlinkSync(applied.tmpPath); } catch (_) {}
+    return { ok: false, error: e.message, measured };
+  }
+}
 
+// Async probe -> { duration, codec, bitrate, sampleRate, channels }.
+async function probeAsync(filePath, existingProbe, opts = {}) {
+  const out = { duration: null, codec: null, bitrate: null, sampleRate: null, channels: null };
+  const probe = existingProbe && existingProbe.ok
+    ? existingProbe
+    : await mediaProbe.probeMedia(filePath, opts);
+  if (!probe || !probe.ok) return out;
+  const s = (probe.streams || []).find((st) => st.codec_type === 'audio');
+  if (s) {
+    out.codec = s.codec_name || null;
+    out.sampleRate = s.sample_rate ? Number(s.sample_rate) : null;
+    out.channels = s.channels || null;
+    if (s.bit_rate) out.bitrate = Number(s.bit_rate);
+  }
+  out.duration = probe.duration;
+  if (!out.bitrate && probe.format && probe.format.bit_rate) {
+    out.bitrate = Number(probe.format.bit_rate);
+  }
   return out;
 }
 
-/**
- * Ensure title is unique by appending " (2)", " (3)", ... if needed.
- */
 function uniqueTitle(base) {
   const exists = (t) => db.prepare('SELECT 1 FROM audio_tracks WHERE title=?').get(t);
   if (!exists(base)) return base;
@@ -347,114 +495,209 @@ function uniqueTitle(base) {
   return `${stripped} (${Date.now()})`;
 }
 
-/**
- * Register an uploaded audio file. Inserts DB row + probes metadata + runs
- * EBU R128 loudness normalization to -14 LUFS (YouTube standard).
- * Returns the audio track id.
- */
-function register({ title, filename, size, folderId }) {
-  const finalTitle = uniqueTitle((title || filename).trim());
-  const result = db.prepare(`INSERT INTO audio_tracks
-    (title, filename, size_bytes, status, folder_id)
-    VALUES (?, ?, ?, 'uploaded', ?)`).run(finalTitle, filename, size || 0, folderId ? Number(folderId) : null);
-  const id = Number(result.lastInsertRowid);
-
-  // Probe in background so response isn't blocked.
-  setImmediate(async () => {
-    try {
-      const filePath = path.join(audioDir, filename);
-      const info = probe(filePath);
-      if (!info.codec && !info.duration) {
-        // Probe found no audio stream — mark as error.
-        db.prepare(`UPDATE audio_tracks SET status='error', last_error=?
-          WHERE id=?`).run('No audio stream detected (file may be corrupt or unsupported)', id);
-        return;
-      }
-
-      // Persist initial probe metadata first.
-      db.prepare(`UPDATE audio_tracks SET
-        duration_seconds=?,
-        codec=?,
-        bitrate=?,
-        sample_rate=?,
-        channels=?,
-        status='analyzing',
-        normalized=0,
-        last_error=NULL,
-        status_log='[Uploaded] Metadata probed successfully.'
-        WHERE id=?`).run(
-        info.duration, info.codec, info.bitrate, info.sampleRate, info.channels, id
-      );
-
-      activeJobs.set(id, { percent: 0 });
-
-      // Analyze loudness in background so details (LUFS, True Peak, LRA) are populated immediately
-      const measured = await analyzeLoudness(
-        filePath,
-        (time) => {
-          if (info.duration) {
-            const pct = Math.min(99, Math.round((time / info.duration) * 100));
-            const job = activeJobs.get(id);
-            if (job) job.percent = pct;
-          }
-        },
-        (child) => {
-          const job = activeJobs.get(id);
-          if (job) job.process = child;
-        }
-      );
-
-      if (measured) {
-        // If codec is already AAC, sample rate is 48000 Hz, and loudness is close to -14 LUFS (+/- 1.5),
-        // we can auto-normalize/mark as ready!
-        const isAlreadyAac = info.codec && info.codec.toLowerCase() === 'aac';
-        const isAlready48k = info.sampleRate === 48000;
-        const isLoudnessOk = Math.abs(measured.input_i - LOUDNESS_TARGET.I) <= 1.5;
-        const isPeakOk = measured.input_tp <= -1.0;
-        const autoReady = isAlreadyAac && isAlready48k && isLoudnessOk && isPeakOk;
-
-        db.prepare(`UPDATE audio_tracks SET
-          integrated_lufs=?,
-          true_peak_db=?,
-          loudness_range=?,
-          normalized=?,
-          status='uploaded',
-          status_log = status_log || ?
-          WHERE id=?`).run(
-          measured.input_i,
-          measured.input_tp,
-          measured.input_lra,
-          autoReady ? 1 : 0,
-          `\n[Analysis] Loudness: ${measured.input_i.toFixed(1)} LUFS (target: -14.0), True Peak: ${measured.input_tp.toFixed(1)} dBFS, LRA: ${measured.input_lra.toFixed(1)} LU. ${autoReady ? 'File matches streaming standards, auto-ready!' : 'Normalisation recommended to match AAC + -14 LUFS standard.'}`,
-          id
-        );
-      } else {
-        const job = activeJobs.get(id);
-        const wasCancelled = job && job.cancelled;
-        db.prepare(`UPDATE audio_tracks SET
-          status='uploaded',
-          last_error=?,
-          status_log = status_log || ?
-          WHERE id=?`).run(
-          wasCancelled ? null : 'Loudness analysis failed',
-          wasCancelled ? '\n[Analysis Cancelled] Loudness analysis cancelled by user.' : '\n[Analysis Failed] Loudness analysis failed. You can retry manually.',
-          id
-        );
-      }
-    } catch (e) {
-      db.prepare(`UPDATE audio_tracks SET status='error', last_error=?
-        WHERE id=?`).run(e.message, id);
-    } finally {
-      activeJobs.delete(id);
-    }
-  });
-
-  return id;
+// Rename a stored file so its extension matches its real codec.
+// Returns the (possibly unchanged) filename; updates nothing in DB.
+function honestFilename(filename, codec) {
+  const ext = mediaProbe.audioExtForCodec(codec);
+  if (!ext || path.extname(filename).toLowerCase() === ext) return filename;
+  const base = filename.replace(/\.[^.]+$/, '');
+  let candidate = base + ext;
+  for (let i = 2; fs.existsSync(path.join(audioDir, candidate)); i++) {
+    candidate = `${base}-${i}${ext}`;
+  }
+  fs.renameSync(path.join(audioDir, filename), path.join(audioDir, candidate));
+  return candidate;
 }
 
 /**
- * Get absolute path to audio file, or null if missing on disk.
+ * Register an uploaded/imported audio file: insert row as 'unverified',
+ * validate the actual content, fix a lying extension, then analyze
+ * loudness through the bounded queue (max 2 concurrent).
+ * Fake/corrupt files end as status='error' with a clear reason and the
+ * file removed. A full probe queue keeps the file 'unverified' — never
+ * ready, never in a picker — and re-probes with backoff until checked.
+ * Returns the track id.
  */
+function register({ title, filename, size, folderId }) {
+  const folder = assetGuard.resolveFolder(db, folderId, 'audio');
+  if (folder.error) throw new Error(folder.error);
+  const finalTitle = uniqueTitle(assetGuard.nonEmptyTitle(title, filename));
+  const result = db.prepare(`INSERT INTO audio_tracks
+    (title, filename, size_bytes, status, folder_id)
+    VALUES (?, ?, ?, 'unverified', ?)`).run(finalTitle, filename, size || 0, folder.folderId);
+  const id = Number(result.lastInsertRowid);
+  setImmediate(() => { processRegisteredAudio(id, 0).catch(() => {}); });
+  return id;
+}
+
+function scheduleAudioReprobe(id, attempt) {
+  scheduleReprobe(`audio:${id}`, attempt, (a) => processRegisteredAudio(id, a));
+}
+
+// Validate + analyze one unverified track. Also the re-probe entry point
+// (queue-full retry, boot reconcile). No-op when another job owns it.
+async function processRegisteredAudio(id, attempt = 0) {
+  const row = get(id);
+  // Stale re-probe guard: only an unverified track may be (re-)probed.
+  // A timer scheduled while unverified can fire after the track already
+  // became healthy (manual analyze, an earlier probe); re-running then
+  // used to demote it back to unverified on queue-full, or error+delete
+  // it, for a file that was already verified.
+  if (!row || row.status !== 'unverified') return;
+  const jobState = {
+    id, type: 'upload-analyze', percent: 0, cancelled: false, process: null,
+    controller: new AbortController(), priorStatus: 'unverified',
+  };
+  if (!acquireJob(id, jobState)) {
+    // Someone else owns it right now; check again later if it is still
+    // unverified when they finish (their finally does not re-probe).
+    if (row.status === 'unverified') scheduleAudioReprobe(id, attempt + 1);
+    return;
+  }
+  // Still ours to mutate? Cancelled (delete/shutdown/user cancel) or a
+  // fresh status that is no longer unverified/analyzing means another
+  // actor settled the track — never demote/delete/promote it from here.
+  const stillOwned = () => {
+    if (jobState.cancelled) return false;
+    const cur = get(id);
+    return !!cur && (cur.status === 'unverified' || cur.status === 'analyzing');
+  };
+  const rescheduleIfUnverified = () => {
+    if (isShuttingDown) return; // boot reconcile re-probes
+    const cur = get(id);
+    if (cur && cur.status === 'unverified') scheduleAudioReprobe(id, attempt + 1);
+  };
+  let currentFilename = row.filename;
+  try {
+    let filePath = path.join(audioDir, currentFilename);
+    if (!fs.existsSync(filePath)) {
+      db.prepare(`UPDATE audio_tracks SET status='error', last_error=?
+        WHERE id=? AND status='unverified'`)
+        .run('File audio tidak ditemukan di disk', id);
+      return;
+    }
+
+    let validation;
+    try {
+      validation = await mediaProbe.validateContent(filePath, 'audio', {
+        signal: jobState.controller.signal,
+      });
+    } catch (e) {
+      // Queue full / cancelled while waiting: keep the file unverified
+      // (out of every picker) and re-probe; never mark a healthy track
+      // error and never delete the download for a transient queue state.
+      // Cancelled or already-settled tracks are left exactly as they are.
+      if (!stillOwned()) { rescheduleIfUnverified(); return; }
+      db.prepare(`UPDATE audio_tracks SET status='unverified', last_error=?
+        WHERE id=? AND status='unverified'`)
+        .run(`File belum terverifikasi: ${e.message}. Probe ulang otomatis.`, id);
+      scheduleAudioReprobe(id, attempt + 1);
+      return;
+    }
+    if (!stillOwned()) { rescheduleIfUnverified(); return; }
+    if (!validation.ok) {
+      const upd = db.prepare(`UPDATE audio_tracks SET status='error', last_error=?
+        WHERE id=? AND status='unverified'`).run(validation.error, id);
+      if (upd.changes > 0) { try { fs.unlinkSync(filePath); } catch (_) {} }
+      return;
+    }
+
+    const info = await probeAsync(filePath, validation.probe);
+    if (!stillOwned()) { rescheduleIfUnverified(); return; }
+
+    // Extension must match content (e.g. AAC bytes in a .mp3 name).
+    try {
+      const renamed = honestFilename(currentFilename, info.codec);
+      if (renamed !== currentFilename) {
+        currentFilename = renamed;
+        filePath = path.join(audioDir, currentFilename);
+        db.prepare(`UPDATE audio_tracks SET filename=?
+          WHERE id=? AND status='unverified'`).run(currentFilename, id);
+      }
+    } catch (_) { /* keep original name if rename fails */ }
+
+    const analyzing = db.prepare(`UPDATE audio_tracks SET
+      duration_seconds=?, codec=?, bitrate=?, sample_rate=?, channels=?,
+      status='analyzing', prior_status='unverified', normalized=0,
+      status_log='[Uploaded] Metadata probed successfully.'
+      WHERE id=? AND status='unverified'`).run(
+      info.duration, info.codec, info.bitrate, info.sampleRate, info.channels, id);
+    if (analyzing.changes === 0) { rescheduleIfUnverified(); return; }
+
+    let measured = null;
+    let queueError = null;
+    try {
+      measured = await analyzeLoudness(
+        filePath,
+        (time) => {
+          if (info.duration) {
+            jobState.percent = Math.min(99, Math.round((time / info.duration) * 100));
+          }
+        },
+        (child) => {
+          jobState.process = child;
+          if (jobState.cancelled) { try { child.kill('SIGTERM'); } catch (_) {} }
+        },
+        { signal: jobState.controller.signal, durationSeconds: info.duration },
+      );
+    } catch (e) {
+      queueError = e;
+    }
+
+    if (measured) {
+      const isAlreadyAac = info.codec && info.codec.toLowerCase() === 'aac';
+      const isAlready48k = info.sampleRate === 48000;
+      const isLoudnessOk = Math.abs(measured.input_i - LOUDNESS_TARGET.I) <= 1.5;
+      const isPeakOk = measured.input_tp <= -1.0;
+      const autoReady = isAlreadyAac && isAlready48k && isLoudnessOk && isPeakOk;
+
+      db.prepare(`UPDATE audio_tracks SET
+        integrated_lufs=?, true_peak_db=?, loudness_range=?, normalized=?,
+        status='uploaded', prior_status=NULL, last_error=NULL,
+        status_log = status_log || ?
+        WHERE id=? AND status='analyzing'`).run(
+        measured.input_i, measured.input_tp, measured.input_lra,
+        autoReady ? 1 : 0,
+        `\n[Analysis] Loudness: ${measured.input_i.toFixed(1)} LUFS (target: -14.0), True Peak: ${measured.input_tp.toFixed(1)} dBFS, LRA: ${measured.input_lra.toFixed(1)} LU. ${autoReady ? 'File matches streaming standards, auto-ready!' : 'Normalisation recommended to match AAC + -14 LUFS standard.'}`,
+        id);
+    } else if (jobState.cancelled) {
+      // Cancel must not settle the track into the picker: back to
+      // 'unverified' and re-probe (same as cancel during validation).
+      db.prepare(`UPDATE audio_tracks SET
+        status='unverified', prior_status=NULL,
+        last_error='Analisis loudness dibatalkan. Probe ulang otomatis.',
+        status_log = status_log || ?
+        WHERE id=? AND status='analyzing'`).run(
+        '\n[Analysis Cancelled] Loudness analysis cancelled by user.', id);
+      rescheduleIfUnverified();
+    } else {
+      db.prepare(`UPDATE audio_tracks SET
+        status='uploaded', prior_status=NULL, last_error=?,
+        status_log = status_log || ?
+        WHERE id=? AND status='analyzing'`).run(
+        queueError ? `Analisis loudness ditunda: ${queueError.message}`
+          : 'Loudness analysis failed',
+        queueError ? '\n[Analysis Deferred] Antrean analisis penuh. Gunakan Analyze untuk mencoba lagi.'
+          : '\n[Analysis Failed] Loudness analysis failed. You can retry manually.',
+        id);
+    }
+  } catch (e) {
+    // Unexpected failure: only a still-unverified/analyzing, uncancelled
+    // track may be marked error; a settled healthy track stays healthy.
+    try {
+      if (stillOwned()) {
+        db.prepare(`UPDATE audio_tracks SET status='error', last_error=?
+          WHERE id=? AND status IN ('unverified', 'analyzing')`)
+          .run(e.message, id);
+      } else {
+        rescheduleIfUnverified();
+      }
+    } catch (_) {}
+  } finally {
+    releaseJob(id, jobState);
+  }
+}
+
 function getFilePath(audioId) {
   const row = db.prepare('SELECT filename FROM audio_tracks WHERE id=?').get(Number(audioId));
   if (!row) return null;
@@ -463,49 +706,41 @@ function getFilePath(audioId) {
 }
 
 /**
- * Delete an audio track. Verifies no running stream uses it before deleting.
- * Returns { ok: boolean, error?: string }.
+ * Delete an audio track. Refused while a normalize owns the track (cancel
+ * it first) or a running stream uses it — deleting mid-normalize used to
+ * race the file swap.
  */
 function remove(audioId) {
   const id = Number(audioId);
   const track = db.prepare('SELECT * FROM audio_tracks WHERE id=?').get(id);
   if (!track) return { ok: false, error: 'Track not found' };
 
-  // Cancel active job if running.
-  cancel(id);
+  const job = getActiveJob(id);
+  if (job && (job.type === 'normalize' || job.type === 'normalize-queued')) {
+    return { ok: false, error: 'Audio sedang dinormalisasi. Batalkan normalize dulu, lalu hapus.' };
+  }
 
-  // Check if any running stream uses this audio (directly or via a muxing playlist).
-  const inUse = db.prepare(`
-    SELECT s.id, s.name FROM streams s
-    LEFT JOIN playlist_audio_items pai ON pai.playlist_id = s.playlist_id AND pai.audio_id = ?
-    WHERE (s.audio_id = ? OR pai.audio_id IS NOT NULL) AND s.status = 'running'
-    LIMIT 1
-  `).get(id, id);
+  const inUse = runningStreamUsing(id);
   if (inUse) {
     return { ok: false, error: `Used by running stream "${inUse.name}". Stop it first.` };
   }
 
+  if (job) cancel(id);
+  cancelReprobe(`audio:${id}`);
+
   const removeTx = db.transaction((targetId) => {
-    // Null out audio_id in any stream referencing this track.
     db.prepare('UPDATE streams SET audio_id=NULL WHERE audio_id=?').run(targetId);
-    // Remove from any muxing playlists so no orphan references remain.
     db.prepare('DELETE FROM playlist_audio_items WHERE audio_id=?').run(targetId);
-    // Delete DB row.
     db.prepare('DELETE FROM audio_tracks WHERE id=?').run(targetId);
   });
   removeTx(id);
 
-  // Delete file from disk.
-  const filePath = path.join(audioDir, track.filename);
-  try { fs.unlinkSync(filePath); } catch (_) {}
-
+  try { fs.unlinkSync(path.join(audioDir, track.filename)); } catch (_) {}
   return { ok: true };
 }
 
 function list() {
-  return db.prepare(`
-    SELECT * FROM audio_tracks ORDER BY created_at DESC
-  `).all();
+  return db.prepare('SELECT * FROM audio_tracks ORDER BY created_at DESC').all();
 }
 
 function listReady() {
@@ -525,20 +760,61 @@ function cancel(id) {
   const job = activeJobs.get(Number(id));
   if (!job) return false;
   job.cancelled = true;
+  if (job.controller) { try { job.controller.abort(); } catch (_) {} }
   if (job.process) {
-    // terminateProcess checks exitCode/signalCode before SIGKILL; the old
-    // `!proc.killed` check was always false after SIGTERM, so a hung
-    // ffmpeg was never force-killed.
     terminateProcess(job.process, { sigtermTimeout: 1000, sigkillTimeout: 1000 }).catch(() => {});
   }
   return true;
 }
 
+// Normalize (running or bulk-queued) touching any audio this stream
+// would play: direct overlay or any muxing-playlist track. Starting a
+// stream mid-normalize races the file swap, so callers must refuse /
+// defer. Returns { audioId, title } or null.
+function normalizeActiveForStream(stream) {
+  if (!stream) return null;
+  const ids = new Set();
+  if (stream.audio_id) ids.add(Number(stream.audio_id));
+  if (stream.playlist_id) {
+    try {
+      const rows = db.prepare(
+        'SELECT audio_id FROM playlist_audio_items WHERE playlist_id=?',
+      ).all(stream.playlist_id);
+      for (const r of rows) ids.add(Number(r.audio_id));
+    } catch (_) {}
+  }
+  for (const audioId of ids) {
+    const job = getActiveJob(audioId);
+    if (job && (job.type === 'normalize' || job.type === 'normalize-queued')) {
+      const track = get(audioId);
+      return { audioId, title: track ? track.title : String(audioId) };
+    }
+  }
+  return null;
+}
+
 function reconcileOnBoot() {
-  // Reset any audio stuck in 'normalizing' or 'analyzing' status to 'uploaded' on boot,
-  // since background jobs would have been terminated if the process was killed.
   try {
-    db.prepare("UPDATE audio_tracks SET status='uploaded' WHERE status IN ('normalizing', 'analyzing')").run();
+    // A crash mid-analyze/normalize must restore the pre-job status
+    // (persisted in prior_status at job start), never promote an
+    // 'error'/'unverified' track to 'uploaded'. Legacy rows without a
+    // prior_status settle 'unverified' and re-probe below instead of
+    // being guessed healthy. last_error is preserved (an 'error'
+    // track keeps its original reason).
+    db.prepare(`UPDATE audio_tracks SET
+      status=CASE WHEN prior_status IN ('uploaded', 'error', 'unverified')
+        THEN prior_status ELSE 'unverified' END,
+      prior_status=NULL,
+      last_error=COALESCE(last_error, 'Proses terputus karena server restart. Coba lagi.')
+      WHERE status IN ('normalizing', 'analyzing')`).run();
+  } catch (_) {}
+  // Tracks left unverified by a restart (queue-full / crash mid-probe)
+  // get re-probed instead of sitting outside the picker forever.
+  try {
+    const rows = db.prepare(
+      "SELECT id FROM audio_tracks WHERE status='unverified'",
+    ).all();
+    for (const r of rows) scheduleAudioReprobe(Number(r.id), 0);
   } catch (_) {}
 }
 
@@ -550,25 +826,33 @@ async function shutdown() {
   await Promise.allSettled(entries.map(async ([id, job]) => {
     try {
       job.cancelled = true;
+      if (job.controller) { try { job.controller.abort(); } catch (_) {} }
       if (job.process) {
         await terminateProcess(job.process, { sigtermTimeout: 2000, sigkillTimeout: 1000 });
       }
+      if (job.tmpPath) {
+        try { fs.unlinkSync(job.tmpPath); } catch (_) {}
+      }
       try {
-        const track = db.prepare('SELECT filename FROM audio_tracks WHERE id=?').get(id);
-        if (track) {
-          const filePath = path.join(audioDir, track.filename);
-          const tmpPath = filePath + '.norm-tmp.m4a';
-          if (fs.existsSync(tmpPath)) {
-            try { fs.unlinkSync(tmpPath); } catch (_) {}
-          }
-        }
-      } catch (_) {}
-      try {
-        db.prepare("UPDATE audio_tracks SET status='uploaded', last_error='job cancelled: server shutdown' WHERE id=?").run(id);
+        // An unverified track stays unverified across shutdown so the
+        // next boot re-probes it — including a job that flipped it to
+        // 'analyzing'/'normalizing' before validation finished
+        // (priorStatus, incl. 'error' — never promoted to 'uploaded').
+        // Only transient statuses are touched; a settled uploaded/error
+        // row is never overwritten.
+        const restore = ['uploaded', 'error', 'unverified'].includes(job.priorStatus)
+          ? job.priorStatus : 'unverified';
+        db.prepare(`UPDATE audio_tracks
+          SET status=CASE WHEN status='unverified' THEN 'unverified' ELSE ? END,
+              prior_status=NULL,
+              last_error=?
+          WHERE id=? AND status IN ('unverified', 'analyzing', 'normalizing')`)
+          .run(restore, restore === 'error' && job.priorError
+            ? job.priorError : 'job cancelled: server shutdown', id);
       } catch (_) {}
     } catch (_) {
     } finally {
-      activeJobs.delete(id);
+      releaseJob(id, job);
     }
   }));
 }
@@ -576,7 +860,7 @@ async function shutdown() {
 module.exports = {
   audioDir,
   isSupportedFilename,
-  probe,
+  probeAsync,
   register,
   getFilePath,
   remove,
@@ -587,9 +871,20 @@ module.exports = {
   normalize,
   analyzeLoudness,
   applyLoudnessNormalization,
+  finalizeNormalizedFile,
+  normalizedFilename,
+  chooseBitrateKbps,
   LOUDNESS_TARGET,
+  loudnessQueue,
   activeJobs,
   getActiveJob,
+  acquireJob,
+  releaseJob,
+  runningStreamUsing,
+  normalizeActiveForStream,
+  processRegisteredAudio,
+  scheduleAudioReprobe,
+  loudnessTimeoutMs,
   cancel,
   assessStreamReadiness,
   shutdown,

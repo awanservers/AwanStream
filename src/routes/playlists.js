@@ -2,6 +2,7 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } });
+const assetGuard = require('../assetGuard');
 
 const imagesDir = path.join(__dirname, '..', '..', 'public', 'uploads', 'images');
 if (!fs.existsSync(imagesDir)) {
@@ -10,8 +11,8 @@ if (!fs.existsSync(imagesDir)) {
 const imageStorage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, imagesDir),
   filename: (_req, file, cb) => {
-    const safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, `${Date.now()}_${safe}`);
+    try { cb(null, assetGuard.reserveUniqueFilename(imagesDir, file.originalname)); }
+    catch (e) { cb(e); }
   },
 });
 
@@ -46,6 +47,7 @@ const imageUpload = multer({
 });
 const express = require('express');
 const diskCheck = require('../diskCheck');
+const mediaProbe = require('../mediaProbe');
 const { db } = require('../db');
 const { safeRedirectPath, refererPath } = require('../inputUtils');
 
@@ -94,12 +96,19 @@ function parseOrderedIds(raw) {
 
 function filterExistingIds(table, ids) {
   if (!ids || ids.length === 0) return [];
-  const allowedTables = { videos: 'videos', audio_tracks: 'audio_tracks' };
-  const safeTable = allowedTables[table];
-  if (!safeTable) return [];
+  // Only verified assets may enter a playlist: 'unverified' (probe queue
+  // was full, re-probe pending) and 'error' rows are excluded even when
+  // their ids are posted directly, not just hidden from the picker.
+  const allowed = {
+    videos: { table: 'videos', status: "status IN ('ready', 'uploaded')" },
+    audio_tracks: { table: 'audio_tracks', status: "status = 'uploaded'" },
+  };
+  const cfg = allowed[table];
+  if (!cfg) return [];
   const placeholders = ids.map(() => '?').join(',');
   const existingSet = new Set(
-    db.prepare(`SELECT id FROM ${safeTable} WHERE id IN (${placeholders})`).all(...ids).map(r => Number(r.id))
+    db.prepare(`SELECT id FROM ${cfg.table} WHERE id IN (${placeholders}) AND ${cfg.status}`)
+      .all(...ids).map(r => Number(r.id))
   );
   return ids.filter(id => existingSet.has(id));
 }
@@ -179,7 +188,7 @@ router.get('/', (req, res) => {
       `).all(selectedGroup.id).filter(item => item.filename && fs.existsSync(path.join(imagesDir, item.filename)));
 
       imageFolders = db.prepare("SELECT id, name FROM folders WHERE type = 'image' ORDER BY name ASC").all();
-      allImages = db.prepare("SELECT id, title, filename FROM images ORDER BY title ASC, id DESC").all()
+      allImages = db.prepare("SELECT id, title, filename FROM images WHERE COALESCE(status, 'uploaded') = 'uploaded' ORDER BY title ASC, id DESC").all()
         .filter(img => img.filename && fs.existsSync(path.join(imagesDir, img.filename)));
     }
   }
@@ -771,11 +780,12 @@ router.post('/:id/thumbnails/pull-folder', (req, res) => {
   if (!getAccessiblePlaylist(req, playlistId)) {
     return res.redirect('/playlists?type=thumbnail&error=Playlist+not+found');
   }
-  const folderId = Number(req.body.folder_id);
-  if (!folderId) {
-    return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('Pilih folder terlebih dahulu'));
+  const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'image');
+  if (folder.error || folder.folderId === null) {
+    return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent(folder.error || 'Pilih folder terlebih dahulu'));
   }
-  const imgs = db.prepare('SELECT id, title, filename FROM images WHERE folder_id = ? ORDER BY id ASC').all(folderId)
+  const folderId = folder.folderId;
+  const imgs = db.prepare("SELECT id, title, filename FROM images WHERE folder_id = ? AND COALESCE(status, 'uploaded') = 'uploaded' ORDER BY id ASC").all(folderId)
     .filter(img => img.filename && fs.existsSync(path.join(imagesDir, img.filename)));
   if (imgs.length === 0) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('Folder ini tidak memiliki file gambar di server'));
@@ -802,7 +812,7 @@ router.post('/:id/thumbnails/pull-file', (req, res) => {
   if (!imageId) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('Pilih file gambar terlebih dahulu'));
   }
-  const img = db.prepare('SELECT id, title, filename FROM images WHERE id = ?').get(imageId);
+  const img = db.prepare("SELECT id, title, filename FROM images WHERE id = ? AND COALESCE(status, 'uploaded') = 'uploaded'").get(imageId);
   if (!img || !img.filename || !fs.existsSync(path.join(imagesDir, img.filename))) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('File gambar tidak ditemukan di server'));
   }
@@ -824,22 +834,42 @@ router.post('/:id/thumbnails/upload', (req, res) => {
       return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent(e.message));
     }
   }
-  imageUpload.single('file')(req, res, (uploadErr) => {
+  imageUpload.single('file')(req, res, async (uploadErr) => {
   if (uploadErr) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent(uploadErr.message || 'Gagal mengupload gambar'));
   }
   if (!req.file) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('Pilih file gambar untuk diupload'));
   }
-  const title = (req.body.title || '').trim() || path.parse(req.file.originalname).name;
+  // Validate actual content: fake/mislabeled images are rejected.
+  let validation;
+  try {
+    validation = await mediaProbe.validateContent(req.file.path, 'image', mediaProbe.INTERACTIVE);
+  } catch (e) {
+    try { fs.unlinkSync(req.file.path); } catch (_) {}
+    return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent(e.message));
+  }
+  if (!validation.ok) {
+    try { fs.unlinkSync(req.file.path); } catch (_) {}
+    return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent(validation.error));
+  }
+  const title = assetGuard.nonEmptyTitle(req.body.title, path.parse(req.file.originalname).name, 'Gambar');
   const filename = req.file.filename;
   const size_bytes = req.file.size;
   const mime_type = imageMimeForFilename(req.file.filename);
-  const insertImage = db.prepare('INSERT INTO images (title, filename, size_bytes, mime_type) VALUES (?, ?, ?, ?)').run(title, filename, size_bytes, mime_type);
-  const imageId = insertImage.lastInsertRowid;
-  const posRow = db.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS next_pos FROM playlist_thumbnail_items WHERE playlist_id=?').get(playlistId);
-  const nextPos = posRow ? posRow.next_pos : 1;
-  db.prepare('INSERT INTO playlist_thumbnail_items (playlist_id, image_id, custom_title, position) VALUES (?, ?, ?, ?)').run(playlistId, imageId, title, nextPos);
+  try {
+    const insertTx = db.transaction(() => {
+      const insertImage = db.prepare('INSERT INTO images (title, filename, size_bytes, width, height, mime_type, status) VALUES (?, ?, ?, ?, ?, ?, ?)').run(title, filename, size_bytes, validation.width, validation.height, mime_type, 'uploaded');
+      const imageId = insertImage.lastInsertRowid;
+      const posRow = db.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS next_pos FROM playlist_thumbnail_items WHERE playlist_id=?').get(playlistId);
+      const nextPos = posRow ? posRow.next_pos : 1;
+      db.prepare('INSERT INTO playlist_thumbnail_items (playlist_id, image_id, custom_title, position) VALUES (?, ?, ?, ?)').run(playlistId, imageId, title, nextPos);
+    });
+    insertTx();
+  } catch (e) {
+    try { fs.unlinkSync(req.file.path); } catch (_) {}
+    return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent(e.message));
+  }
   res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&notice=` + encodeURIComponent('Gambar berhasil diupload dan ditambahkan ke grup'));
   });
 });

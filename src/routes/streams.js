@@ -4,6 +4,7 @@ const fs = require('fs');
 const { db } = require('../db');
 const streamManager = require('../streamManager');
 const videoProbe = require('../videoProbe');
+const mediaProbe = require('../mediaProbe');
 const audioManager = require('../audioManager');
 const { parseLocalToUTC } = require('../timezone');
 const { scalar, toIntOrNull, refererPath } = require('../inputUtils');
@@ -39,6 +40,74 @@ function playlistOfType(req, id, types) {
     return false;
   }
   return row;
+}
+
+
+// Validate codec (interactive priority + timeout) then RE-READ the
+// stream/video rows: the await is a window where the stream may have
+// been edited, deleted, or its audio queued for normalize. Starting
+// from the stale capture could push the wrong video/key or race the
+// normalize swap, so any relevant change re-validates the fresh row
+// (bounded), and startStream's own normalize guard is the last check.
+async function validateStreamForStart(streamId) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(streamId);
+    if (!stream) throw new Error('Stream not found');
+    const video = db.prepare('SELECT * FROM videos WHERE id=?').get(stream.video_id);
+    if (!video) throw new Error('Video missing');
+    if (video.status === 'unverified' || video.status === 'error') {
+      throw new Error('Video belum terverifikasi/error. Tunggu probe ulang selesai, baru start stream.');
+    }
+    if (stream.audio_id) {
+      const track = audioManager.get(stream.audio_id);
+      if (!track || track.status === 'unverified' || track.status === 'error') {
+        throw new Error('Audio overlay belum terverifikasi/error. Tunggu probe ulang selesai, baru start stream.');
+      }
+    }
+    if (stream.re_encode) return { stream, video };
+    const check = await videoProbe.validateCodecAsync(
+      path.join(uploadDir, video.filename), mediaProbe.INTERACTIVE);
+    if (!check.ok) throw new Error(check.issues.join(' '));
+    const fresh = db.prepare('SELECT * FROM streams WHERE id=?').get(streamId);
+    if (!fresh) throw new Error('Stream not found');
+    const unchanged = fresh.video_id === stream.video_id
+      && fresh.playlist_id === stream.playlist_id
+      && fresh.audio_id === stream.audio_id
+      && fresh.re_encode === stream.re_encode
+      && fresh.rtmp_url === stream.rtmp_url
+      && fresh.stream_key === stream.stream_key;
+    if (unchanged) {
+      const freshVideo = db.prepare('SELECT * FROM videos WHERE id=?').get(fresh.video_id);
+      if (!freshVideo) throw new Error('Video missing');
+      // Fresh asset status, not the pre-await capture: the video/audio
+      // may have been demoted to unverified/error (re-probe, delete
+      // race) while codec validation waited in the probe queue.
+      // Starting anyway would stream an unchecked/broken file.
+      if (freshVideo.status === 'unverified' || freshVideo.status === 'error') {
+        throw new Error('Video belum terverifikasi/error. Tunggu probe ulang selesai, baru start stream.');
+      }
+      if (fresh.audio_id) {
+        const freshTrack = audioManager.get(fresh.audio_id);
+        if (!freshTrack || freshTrack.status === 'unverified'
+          || freshTrack.status === 'error') {
+          throw new Error('Audio overlay belum terverifikasi/error. Tunggu probe ulang selesai, baru start stream.');
+        }
+      }
+      // Filename changed during the await (honest-extension rename,
+      // normalize swap): the codec check ran on the old file, so loop
+      // and validate the file that will actually be streamed.
+      if (freshVideo.filename !== video.filename) continue;
+      return { stream: fresh, video: freshVideo };
+    }
+    // Changed during validation: loop and validate the fresh row.
+  }
+  throw new Error('Stream berubah saat validasi codec. Coba start lagi.');
+}
+
+function startValidatedStream(stream, video) {
+  const audioPath = stream.audio_id
+    ? audioManager.getFilePath(stream.audio_id) : null;
+  streamManager.startStream(stream, path.join(uploadDir, video.filename), audioPath);
 }
 
 function parseScheduleInput(body) {
@@ -331,60 +400,34 @@ router.post('/', (req, res) => {
   const scheduleCreated = insertSchedule(newStreamId, schedule);
 
   if (startNow) {
-    const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(newStreamId);
-    const video = db.prepare('SELECT * FROM videos WHERE id=?').get(stream.video_id);
-    if (!video) {
-      return res.redirect('/streams?error=' + encodeURIComponent('Video tidak ditemukan'));
-    }
-    if (!stream.re_encode) {
-      const videoPath = path.join(uploadDir, video.filename);
-      const check = videoProbe.validateCodec(videoPath);
-      if (!check.ok) {
-        const msg = check.issues.join(' ');
-        return res.redirect('/streams?error=' + encodeURIComponent(msg));
-      }
-    }
-    try {
-      let audioPath = null;
-      if (stream.audio_id) {
-        audioPath = audioManager.getFilePath(stream.audio_id);
-      }
-      streamManager.startStream(stream, path.join(uploadDir, video.filename), audioPath);
+    // Codec validation is async (bounded probe queue); Express 4 does not
+    // catch async rejections, so this branch runs in a guarded IIFE.
+    (async () => {
+      const { stream, video } = await validateStreamForStart(newStreamId);
+      startValidatedStream(stream, video);
       return res.redirect('/streams?notice=' + encodeURIComponent(`Sesi live "${stream.name}" berhasil dimulai`));
-    } catch (e) {
-      return res.redirect('/streams?error=' + encodeURIComponent(e.message));
-    }
+    })().catch((e) => {
+      if (!res.headersSent) res.redirect('/streams?error=' + encodeURIComponent(e.message));
+    });
+    return;
   }
 
   const notice = scheduleCreated ? 'Stream+created+and+scheduled' : 'Stream+created';
   res.redirect(back + '?notice=' + notice);
 });
 
-router.post('/:id/start', (req, res) => {
-  const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(req.params.id);
-  const back = refererPath(req, stream && stream.playlist_id ? '/streams/playlist' : '/streams');
-  if (!stream) return res.redirect(back + '?error=Stream+not+found');
-  const video = db.prepare('SELECT * FROM videos WHERE id=?').get(stream.video_id);
-  if (!video) return res.redirect(back + '?error=Video+missing');
-
-  if (!stream.re_encode) {
-    const videoPath = path.join(uploadDir, video.filename);
-    const check = videoProbe.validateCodec(videoPath);
-    if (!check.ok) {
-      const msg = check.issues.join(' ');
-      return res.redirect(back + '?error=' + encodeURIComponent(msg));
-    }
-  }
-
+router.post('/:id/start', async (req, res) => {
+  const existing = db.prepare('SELECT playlist_id FROM streams WHERE id=?').get(req.params.id);
+  const back = refererPath(req, existing && existing.playlist_id ? '/streams/playlist' : '/streams');
   try {
-    let audioPath = null;
-    if (stream.audio_id) {
-      audioPath = audioManager.getFilePath(stream.audio_id);
-    }
-    streamManager.startStream(stream, path.join(uploadDir, video.filename), audioPath);
+    if (!existing) return res.redirect(back + '?error=Stream+not+found');
+    const { stream, video } = await validateStreamForStart(Number(req.params.id));
+    startValidatedStream(stream, video);
     res.redirect(back + '?notice=' + encodeURIComponent(`Sesi live "${stream.name}" berhasil dimulai`));
   } catch (e) {
-    res.redirect(back + '?error=' + encodeURIComponent(e.message));
+    if (!res.headersSent) {
+      res.redirect(back + '?error=' + encodeURIComponent(e.message));
+    }
   }
 });
 
@@ -564,4 +607,6 @@ router.get('/:id/log', (req, res) => {
   res.type('text/plain').send(redactRtmpCredentials(streamManager.tailLog(Number(req.params.id), lines)));
 });
 
+// Exported for regression tests (fresh asset status after codec await).
+router.validateStreamForStart = validateStreamForStart;
 module.exports = router;

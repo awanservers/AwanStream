@@ -184,6 +184,18 @@ function startStream(stream, videoPath, audioPath, opts = {}) {
   if (running.has(stream.id)) {
     throw new Error('Stream already running');
   }
+  // Never start over an active/queued normalize: it swaps the audio
+  // file (and filename) mid-flight. Covers manual start, scheduler,
+  // retry, advance and the deferred start uniformly.
+  try {
+    const busy = require('./audioManager').normalizeActiveForStream(stream);
+    if (busy) {
+      throw new Error(`Audio "${busy.title}" sedang dinormalisasi/antre normalize. Tunggu selesai, baru start stream.`);
+    }
+  } catch (e) {
+    if (/sedang dinormalisasi/.test(e.message)) throw e;
+    /* audioManager unavailable: do not block streaming on the check */
+  }
   // Validate everything that can fail BEFORE clearing retry state: a
   // failed manual start must not cancel a pending retry and leave the
   // stream stuck at status='running' with no process and no timer.
@@ -240,24 +252,28 @@ function startStream(stream, videoPath, audioPath, opts = {}) {
     const vol = stream.audio_volume || '0.3';
     const mode = stream.audio_mode || 'mix';
 
-    // Determine if video has audio. Prefer cached `videos.has_audio` column;
-    // fall back to a one-time probe (cached back to DB) for older rows.
+    // Determine if video has audio from cached probe columns only.
+    // startStream is synchronous; probing here used to spawnSync ffprobe
+    // and freeze the server. Unknown (legacy row) degrades to
+    // overlay-only for this start — a mix filter referencing a missing
+    // [0:a] would kill ffmpeg outright — and an async probe caches
+    // has_audio so the next start mixes correctly.
     let videoHasAudio = null;
-    const vidRow = db.prepare('SELECT id, has_audio FROM videos WHERE id=?').get(stream.video_id);
+    const vidRow = db.prepare('SELECT id, has_audio, audio_codec FROM videos WHERE id=?').get(stream.video_id);
     if (vidRow && vidRow.has_audio !== null && vidRow.has_audio !== undefined) {
       videoHasAudio = vidRow.has_audio === 1;
+    } else if (vidRow && vidRow.audio_codec) {
+      videoHasAudio = true;
     } else {
-      try {
+      videoHasAudio = false;
+      if (vidRow) {
         const videoProbe = require('./videoProbe');
-        const info = videoProbe.probeVideoInfo(videoPath);
-        videoHasAudio = !!info.audioCodec;
-        // Cache result so subsequent starts skip the probe.
-        if (vidRow) {
-          db.prepare('UPDATE videos SET has_audio=? WHERE id=?')
-            .run(videoHasAudio ? 1 : 0, vidRow.id);
-        }
-      } catch (_) {
-        videoHasAudio = true; // safer default on probe failure
+        videoProbe.probeVideoInfoAsync(videoPath)
+          .then((info) => {
+            db.prepare('UPDATE videos SET has_audio=?, audio_codec=COALESCE(?, audio_codec) WHERE id=?')
+              .run(info.audioCodec ? 1 : 0, info.audioCodec, vidRow.id);
+          })
+          .catch(() => {});
       }
     }
 
@@ -503,7 +519,8 @@ function advancePlaylist(stream) {
   const items = db.prepare(`
     SELECT pi.video_id, pi.position, v.filename
     FROM playlist_items pi JOIN videos v ON v.id = pi.video_id
-    WHERE pi.playlist_id = ? ORDER BY pi.position ASC
+    WHERE pi.playlist_id = ? AND v.status NOT IN ('unverified', 'error')
+    ORDER BY pi.position ASC
   `).all(stream.playlist_id);
 
   if (items.length === 0) return false;

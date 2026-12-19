@@ -4,24 +4,14 @@ const fs = require('fs');
 const multer = require('multer');
 const audioManager = require('../audioManager');
 const diskCheck = require('../diskCheck');
-const aiService = require('../aiService');
 const audioNormalizerService = require('../services/audioNormalizerService');
 const { safeRedirectPath } = require('../inputUtils');
 const { annotateUsage } = require('../usageCounts');
+const assetGuard = require('../assetGuard');
 
 const router = express.Router();
 
 
-// Axios errors embed the request URL/headers, which can carry the AI API
-// key (?key=... for Gemini, Authorization: Bearer ... elsewhere). Never log
-// or return the raw error object/message — redact key material first.
-function redactErrorMessage(err) {
-  const msg = err && err.message ? String(err.message) : String(err || 'Unknown error');
-  return msg
-    .replace(/([?&](?:key|api_key|apikey|access_token)=)[^&\s"']+/gi, '$1[REDACTED]')
-    .replace(/(Authorization:\s*Bearer\s+)[^\s"']+/gi, '$1[REDACTED]')
-    .replace(/(x-goog-api-key:\s*)[^\s"']+/gi, '$1[REDACTED]');
-}
 
 function getSessionUserId(req) {
   return req && req.session && req.session.userId ? Number(req.session.userId) : null;
@@ -31,14 +21,19 @@ function getSessionUserId(req) {
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, audioManager.audioDir),
   filename: (_req, file, cb) => {
-    const safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, `${Date.now()}_${safe}`);
+    try { cb(null, assetGuard.reserveUniqueFilename(audioManager.audioDir, file.originalname)); }
+    catch (e) { cb(e); }
   },
 });
 
+// One limit for both paths: URL import may not accept a larger file
+// than direct upload does.
+const MAX_AUDIO_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
+const AUDIO_EXTS = ['.mp3', '.m4a', '.aac', '.wav', '.ogg', '.opus', '.flac', '.wma'];
+
 const upload = multer({
   storage,
-  limits: { fileSize: 2 * 1024 * 1024 * 1024 }, // 2 GB
+  limits: { fileSize: MAX_AUDIO_BYTES },
   fileFilter: (_req, file, cb) => {
     if (!audioManager.isSupportedFilename(file.originalname)) {
       return cb(new Error('Unsupported audio format (use mp3/m4a/aac/wav/ogg/opus/flac/wma)'));
@@ -107,10 +102,21 @@ router.get('/', (req, res) => {
 // Endpoint move-folder untuk audio drag & drop
 router.post('/:id/move-folder', (req, res) => {
   const audioId = Number(req.params.id);
-  const rawFolder = req.body.folder_id;
-  const folderId = (rawFolder && rawFolder !== '0' && rawFolder !== 'null' && String(rawFolder).trim() !== '') ? Number(rawFolder) : null;
   const { db } = require('../db');
-  db.prepare('UPDATE audio_tracks SET folder_id=? WHERE id=?').run(folderId, audioId);
+  const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.includes('application/json'));
+  const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'audio');
+  if (folder.error) {
+    if (wantsJson) return res.status(400).json({ ok: false, error: folder.error });
+    const backErr = safeRedirectPath(req.body.back, '/audio');
+    return res.redirect(backErr + (backErr.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(folder.error));
+  }
+  const folderId = folder.folderId;
+  const info = db.prepare('UPDATE audio_tracks SET folder_id=? WHERE id=?').run(folderId, audioId);
+  if (info.changes === 0) {
+    if (wantsJson) return res.status(404).json({ ok: false, error: 'Track not found' });
+    const backErr = safeRedirectPath(req.body.back, '/audio');
+    return res.redirect(backErr + (backErr.includes('?') ? '&' : '?') + 'error=Track+not+found');
+  }
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('application/json'))) {
     return res.json({ ok: true, audioId, folderId });
   }
@@ -123,13 +129,19 @@ router.post('/folders/:id/delete', (req, res) => {
   const { db } = require('../db');
   const folderId = Number(req.params.id);
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/audio');
-  try {
-    // Move audio files back to unfiled
-    db.prepare('UPDATE audio_tracks SET folder_id=NULL WHERE folder_id=?').run(folderId);
-    db.prepare("DELETE FROM folders WHERE id=? AND type='audio'").run(folderId);
-  } catch (err) {
-    console.error('Failed to delete audio folder:', err);
+  const folder = db.prepare("SELECT id FROM folders WHERE id=? AND type='audio'").get(folderId);
+  if (!folder) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(404).json({ ok: false, error: 'Folder tidak ditemukan' });
+    }
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Folder+tidak+ditemukan');
   }
+  // Move assets back to unfiled — termasuk baris legacy salah tipe
+  // (video/image yang menunjuk folder audio ini), jangan sampai yatim.
+  db.prepare('UPDATE videos SET folder_id=NULL WHERE folder_id=?').run(folderId);
+  db.prepare('UPDATE audio_tracks SET folder_id=NULL WHERE folder_id=?').run(folderId);
+  db.prepare('UPDATE images SET folder_id=NULL WHERE folder_id=?').run(folderId);
+  db.prepare("DELETE FROM folders WHERE id=? AND type='audio'").run(folderId);
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
     return res.json({ ok: true });
   }
@@ -146,36 +158,104 @@ router.post('/folders/create', (req, res) => {
     }
     return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Nama+folder+harus+diisi');
   }
-  const info = db.prepare('INSERT INTO folders (name, type) VALUES (?, ?)').run(name, 'audio');
+  if (req.body.type && String(req.body.type).trim() !== 'audio') {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: 'Tipe folder tidak valid' });
+    }
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Tipe+folder+tidak+valid');
+  }
+  const created = assetGuard.createFolder(db, name, 'audio');
+  if (created.error) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: created.error });
+    }
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(created.error));
+  }
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
-    return res.json({ ok: true, id: info.lastInsertRowid, name });
+    return res.json({ ok: true, id: created.id, name: created.name });
   }
   res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'notice=Folder+audio+berhasil+dibuat');
 });
 
 // Import audio from URL (Google Drive, Mega, MediaFire, direct link).
-router.post('/import-url', async (req, res) => {
+// Runs as a background job (same 2 GB cap as upload, overall + idle
+// timeout, cancellable) so the request never hangs on a slow source.
+router.post('/import-url', (req, res) => {
   const { url, title, folder_id } = req.body;
-  const backBase = folder_id ? '/audio?folder=' + encodeURIComponent(folder_id) : '/audio';
-  const sep = backBase.includes('?') ? '&' : '?';
-  if (!url || !url.trim()) {
-    return res.redirect(backBase + sep + 'error=URL+audio+harus+diisi');
+  const { db } = require('../db');
+  const folder = assetGuard.resolveFolder(db, folder_id, 'audio');
+  if (folder.error) {
+    return res.redirect('/audio?error=' + encodeURIComponent(folder.error));
   }
+  const backBase = folder.folderId ? '/audio?folder=' + folder.folderId : '/audio';
+  const sep = backBase.includes('?') ? '&' : '?';
+  const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.includes('json'));
+  const fail = (msg) => wantsJson
+    ? res.status(400).json({ ok: false, error: msg })
+    : res.redirect(backBase + sep + 'error=' + encodeURIComponent(msg));
+  if (!url || !url.trim()) return fail('URL audio harus diisi');
   try { diskCheck.ensureSpace(0, 'Audio Import'); }
-  catch (e) { return res.redirect(backBase + sep + 'error=' + encodeURIComponent(e.message)); }
+  catch (e) { return fail(e.message); }
   try {
     const downloader = require('../downloader');
-    const dl = await downloader.downloadFileToDir(url.trim(), audioManager.audioDir, '.mp3');
-    audioManager.register({
-      title: (title || dl.title || dl.filename).trim(),
-      filename: dl.destFilename,
-      size: dl.size,
-      folderId: folder_id ? Number(folder_id) : null,
+    const { jobId } = downloader.startFileImport({
+      url: url.trim(),
+      targetDir: audioManager.audioDir,
+      defaultExt: '.mp3',
+      maxBytes: MAX_AUDIO_BYTES,
+      allowedExts: AUDIO_EXTS,
+      timeoutMs: 2 * 60 * 60 * 1000,
+      idleTimeoutMs: 120 * 1000,
+      kind: 'audio',
+      onComplete: (dl) => {
+        // Folder bisa dihapus selagi download berjalan: validasi ulang
+        // sebelum register, kalau tidak file jadi yatim. Throw di sini
+        // membuat startFileImport membersihkan file hasil download.
+        const folderNow = assetGuard.resolveFolder(db, folder.folderId, 'audio');
+        if (folderNow.error) throw new Error(folderNow.error);
+        const id = audioManager.register({
+          title: assetGuard.nonEmptyTitle(title, dl.title || dl.filename),
+          filename: dl.destFilename,
+          size: dl.size,
+          folderId: folderNow.folderId,
+        });
+        // Undo if a cancel lands while registration runs. remove()
+        // can refuse (track already used by a running stream); the
+        // import file is deleted either way, so fall back to deleting
+        // the row directly rather than leaving it pointing at a
+        // missing file.
+        return () => {
+          const result = audioManager.remove(id);
+          if (!result || !result.ok) {
+            db.prepare('DELETE FROM playlist_audio_items WHERE audio_id=?').run(id);
+            db.prepare('DELETE FROM audio_tracks WHERE id=?').run(id);
+          }
+        };
+      },
     });
-    res.redirect(backBase + sep + 'notice=' + encodeURIComponent('Audio berhasil diunduh ke server'));
+    if (wantsJson) {
+      return res.json({
+        ok: true, jobId,
+        progressUrl: '/audio/import/' + jobId + '/progress',
+        cancelUrl: '/audio/import/' + jobId + '/cancel',
+      });
+    }
+    res.redirect(backBase + sep + 'notice=' + encodeURIComponent('Import audio dimulai di background'));
   } catch (e) {
-    res.redirect(backBase + sep + 'error=' + encodeURIComponent(e.message || 'Gagal mengunduh audio'));
+    fail(e.message || 'Gagal mengunduh audio');
   }
+});
+
+router.get('/import/:jobId/progress', (req, res) => {
+  const downloader = require('../downloader');
+  const progress = downloader.getProgress(req.params.jobId, 'audio');
+  if (!progress) return res.json({ status: 'unknown', percent: null });
+  res.json(progress);
+});
+
+router.post('/import/:jobId/cancel', (req, res) => {
+  const downloader = require('../downloader');
+  res.json({ ok: downloader.cancel(req.params.jobId, 'audio') });
 });
 
 router.post('/upload', (req, res) => {
@@ -190,14 +270,22 @@ router.post('/upload', (req, res) => {
   upload.single('audio')(req, res, (err) => {
     if (err) return res.redirect('/audio?error=' + encodeURIComponent(err.message));
     if (!req.file) return res.redirect('/audio?error=No+file+uploaded');
-    const title = (req.body.title || req.file.originalname).trim();
+    const { db } = require('../db');
+    const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'audio');
+    if (folder.error) {
+      try { fs.unlinkSync(path.join(audioManager.audioDir, req.file.filename)); } catch (_) {}
+      return res.redirect('/audio?error=' + encodeURIComponent(folder.error));
+    }
+    const title = assetGuard.nonEmptyTitle(req.body.title, req.file.originalname);
     try {
       audioManager.register({
         title,
         filename: req.file.filename,
         size: req.file.size,
+        folderId: folder.folderId,
       });
-      res.redirect('/audio?notice=Audio+uploaded');
+      const back = folder.folderId ? '/audio?folder=' + folder.folderId + '&notice=Audio+uploaded' : '/audio?notice=Audio+uploaded';
+      res.redirect(back);
     } catch (e) {
       // Best-effort cleanup if register fails.
       try { fs.unlinkSync(path.join(audioManager.audioDir, req.file.filename)); } catch (_) {}
@@ -268,10 +356,13 @@ router.post('/:id/rename', (req, res) => {
 router.post('/:id/edit', (req, res) => {
   const id = Number(req.params.id);
   const newTitle = (req.body.title || '').trim();
-  const folderId = req.body.folder_id ? Number(req.body.folder_id) : null;
   const redirectTo = safeRedirectPath(req.body.redirect, '/audio');
 
   if (!newTitle) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=Title+required');
+  const { db: dbEdit } = require('../db');
+  const folder = assetGuard.resolveFolder(dbEdit, req.body.folder_id, 'audio');
+  if (folder.error) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(folder.error));
+  const folderId = folder.folderId;
   const track = audioManager.get(id);
   if (!track) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=Track+not+found');
 
@@ -291,6 +382,10 @@ router.post('/:id/normalize', (req, res) => {
   const filePath = audioManager.getFilePath(id);
   if (!filePath) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=File+missing+on+disk');
 
+  const pre = audioNormalizerService.canStart(id, { normalize: true });
+  if (!pre.ok) {
+    return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(pre.error));
+  }
   audioNormalizerService.startNormalization(id, track, filePath, {
     userId: getSessionUserId(req),
   });
@@ -323,7 +418,7 @@ router.post('/bulk-normalize', (req, res) => {
     return res.json({ ok: true, count });
   }
 
-  res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'notice=' + encodeURIComponent(`Normalization started for ${count} audio tracks.`));
+  res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'notice=' + encodeURIComponent(count > 0 ? `Normalization started for ${count} audio tracks (yang sedang diproses/dipakai stream dilewati).` : 'Tidak ada audio yang dinormalisasi (semua sedang diproses atau dipakai stream).'));
 });
 
 // POST /audio/:id/analyze -> Start background loudness analysis (without normalising/transcoding)
@@ -335,6 +430,10 @@ router.post('/:id/analyze', (req, res) => {
   const filePath = audioManager.getFilePath(id);
   if (!filePath) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=File+missing+on+disk');
 
+  const pre = audioNormalizerService.canStart(id, { normalize: false });
+  if (!pre.ok) {
+    return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(pre.error));
+  }
   audioNormalizerService.startAnalysis(id, track, filePath, {
     userId: getSessionUserId(req),
   });
@@ -396,28 +495,6 @@ router.get('/:id/download', (req, res) => {
   const ext = path.extname(track.filename).replace('.', '') || 'mp3';
   const downloadName = safeDownloadName(track.title, ext);
   res.download(filePath, downloadName);
-});
-
-// POST /audio/:id/analyze-ai -> Run AI-based analysis on the track
-router.post('/:id/analyze-ai', async (req, res) => {
-  const { db } = require('../db');
-  const track = audioManager.get(req.params.id);
-  if (!track) return res.status(404).json({ ok: false, error: 'Track tidak ditemukan' });
-
-  const filePath = audioManager.getFilePath(track.id);
-  if (!filePath) return res.status(404).json({ ok: false, error: 'File audio fisik tidak ditemukan' });
-
-  try {
-    const analysis = await aiService.analyzeTrack(filePath, track.title);
-    
-    // Save to DB
-    db.prepare('UPDATE audio_tracks SET ai_analysis=? WHERE id=?').run(JSON.stringify(analysis), track.id);
-    
-    res.json({ ok: true, analysis });
-  } catch (err) {
-    console.error('AI Analysis Error:', redactErrorMessage(err));
-    res.status(500).json({ ok: false, error: redactErrorMessage(err) || 'Gagal menjalankan analisis AI' });
-  }
 });
 
 module.exports = router;

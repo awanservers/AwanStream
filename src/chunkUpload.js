@@ -6,6 +6,7 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const assetGuard = require('./assetGuard');
 
 const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
 const chunksBaseDir = path.join(uploadDir, 'chunks');
@@ -50,8 +51,18 @@ function writeMeta(session) {
   }
 }
 
+// Exact byte size chunk `chunkIndex` must have: full CHUNK_SIZE for
+// every chunk except the last, which holds the remainder.
+function expectedChunkSize(fileSize, chunkIndex) {
+  const start = chunkIndex * CHUNK_SIZE;
+  return Math.min(CHUNK_SIZE, fileSize - start);
+}
+
 // Scan a chunk directory and return Set of received chunk indices.
-function scanReceivedChunks(uploadId) {
+// When the session meta is known, chunks with the wrong size (truncated
+// write, corrupt resume) do NOT count as received, so resume re-uploads
+// them instead of finalizing a corrupt file.
+function scanReceivedChunks(uploadId, meta) {
   const dir = path.join(chunksBaseDir, uploadId);
   const received = new Set();
   if (!fs.existsSync(dir)) return received;
@@ -59,7 +70,15 @@ function scanReceivedChunks(uploadId) {
   try { files = fs.readdirSync(dir); } catch (_) { return received; }
   for (const f of files) {
     const m = /^chunk_(\d{6})$/.exec(f);
-    if (m) received.add(Number(m[1]));
+    if (!m) continue;
+    const index = Number(m[1]);
+    if (meta && Number.isFinite(meta.fileSize) && Number.isFinite(meta.totalChunks)) {
+      if (index >= meta.totalChunks) continue;
+      try {
+        if (fs.statSync(path.join(dir, f)).size !== expectedChunkSize(meta.fileSize, index)) continue;
+      } catch (_) { continue; }
+    }
+    received.add(index);
   }
   return received;
 }
@@ -71,6 +90,9 @@ function scanReceivedChunks(uploadId) {
  * @returns {{ uploadId, chunkSize, totalChunks }}
  */
 function initSession(filename, fileSize) {
+  if (!filename || !Number.isInteger(fileSize) || fileSize <= 0) {
+    throw new Error('filename and a positive integer fileSize are required');
+  }
   const uploadId = crypto.randomBytes(16).toString('hex');
   const totalChunks = Math.ceil(fileSize / CHUNK_SIZE);
   const chunkDir = path.join(chunksBaseDir, uploadId);
@@ -114,10 +136,16 @@ function getSession(uploadId) {
     }
     session = {
       ...meta,
-      receivedChunks: scanReceivedChunks(uploadId),
+      receivedChunks: scanReceivedChunks(uploadId, meta),
       lastActivity: Date.now(),
     };
     sessions.set(uploadId, session);
+  } else {
+    // Re-scan disk: a chunk file deleted/corrupted behind our back
+    // must drop out of the received set, otherwise a "complete"
+    // session is stuck — resume offers finalize-only, finalize fails
+    // on the missing chunk, and nothing ever re-uploads it.
+    session.receivedChunks = scanReceivedChunks(uploadId, session);
   }
   return {
     uploadId: session.uploadId,
@@ -148,8 +176,16 @@ function saveChunk(uploadId, chunkIndex, data) {
     if (!info) throw new Error('Upload session not found');
     session = sessions.get(uploadId);
   }
-  if (chunkIndex < 0 || chunkIndex >= session.totalChunks) {
+  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= session.totalChunks) {
     throw new Error(`Invalid chunk index ${chunkIndex} (total: ${session.totalChunks})`);
+  }
+  // Exact-size validation before touching disk: a short/long chunk is
+  // rejected and never overwrites a previously good chunk, so the
+  // merged file can only ever be the declared size.
+  const expected = expectedChunkSize(session.fileSize, chunkIndex);
+  if (!Buffer.isBuffer(data) || data.length !== expected) {
+    throw new Error(
+      `Invalid chunk size for chunk ${chunkIndex}: got ${data ? data.length : 0}, expected ${expected}`);
   }
 
   const chunkPath = path.join(chunksBaseDir, uploadId, `chunk_${String(chunkIndex).padStart(6, '0')}`);
@@ -167,53 +203,70 @@ function saveChunk(uploadId, chunkIndex, data) {
 }
 
 /**
- * Merge all chunks into the final file (streaming, memory-safe).
+ * Merge all chunks into the final file.
+ *
+ * Chunks/session are deliberately NOT cleaned up here: the caller
+ * deletes them via cleanup() only after the DB row exists. If merging
+ * or the caller's insert fails, the partial merged file is removed
+ * and the complete chunk set survives, so finalize can simply be
+ * retried (resume) instead of re-uploading gigabytes.
+ *
  * @param {string} uploadId
  * @returns {{ filename, filePath, fileSize }}
  */
 function finalize(uploadId) {
   assertValidUploadId(uploadId);
-  const session = sessions.get(uploadId);
-  if (!session) throw new Error('Upload session not found');
+  let session = sessions.get(uploadId);
+  if (!session) {
+    // Reconstruct from disk (finalize right after a restart, before
+    // any /status call) — same fallback saveChunk already had.
+    const info = getSession(uploadId);
+    if (!info) throw new Error('Upload session not found');
+    session = sessions.get(uploadId);
+  }
   if (session.receivedChunks.size !== session.totalChunks) {
     throw new Error(`Missing chunks: got ${session.receivedChunks.size}/${session.totalChunks}`);
   }
 
-  const safe = session.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const finalName = `${Date.now()}_${safe}`;
+  const finalName = assetGuard.reserveUniqueFilename(uploadDir, session.filename);
   const finalPath = path.join(uploadDir, finalName);
   const chunkDir = path.join(chunksBaseDir, uploadId);
 
-  // Stream chunks sequentially via fd to avoid loading any full chunk into a
-  // long-lived buffer beyond a single read at a time. fs.copyFileSync would
-  // overwrite, so we open once for write and append each chunk.
-  const fdOut = fs.openSync(finalPath, 'w');
   try {
-    for (let i = 0; i < session.totalChunks; i++) {
-      const chunkPath = path.join(chunkDir, `chunk_${String(i).padStart(6, '0')}`);
-      if (!fs.existsSync(chunkPath)) {
-        throw new Error(`Chunk file missing on disk: ${i}`);
+    const fdOut = fs.openSync(finalPath, 'w');
+    try {
+      for (let i = 0; i < session.totalChunks; i++) {
+        const chunkPath = path.join(chunkDir, `chunk_${String(i).padStart(6, '0')}`);
+        if (!fs.existsSync(chunkPath)) {
+          // Drop it from the received set so resume re-uploads it
+          // instead of retrying a finalize that can never succeed.
+          session.receivedChunks.delete(i);
+          throw new Error(`Chunk file missing on disk: ${i}`);
+        }
+        const data = fs.readFileSync(chunkPath);
+        const expected = expectedChunkSize(session.fileSize, i);
+        if (data.length !== expected) {
+          // Drop it from the received set so resume re-uploads it.
+          session.receivedChunks.delete(i);
+          throw new Error(`Chunk ${i} has wrong size: got ${data.length}, expected ${expected}`);
+        }
+        fs.writeSync(fdOut, data);
       }
-      const data = fs.readFileSync(chunkPath);
-      fs.writeSync(fdOut, data);
+    } finally {
+      fs.closeSync(fdOut);
     }
-  } finally {
-    fs.closeSync(fdOut);
-  }
 
-  const stat = fs.statSync(finalPath);
-
-  // Sanity check: merged size should match declared file size (off-by-one
-  // tolerable for last chunk). If wildly off, the upload is corrupt.
-  if (Math.abs(stat.size - session.fileSize) > 1024) {
+    const stat = fs.statSync(finalPath);
+    if (stat.size !== session.fileSize) {
+      throw new Error(`Size mismatch: merged=${stat.size}, expected=${session.fileSize}`);
+    }
+    return { filename: finalName, filePath: finalPath, fileSize: stat.size };
+  } catch (err) {
+    // Partial merged file never survives a failed finalize; the
+    // chunks do, so the upload stays resumable.
     try { fs.unlinkSync(finalPath); } catch (_) {}
-    throw new Error(`Size mismatch: merged=${stat.size}, expected=${session.fileSize}`);
+    throw err;
   }
-
-  // Cleanup chunks.
-  cleanup(uploadId);
-
-  return { filename: finalName, filePath: finalPath, fileSize: stat.size };
 }
 
 /**
@@ -223,7 +276,8 @@ function cleanup(uploadId) {
   if (!isValidUploadId(uploadId)) return;
   const chunkDir = path.join(chunksBaseDir, uploadId);
   if (fs.existsSync(chunkDir)) {
-    const files = fs.readdirSync(chunkDir);
+    let files = [];
+    try { files = fs.readdirSync(chunkDir); } catch (_) {}
     for (const f of files) {
       try { fs.unlinkSync(path.join(chunkDir, f)); } catch (_) {}
     }
@@ -283,7 +337,7 @@ function reconcileOnBoot() {
       if (meta.uploadId !== dir || !meta.filename || !meta.fileSize || !meta.totalChunks) continue;
       sessions.set(meta.uploadId, {
         ...meta,
-        receivedChunks: scanReceivedChunks(meta.uploadId),
+        receivedChunks: scanReceivedChunks(meta.uploadId, meta),
       });
       restored++;
     } catch (_) { /* corrupt meta — skip */ }
@@ -299,6 +353,7 @@ setInterval(cleanupStale, 60 * 60 * 1000).unref();
 
 module.exports = {
   CHUNK_SIZE,
+  expectedChunkSize,
   isValidUploadId,
   initSession,
   getSession,

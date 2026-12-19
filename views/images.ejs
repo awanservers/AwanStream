@@ -174,6 +174,7 @@
         <div class="asset-card-body">
           <h3 class="asset-card-title" title="<%= img.title %>"><%= img.title %></h3>
           <% if (metaParts.length) { %><p class="asset-card-meta"><%= metaParts.join(' · ') %></p><% } %>
+          <% if (img.usage_thumbnail_count > 0) { %><span class="asset-usage-badge" title="Gambar ini dipakai grup thumbnail, hati-hati sebelum menghapus">Dipakai di <%= img.usage_thumbnail_count %> grup thumbnail</span><% } %>
           <div class="asset-card-actions">
             <button type="button" class="asset-act" data-open-modal="image-preview" data-image-src="/images/<%= img.id %>/file" data-image-title="<%= img.title %>" data-image-meta="<%= metaParts.join(' · ') %>" title="Lihat gambar" aria-label="Lihat <%= img.title %>">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -223,6 +224,7 @@
             <td>
               <div style="font-weight:600;color:#fff"><%= img.title %></div>
               <div style="font-size:0.75rem;color:#94a3b8"><%= img.filename %></div>
+              <% if (img.usage_thumbnail_count > 0) { %><span class="asset-usage-badge" title="Gambar ini dipakai grup thumbnail, hati-hati sebelum menghapus">Dipakai di <%= img.usage_thumbnail_count %> grup thumbnail</span><% } %>
             </td>
             <td><span class="badge" style="background:#182438;border:1px solid #23344d"><%= dimStr %></span></td>
             <td><%= sizeMb %></td>
@@ -363,7 +365,7 @@
       </div>
       <h3 style="color:#f8fafc; font-size: 1.05rem; margin-bottom: 0.4rem; font-weight: 600;">Import dari Google Drive</h3>
       <p class="muted small" style="margin-bottom: 1.25rem; line-height: 1.5;">Masukkan link Google Drive publik file gambar untuk diunduh langsung ke server AwanStream.</p>
-      <form method="POST" action="/images/import-url" style="text-align: left;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
+      <form method="POST" action="/images/import-url" data-import-form style="text-align: left;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
         <% if (_folderFilter) { %><input type="hidden" name="folder_id" value="<%= _folderFilter %>" /><% } %>
         <label style="font-size: 0.85rem; color: #94a3b8; display: block; margin-bottom: 0.4rem; font-weight: 500;">Link Google Drive / URL Gambar</label>
         <input type="url" name="url" placeholder="https://drive.google.com/file/d/..." required style="width: 100%; height: 40px; border-radius: 8px; background: #0b1322; border: 1px solid rgba(255,255,255,0.12); color: #fff; padding: 0 0.85rem; margin-bottom: 1rem; outline: none; font-size: 0.9rem;" />
@@ -374,6 +376,7 @@
 </dialog>
 
 <script src="/js/bulk-upload.js?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>"></script>
+<script src="/js/import-url.js?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>"></script>
 <script>
 // Escape user-controlled text before interpolating it into innerHTML /
 // SweetAlert `html:` strings. Titles/names come from the DB (possibly set by

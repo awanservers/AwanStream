@@ -42,6 +42,7 @@ audioManager.reconcileOnBoot();
 youtubeManager.reconcileOnBoot();
 youtubeUploader.reconcileOnBoot();
 chunkUpload.reconcileOnBoot();
+if (imageRoutes.reconcileOnBoot) imageRoutes.reconcileOnBoot();
 scheduler.start();
 
 const app = express();

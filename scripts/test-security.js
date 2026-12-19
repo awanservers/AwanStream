@@ -131,23 +131,17 @@ ok('/api/events is behind requireAuth', () => {
     'cookie substring check must be gone');
 });
 
-// --- 6. AI base URL SSRF + key handling --------------------------------------
-ok('AI base URL must be public https', () => {
-  const { validateAiBaseUrl } = require('../src/aiService');
-  for (const u of ['http://example.com', 'https://127.0.0.1', 'https://169.254.169.254',
-    'https://100.64.0.1', 'https://foo.arpa', 'https://user:pass@example.com',
-    'https://example.com/?key=x']) {
-    assert.throws(() => validateAiBaseUrl(u), undefined, u);
-  }
-  assert.ok(validateAiBaseUrl('https://generativelanguage.googleapis.com'));
-});
-
-ok('AI API key is not rendered into profile HTML', () => {
+// --- 6. Fitur AI sudah dihapus tuntas ---------------------------------------
+ok('AI feature is fully removed (service, endpoints, settings UI)', () => {
+  assert.ok(!fs.existsSync(path.join(__dirname, '..', 'src', 'aiService.js')),
+    'src/aiService.js must stay deleted');
+  const profile = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'profile.js'), 'utf8');
+  const audio = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'audio.js'), 'utf8');
   const view = fs.readFileSync(path.join(__dirname, '..', 'views', 'profile.ejs'), 'utf8');
-  assert.ok(!view.includes('ai_api_key %>') && !view.includes('settings.ai_api_key'),
-    'profile view must not echo the stored key');
-  const svc = fs.readFileSync(path.join(__dirname, '..', 'src', 'aiService.js'), 'utf8');
-  assert.ok(!svc.includes('?key='), 'Gemini key must travel in a header, not the URL');
+  for (const [name, src] of [['profile route', profile], ['audio route', audio], ['profile view', view]]) {
+    assert.ok(!/aiService|ai-settings|test-ai|analyze-ai|ai_api_key|aiSettings/.test(src),
+      name + ' must not reference the removed AI feature');
+  }
 });
 
 // --- 7. RTMP target scheme ----------------------------------------------------
