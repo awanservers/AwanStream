@@ -80,10 +80,14 @@ async function main() {
   // 3. Untouched advance still starts the next video.
   const normal = makePlaylistStream('normal');
   assert.strictEqual(streamManager.advancePlaylist(normal), true);
+  // File tes bukan video asli, ffmpeg bisa mati sebelum polling melihat
+  // running di runner lambat. Bukti advance jalan: video_id pindah ke item
+  // berikutnya (atau sempat running).
   let started = false;
   for (let i = 0; i < 200 && !started; i++) {
     await sleep(50);
-    started = streamManager.isRunning(normal.id);
+    const row = db.prepare('SELECT video_id FROM streams WHERE id=?').get(normal.id);
+    started = streamManager.isRunning(normal.id) || (row && row.video_id !== normal.video_id);
   }
   assert.strictEqual(started, true, 'normal playlist advance did not start next video');
   streamManager.stopStream(normal.id);
