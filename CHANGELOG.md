@@ -9,6 +9,17 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.27] - 2026-12-19
+
+- Perbaikan kritis+mayor stream/jadwal hasil QA 2026-12-18: pause/delete jadwal menghentikan live, race stop-start, overlay, retry, redaksi log, zombie jadwal, edit jadwal sungguhan, validasi jam/durasi, mode playlist per-stream.
+
+### Fixed
+- Mesin stream: restart cepat sesudah Stop tidak lagi dirusak proses ffmpeg lama (start menunggu proses lama benar-benar mati, exit lama tidak menulis sesi baru, termasuk muxing); timer perpindahan playlist tidak lagi menimpa start manual atau macet sesudah edit; audio overlay mode replace / video tanpa audio kini berhenti saat video selesai; ffmpeg gagal dijalankan tidak lagi macet berstatus running; start manual yang gagal tidak membatalkan retry yang menunggu; jatah retry pulih sesudah start manual dan sesudah sesi berjalan sehat 5 menit; shuffle menghormati loop playlist mati; stream key tidak bocor di log walau terpotong antar-chunk atau key lama sesudah rotasi; error file log tidak lagi menjatuhkan aplikasi.
+- Mode playlist (Urut/Acak/Tanpa Loop) kini milik stream masing-masing, bukan mengubah playlist bersama yang dipakai stream lain; stream lama tetap mengikuti pengaturan playlistnya. Checkbox "Loop playlist" yang sebelumnya tidak berpengaruh saat membuat stream dan justru mengunci video pertama sesudah edit stream diganti pilihan mode yang sama di form buat/edit.
+- RTMP URL yang berisi kredensial (`user:pass@host` atau `?token=...`) kini ditolak saat membuat/mengedit stream dan jadwal — stream key tetap di kolomnya sendiri — dan kredensial lama tidak lagi tampil di halaman panel maupun log stream.
+- Playlist judul/thumbnail tidak bisa lagi dipasang sebagai sumber stream (dan sebaliknya) lewat kiriman form langsung; tipe playlist divalidasi di server saat buat/edit stream.
+- Pause/Delete/Cancel jadwal yang sedang live kini benar-benar menghentikan stream (sebelumnya hanya baris jadwal yang berubah dan RTMP terus jalan tanpa batas). Jadwal pending yang jendelanya terlewat ditutup/dimajukan ke occurrence berikutnya, tidak lagi nyangkut zombie. Dua jadwal aktif tidak bisa lagi tumpang tindih pada stream atau stream key yang sama; duplikat jadwal dibuat dalam keadaan pause karena key-nya sama persis, dan resume/duplicate jadwal sekali jalan yang sudah lewat ditolak. TZ tidak valid tidak lagi menjatuhkan proses (fallback Asia/Jakarta), konversi jam menangani DST (gap digeser maju, jam ambigu mengambil occurrence pertama), dan jam kartu sekali jalan memakai zona aplikasi. Tombol Edit jadwal kini edit sungguhan (sebelumnya membuka modal baru kosong); pola cepat/subset playlist ditampilkan nonaktif "Belum Tersedia" karena belum diterapkan. Jam mulai kosong tidak lagi diam-diam jadi 06:00, jam stop kosong mode Tetap dan durasi 0/negatif/lebih dari 7 hari ditolak dengan pesan jelas.
+
 ## [0.2.26] - 2026-12-18
 
 ## [0.2.25] - 2026-12-17

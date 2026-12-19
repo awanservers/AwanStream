@@ -156,7 +156,13 @@
             <div class="live-meta-row live-meta-detail">
               <span class="live-detail-label">Mode:</span>
               <span class="live-detail-value live-mode-val">
-                <%= s.loop_video ? 'Setiap Hari · Loop' : 'Sekali Putar' %>
+                <% if (s.playlist_id) { %>
+                  <% const effShuffle = (s.playlist_shuffle !== null && s.playlist_shuffle !== undefined) ? s.playlist_shuffle : s.pl_shuffle; %>
+                  <% const effLoop = (s.playlist_loop !== null && s.playlist_loop !== undefined) ? s.playlist_loop : s.pl_loop_playlist; %>
+                  <%= effShuffle ? 'Playlist · Acak' : (effLoop ? 'Playlist · Loop' : 'Playlist · Tanpa Loop') %>
+                <% } else { %>
+                  <%= s.loop_video ? 'Setiap Hari · Loop' : 'Sekali Putar' %>
+                <% } %>
               </span>
             </div>
 

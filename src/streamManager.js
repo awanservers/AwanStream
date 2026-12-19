@@ -10,6 +10,7 @@ const { createHealthMonitor } = require('./stream/healthMonitor');
 const { cleanupStreamEntry, createMuxingEngine } = require('./stream/muxingEngine');
 const { terminateProcess } = require('./processUtils');
 const { decryptSecret } = require('./secretBox');
+const { effectivePlaylistMode } = require('./playlistMode');
 
 const logsDir = path.join(__dirname, '..', 'logs');
 const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
@@ -21,14 +22,25 @@ const retryCount = new Map();       // streamId -> number
 const retryTimers = new Map();      // streamId -> Timeout
 const retryStopped = new Set();     // streamIds where user explicitly stopped (no retry)
 const advanceTimers = new Map();    // streamId -> Timeout for the next playlist video
+const generations = new Map();      // streamId -> session generation (stop/start race guard)
+const terminating = new Map();      // streamId -> Promise settling when the old ffmpeg is dead
+const shufflePlayed = new Map();    // streamId -> Set of videoIds played in this shuffle cycle
 
 const state = {
   running,
   retryCount,
   retryTimers,
   retryStopped,
+  generations,
   isShuttingDown: false,
 };
+
+function bumpGeneration(streamId) {
+  const id = Number(streamId);
+  const gen = (generations.get(id) || 0) + 1;
+  generations.set(id, gen);
+  return gen;
+}
 
 // Only rtmp:// or rtmps:// targets may reach ffmpeg. Anything else
 // (local path, file:, tcp:, http:) would make ffmpeg write to disk or
@@ -70,6 +82,7 @@ const retryPolicy = createRetryPolicy({
   state,
   saveHistory,
   startStream: (...args) => startStream(...args),
+  stableRunMs: process.env.AWANSTREAM_RETRY_STABLE_MS,
 });
 const {
   shouldRetry,
@@ -78,6 +91,8 @@ const {
   markStopped,
   clearStopped,
   resetRetryCount,
+  beginManualStart,
+  noteStableRun,
 } = retryPolicy;
 
 const healthMonitor = createHealthMonitor({
@@ -85,6 +100,7 @@ const healthMonitor = createHealthMonitor({
   logsDir,
   state,
   cleanupStreamEntry,
+  noteStableRun,
 });
 const {
   updateActivity,
@@ -105,17 +121,85 @@ const muxingEngine = createMuxingEngine({
 });
 const { startMuxingStream } = muxingEngine;
 
-function startStream(stream, videoPath, audioPath) {
+// Stop -> start race: the previous ffmpeg may still be terminating
+// (SIGTERM sent, SIGKILL escalation pending). Starting a second push
+// to the same RTMP key immediately would race it, and the old
+// process's exit handler could then write over the new session.
+// Instead park a placeholder entry (isRunning stays true, edit stays
+// blocked) and spawn for real once the old process is dead. A stop in
+// the meantime replaces the placeholder, which cancels the deferred
+// start via the identity check.
+function deferStartUntilTerminated(stream, videoPath, audioPath, opts) {
+  const generation = bumpGeneration(stream.id);
+  const placeholder = {
+    process: null,
+    logStream: null,
+    lastActivity: Date.now(),
+    startedAt: Date.now(),
+    generation,
+    pendingStart: true,
+  };
+  running.set(stream.id, placeholder);
+  // This start supersedes the stop that is still terminating: clear
+  // the stopped flag now (a stop during the wait re-marks it and also
+  // replaces the placeholder, cancelling the deferred start).
+  clearStopped(stream.id);
+  db.prepare(`UPDATE streams
+    SET status='running', started_at=CURRENT_TIMESTAMP, stopped_at=NULL, last_error=NULL
+    WHERE id=?`).run(stream.id);
+  const wait = terminating.get(stream.id) || Promise.resolve();
+  wait.then(() => {
+    if (running.get(stream.id) !== placeholder) return;
+    running.delete(stream.id);
+    if (state.isShuttingDown || retryStopped.has(stream.id)) return;
+    const fresh = db.prepare('SELECT * FROM streams WHERE id=?').get(stream.id);
+    if (!fresh || fresh.status !== 'running') return;
+    // Re-resolve paths from the fresh row in case it was edited while
+    // the old process was dying.
+    let freshVideoPath = videoPath;
+    const video = db.prepare('SELECT filename FROM videos WHERE id=?').get(fresh.video_id);
+    if (video) freshVideoPath = path.join(uploadDir, video.filename);
+    let freshAudioPath = null;
+    if (fresh.audio_id) {
+      try { freshAudioPath = require('./audioManager').getFilePath(fresh.audio_id); } catch (_) {}
+    }
+    try {
+      startStream(fresh, freshVideoPath, freshAudioPath, { ...opts, afterTerminate: true });
+    } catch (e) {
+      if (!running.has(stream.id)) {
+        db.prepare(`UPDATE streams
+          SET status='error', stopped_at=CURRENT_TIMESTAMP, last_error=?
+          WHERE id=?`).run('Start failed: ' + e.message, stream.id);
+        const fullStream = db.prepare('SELECT * FROM streams WHERE id=?').get(stream.id);
+        if (fullStream) saveHistory(fullStream, 'error', 'Start failed: ' + e.message);
+      }
+    }
+  });
+}
+
+function startStream(stream, videoPath, audioPath, opts = {}) {
   if (state.isShuttingDown) {
     throw new Error('StreamManager is shutting down');
   }
   if (running.has(stream.id)) {
     throw new Error('Stream already running');
   }
+  // Validate everything that can fail BEFORE clearing retry state: a
+  // failed manual start must not cancel a pending retry and leave the
+  // stream stuck at status='running' with no process and no timer.
+  const target = buildRtmpTarget(stream.rtmp_url, stream.stream_key);
   if (stream.playlist_id) {
     const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(stream.playlist_id);
     if (playlist && playlist.type === 'muxing') {
-      return startMuxingStream(stream, playlist);
+      if (!opts.afterTerminate && terminating.has(stream.id)) {
+        return deferStartUntilTerminated(stream, videoPath, audioPath, opts);
+      }
+      const generation = (generations.get(stream.id) || 0) + 1;
+      return startMuxingStream(stream, playlist, {
+        ...opts,
+        generation,
+        commitGeneration: () => generations.set(stream.id, generation),
+      });
     }
   }
   if (!fs.existsSync(videoPath)) {
@@ -124,11 +208,13 @@ function startStream(stream, videoPath, audioPath) {
   if (audioPath && !fs.existsSync(audioPath)) {
     throw new Error('Audio overlay file not found: ' + audioPath);
   }
-
-  // Clear retry-stopped flag on fresh manual start.
-  clearStopped(stream.id);
-
-  const target = buildRtmpTarget(stream.rtmp_url, stream.stream_key);
+  if (!opts.afterTerminate && terminating.has(stream.id)) {
+    return deferStartUntilTerminated(stream, videoPath, audioPath, opts);
+  }
+  if (!opts.fromRetry && !opts.fromAdvance) {
+    // Fresh session: shuffle cycle starts over.
+    shufflePlayed.delete(stream.id);
+  }
   const args = [
     '-hide_banner',
     // `info` level supaya FFmpeg print stats periodically ke stderr (bitrate, speed, dll).
@@ -185,11 +271,15 @@ function startStream(stream, videoPath, audioPath) {
       );
     } else {
       // Video has no audio or mode is 'replace' → use overlay audio directly at configured volume.
+      // The overlay input loops forever (-stream_loop -1), so without
+      // -shortest ffmpeg would keep encoding audio long after the
+      // (finite) video ended and the stream would never finish/advance.
       args.push(
         '-filter_complex',
         `[1:a]volume=${vol}[aout]`,
         '-map', '0:v:0',
         '-map', '[aout]',
+        '-shortest',
       );
     }
   } else {
@@ -248,7 +338,19 @@ function startStream(stream, videoPath, audioPath) {
   const safeArgs = args.map((a) => redact(a, decryptSecret(stream.stream_key)));
   safeLog.write(`\n=== ${new Date().toISOString()} starting ffmpeg ${safeArgs.join(' ')}\n`);
 
-  const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  let proc;
+  try {
+    proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e) {
+    safeLog.write(`\n=== spawn failed: ${e.message}\n`);
+    safeLog.end();
+    throw e;
+  }
+  // Spawn succeeded: now it is safe to cancel a pending retry (a fresh
+  // manual start also resets the retry budget).
+  if (opts.fromRetry || opts.fromAdvance) clearStopped(stream.id);
+  else beginManualStart(stream.id);
+  const generation = bumpGeneration(stream.id);
   proc.stdout.on('data', (c) => {
     safeLog.write(c);
     updateActivity(stream.id);
@@ -262,27 +364,43 @@ function startStream(stream, videoPath, audioPath) {
     SET status='running', started_at=CURRENT_TIMESTAMP, stopped_at=NULL, last_error=NULL
     WHERE id=?`).run(stream.id);
 
-  const stdEntry = { process: proc, logStream: safeLog, lastActivity: Date.now() };
+  const stdEntry = {
+    process: proc,
+    logStream: safeLog,
+    lastActivity: Date.now(),
+    startedAt: Date.now(),
+    generation,
+  };
   running.set(stream.id, stdEntry);
 
-  proc.on('exit', (code, signal) => {
-    safeLog.write(`\n=== ${new Date().toISOString()} ffmpeg exit code=${code} signal=${signal}\n`);
+  let done = false;
+  const onDone = (code, signal, spawnErr) => {
+    if (done) return;
+    done = true;
+    safeLog.write(`\n=== ${new Date().toISOString()} ffmpeg exit code=${code} signal=${signal}${spawnErr ? ` spawnError=${spawnErr.message}` : ''}\n`);
     safeLog.end();
-    if (running.get(stream.id) === stdEntry) {
-      running.delete(stream.id);
+    if (running.get(stream.id) !== stdEntry) {
+      // Stop -> start race: this process belongs to a superseded
+      // session. Its exit must not touch the new session's DB row,
+      // history, playlist advance, or retry state.
+      return;
     }
+    running.delete(stream.id);
     const info = db.prepare('SELECT status FROM streams WHERE id=?').get(stream.id);
 
     // If the user stopped it we already set status to idle; only overwrite when still marked running.
     if (info && info.status === 'running') {
-      const failed = code !== 0 && signal !== 'SIGTERM';
+      const failed = !!spawnErr || (code !== 0 && signal !== 'SIGTERM');
       if (failed) {
+        noteStableRun(stream.id, stdEntry.startedAt);
         // Check if we should auto-retry.
         if (!retryStopped.has(stream.id) && shouldRetry(stream.id)) {
-          scheduleRetry(stream, videoPath, code);
+          scheduleRetry(stream, videoPath, spawnErr ? spawnErr.message : code);
         } else {
           // Max retries reached or user stopped — mark as error.
-          const errMsg = `ffmpeg exited with code ${code}`;
+          const errMsg = spawnErr
+            ? `ffmpeg gagal dijalankan: ${spawnErr.message}`
+            : `ffmpeg exited with code ${code}`;
           db.prepare(`UPDATE streams
             SET status='error', stopped_at=CURRENT_TIMESTAMP, last_error=?
             WHERE id=?`).run(errMsg, stream.id);
@@ -304,16 +422,20 @@ function startStream(stream, videoPath, audioPath) {
         resetRetryCount(stream.id);
       }
     }
-  });
-
-  proc.on('error', (err) => {
-    safeLog.write(`\n=== spawn error: ${err.message}\n`);
-  });
+  };
+  proc.on('exit', (code, signal) => onDone(code, signal, null));
+  // Spawn failure (e.g. ffmpeg missing from PATH) fires 'error' and
+  // may never fire 'exit'; without this the stream stayed 'running'
+  // forever with a dead entry in the running map.
+  proc.on('error', (err) => onDone(null, null, err));
 }
 
 function stopStream(streamId) {
   const id = Number(streamId);
   const entry = running.get(id);
+  // Invalidate every timer/exit handler captured by the old session.
+  bumpGeneration(id);
+  shufflePlayed.delete(id);
   // Mark as user-stopped so retry logic won't kick in.
   markStopped(id);
   // A playlist video may have just ended and scheduled the next one;
@@ -329,16 +451,25 @@ function stopStream(streamId) {
   db.prepare(`UPDATE streams
     SET status='idle', stopped_at=CURRENT_TIMESTAMP
     WHERE id=?`).run(id);
-  if (stream) saveHistory(stream, 'completed', null);
+  // Only a session that was actually running earns a history row;
+  // a double-stop must not duplicate it.
+  if (stream && stream.status === 'running') saveHistory(stream, 'completed', null);
   if (!entry) return false;
   cleanupStreamEntry(entry);
   running.delete(id);
   // terminateProcess escalates SIGTERM -> SIGKILL based on exitCode/signalCode.
   // The old hand-rolled timer checked !process.killed, which is always false
   // once SIGTERM has been sent, so a hung ffmpeg was never force-killed and
-  // Stop left it pushing RTMP as an orphan.
+  // Stop left it pushing RTMP as an orphan. The promise is tracked so
+  // an immediate re-start waits for this process to actually die
+  // instead of racing it (see deferStartUntilTerminated).
   if (entry.process) {
-    terminateProcess(entry.process, { sigtermTimeout: 1000, sigkillTimeout: 1000 }).catch(() => {});
+    const wait = terminateProcess(entry.process, { sigtermTimeout: 1000, sigkillTimeout: 1000 })
+      .catch(() => {});
+    terminating.set(id, wait);
+    wait.then(() => {
+      if (terminating.get(id) === wait) terminating.delete(id);
+    });
   }
   return true;
 }
@@ -359,6 +490,7 @@ function getStreamRuntimeInfo(streamId) {
     currentAudioIndex: entry.currentAudioIndex ?? -1,
     audioTransitions: entry.audioTransitions || 0,
     playedAudioIds: Array.isArray(entry.playedAudioIds) ? entry.playedAudioIds.slice() : [],
+    pendingStart: !!entry.pendingStart,
   };
 }
 
@@ -379,32 +511,51 @@ function advancePlaylist(stream) {
   const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(stream.playlist_id);
   if (!playlist) return false;
 
+  // Per-stream mode wins; NULL columns inherit the playlist's settings.
+  const modeRow = db.prepare('SELECT playlist_shuffle, playlist_loop FROM streams WHERE id=?').get(stream.id);
+  const mode = effectivePlaylistMode(modeRow || stream, playlist);
+
+  // Track which videos already played in this shuffle cycle so
+  // shuffle + loop off can actually finish, and shuffle + loop on
+  // plays every video once before repeating any.
+  let played = shufflePlayed.get(stream.id);
+  if (!played) {
+    played = new Set();
+    shufflePlayed.set(stream.id, played);
+  }
+  played.add(stream.video_id);
+
   // Find current video position.
   const currentIdx = items.findIndex(i => i.video_id === stream.video_id);
-  let nextIdx;
+  let nextItem;
 
-  if (playlist.shuffle) {
-    // Shuffle mode: pick a random video that isn't the current one.
-    if (items.length === 1) {
-      nextIdx = 0;
-    } else {
-      do {
-        nextIdx = Math.floor(Math.random() * items.length);
-      } while (nextIdx === currentIdx);
+  if (mode.shuffle) {
+    let candidates = items.filter(i => !played.has(i.video_id));
+    if (candidates.length === 0) {
+      if (!mode.loop) {
+        shufflePlayed.delete(stream.id);
+        return false; // every video played once, loop off: finished
+      }
+      played = new Set([stream.video_id]);
+      shufflePlayed.set(stream.id, played);
+      candidates = items.filter(i => i.video_id !== stream.video_id);
+      if (candidates.length === 0) candidates = items; // single-item loop
     }
+    nextItem = candidates[Math.floor(Math.random() * candidates.length)];
   } else {
     // Sequential mode.
-    nextIdx = currentIdx + 1;
+    let nextIdx = currentIdx + 1;
     if (nextIdx >= items.length) {
-      if (playlist.loop_playlist) {
+      if (mode.loop) {
         nextIdx = 0; // wrap around
       } else {
+        shufflePlayed.delete(stream.id);
         return false; // playlist finished
       }
     }
+    nextItem = items[nextIdx];
   }
 
-  const nextItem = items[nextIdx];
   const videoPath = path.join(uploadDir, nextItem.filename);
 
   if (!fs.existsSync(videoPath)) return false;
@@ -415,27 +566,45 @@ function advancePlaylist(stream) {
   // Small delay to avoid rapid restart loops on error.
   const existingTimer = advanceTimers.get(stream.id);
   if (existingTimer) clearTimeout(existingTimer);
+  const generation = generations.get(stream.id);
   const timer = setTimeout(() => {
     advanceTimers.delete(stream.id);
-    // Re-check at fire time: the user may have stopped or deleted the
-    // stream during the delay. Starting anyway would resurrect a live
-    // session they explicitly ended (or orphan one with no DB row).
+    // Re-check at fire time: the user may have stopped, deleted, or
+    // manually restarted the stream during the delay. Starting anyway
+    // would resurrect a session they explicitly ended, orphan one
+    // with no DB row, or stamp 'error' over the manual session.
     if (state.isShuttingDown || retryStopped.has(stream.id)) return;
+    if (generations.get(stream.id) !== generation) return;
+    if (running.has(stream.id)) return;
     const freshStream = db.prepare('SELECT * FROM streams WHERE id=?').get(stream.id);
     if (!freshStream || freshStream.status !== 'running') return;
-    if (freshStream.playlist_id !== stream.playlist_id) return;
-    if (freshStream.video_id !== nextItem.video_id) return;
     try {
+      // The stream may have been edited during the delay (edit is
+      // allowed while no process is running). Honour the edited
+      // configuration instead of silently giving up and leaving the
+      // stream stuck at status='running' with nothing playing.
+      let startVideoPath = videoPath;
+      if (freshStream.playlist_id !== stream.playlist_id
+          || freshStream.video_id !== nextItem.video_id) {
+        const video = db.prepare('SELECT filename FROM videos WHERE id=?')
+          .get(freshStream.video_id);
+        if (!video) throw new Error('Video tidak ditemukan');
+        startVideoPath = path.join(uploadDir, video.filename);
+      }
       // Resolve audio overlay path if configured.
       let audioPath = null;
       if (freshStream.audio_id) {
         const audioManager = require('./audioManager');
         audioPath = audioManager.getFilePath(freshStream.audio_id);
       }
-      startStream(freshStream, videoPath, audioPath);
+      startStream(freshStream, startVideoPath, audioPath, { fromAdvance: true });
     } catch (e) {
-      db.prepare(`UPDATE streams SET status='error', last_error=? WHERE id=?`)
-        .run('Playlist advance failed: ' + e.message, stream.id);
+      if (!running.has(stream.id)) {
+        db.prepare(`UPDATE streams
+          SET status='error', stopped_at=CURRENT_TIMESTAMP, last_error=?
+          WHERE id=?`)
+          .run('Playlist advance failed: ' + e.message, stream.id);
+      }
     }
   }, 1000);
   advanceTimers.set(stream.id, timer);
@@ -461,6 +630,7 @@ async function shutdown() {
 
   for (const timer of advanceTimers.values()) clearTimeout(timer);
   advanceTimers.clear();
+  shufflePlayed.clear();
 
   const entries = Array.from(running.entries());
   await Promise.allSettled(entries.map(async ([streamId, entry]) => {

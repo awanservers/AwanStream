@@ -2,7 +2,19 @@
 // Handles daily repeat, specific weekday selection (repeat_days), date range bounds,
 // overnight (midnight crossing) streams, and timezone-aware deterministic calculations.
 
-const { parseLocalToUTC } = require('../timezone');
+const { parseLocalToUTC, safeTz } = require('../timezone');
+
+const MAX_DURATION_HOURS = 7 * 24; // sanity bound: one occurrence runs at most 7 days
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function isValidTime(v) { return TIME_RE.test(String(v || '')); }
+
+function isRealYmd(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || ''));
+  if (!m) return false;
+  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return dt.getUTCFullYear() === +m[1] && dt.getUTCMonth() === +m[2] - 1 && dt.getUTCDate() === +m[3];
+}
 
 /**
  * Extract local year, month, day in a given IANA timezone.
@@ -12,7 +24,7 @@ const { parseLocalToUTC } = require('../timezone');
  */
 function getLocalYMD(date, tz) {
   const dtf = new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz,
+    timeZone: safeTz(tz),
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -74,8 +86,8 @@ function parseRepeatDays(repeatDays) {
  * @returns {{ inRange: boolean, beforeStart: boolean, afterEnd: boolean }}
  */
 function checkDateRange(ymdStr, startRange, endRange) {
-  const validStart = startRange && /^\d{4}-\d{2}-\d{2}$/.test(startRange) ? startRange : null;
-  const validEnd = endRange && /^\d{4}-\d{2}-\d{2}$/.test(endRange) ? endRange : null;
+  const validStart = isRealYmd(startRange) ? startRange : null;
+  const validEnd = isRealYmd(endRange) ? endRange : null;
 
   if (validStart && ymdStr < validStart) {
     return { inRange: false, beforeStart: true, afterEnd: false };
@@ -109,20 +121,34 @@ function computeNextOccurrence(opts = {}) {
     return null; // One-time schedules do not recurringly advance
   }
 
-  const tz = opts.tz || process.env.TZ || 'Asia/Jakarta';
+  const tz = safeTz(opts.tz);
   const refDate = opts.refTime ? new Date(opts.refTime) : new Date();
   if (Number.isNaN(refDate.getTime())) {
     throw new Error('Invalid refTime provided to computeNextOccurrence');
   }
 
-  const timeStart = /^\d{2}:\d{2}$/.test(String(opts.dailyTimeStart || ''))
-    ? String(opts.dailyTimeStart)
-    : '06:00';
-  const timeStop = /^\d{2}:\d{2}$/.test(String(opts.dailyTimeStop || ''))
-    ? String(opts.dailyTimeStop)
-    : null;
+  // No silent defaults: a missing/invalid start time used to become 06:00
+  // and an invalid duration/stop became "runs forever". Callers validate
+  // with a user-facing message; the engine simply refuses (null).
+  if (!isValidTime(opts.dailyTimeStart)) return null;
+  const timeStart = String(opts.dailyTimeStart);
   const modeDuration = opts.modeDuration === 'duration' ? 'duration' : 'fixed';
-  const durationHours = Number(opts.durationHours) > 0 ? Number(opts.durationHours) : null;
+  let timeStop = null;
+  let durationHours = null;
+  if (modeDuration === 'duration') {
+    durationHours = Number(opts.durationHours);
+    if (!Number.isFinite(durationHours) || durationHours <= 0 || durationHours > MAX_DURATION_HOURS) {
+      return null;
+    }
+  } else if (opts.dailyTimeStop) {
+    if (!isValidTime(opts.dailyTimeStop)) return null;
+    timeStop = String(opts.dailyTimeStop);
+  }
+  // A malformed date bound must not be silently ignored.
+  if ((opts.dateRangeStart && !isRealYmd(opts.dateRangeStart)) ||
+      (opts.dateRangeEnd && !isRealYmd(opts.dateRangeEnd))) {
+    return null;
+  }
 
   const repeatDaysSet = parseRepeatDays(opts.repeatDays);
   // If scheduleType is 'days' and repeat_days is empty, there are no valid days
@@ -200,6 +226,9 @@ function computeNextOccurrence(opts = {}) {
 }
 
 module.exports = {
+  MAX_DURATION_HOURS,
+  isValidTime,
+  isRealYmd,
   getLocalYMD,
   getDayOfWeek,
   addDaysToYMD,

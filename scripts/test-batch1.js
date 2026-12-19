@@ -276,18 +276,30 @@ async function main() {
   let sc = db.prepare('SELECT * FROM schedules WHERE stream_id=?').get(row.id);
   check('schedule row stored (pending, once, UTC ISO)', sc && sc.status === 'pending' && sc.schedule_type === 'once' && /Z$/.test(sc.start_at), sc && sc.start_at);
 
+  // A garbage date bound is rejected explicitly (it used to be silently
+  // dropped to null, making the schedule start earlier than intended).
+  s0 = countStreams(); c0 = countSched();
+  r = await post('/schedules', [['name', 'Sched Daily Bad Date'], ['video_id', V], ['stream_key', 'dk-bad'],
+    ['schedule_type', 'daily'], ['daily_time_start', '06:00'], ['daily_time_stop', '07:00'],
+    ['date_range_start', 'garbage'], ['date_range_end', '2099-12-31']], cookie);
+  check('invalid date_range_start rejected, nothing written',
+    /error=/.test(r.location) && countStreams() === s0 && countSched() === c0, r.location);
+
   s0 = countStreams(); c0 = countSched();
   r = await post('/schedules', [['name', 'Sched Daily'], ['video_id', V], ['stream_key', 'dk-0001-0002-0003'],
     ['schedule_type', 'daily'], ['daily_time_start', '06:00'], ['daily_time_stop', '07:00'],
-    ['repeat_days', '1,2,x,9'], ['date_range_start', 'garbage'], ['date_range_end', '2099-12-31']], cookie);
+    ['repeat_days', '1,2,x,9'], ['date_range_end', '2099-12-31']], cookie);
   row = db.prepare("SELECT * FROM streams WHERE name='Sched Daily'").get();
   sc = row && db.prepare('SELECT * FROM schedules WHERE stream_id=?').get(row.id);
   check('daily schedule created', r.status === 302 && /notice=/.test(r.location) && sc && sc.schedule_type === 'daily', r.location);
   check('repeat_days sanitised to weekday digits', sc && sc.repeat_days === '1,2', sc && sc.repeat_days);
-  check('invalid date_range_start -> null, valid kept', sc && sc.date_range_start === null && sc.date_range_end === '2099-12-31');
+  check('empty date_range_start -> null, valid end kept', sc && sc.date_range_start === null && sc.date_range_end === '2099-12-31');
 
   s0 = countStreams(); c0 = countSched();
-  r = await post('/schedules', [['name', 'Sched Existing'], ['stream_id', idleId], ['schedule_type', 'once'], ['start_at', '2099-02-01T10:00']], cookie);
+  // Window ends before the seeded pending once (2099-01-01, manual stop) on
+  // the same stream, so it does not overlap; an overlapping window on the
+  // same stream/key is rejected (see test-scheduler-major.js).
+  r = await post('/schedules', [['name', 'Sched Existing'], ['stream_id', idleId], ['schedule_type', 'once'], ['start_at', '2098-12-01T10:00'], ['stop_at', '2098-12-01T12:00']], cookie);
   check('existing stream_id: only a schedule is added', r.status === 302 && /notice=/.test(r.location) && countStreams() === s0 && countSched() === c0 + 1, r.location);
   s0 = countStreams(); c0 = countSched();
   r = await post('/schedules', [['name', 'Ghost'], ['stream_id', 99999], ['schedule_type', 'once'], ['start_at', '2099-02-01T10:00']], cookie);

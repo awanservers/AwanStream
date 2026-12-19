@@ -6,34 +6,33 @@
 }) %>
 
 <%
-  function formatScheduleTime(isoStr) {
-    if (!isoStr) return '-';
+  // Card times are rendered in the APP timezone (route passes appTz), never
+  // the server process timezone.
+  const _appTz = (typeof appTz !== 'undefined' && appTz) ? appTz : 'Asia/Jakarta';
+  function _tzParts(isoStr) {
+    if (!isoStr) return null;
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return null;
     try {
-      const d = new Date(isoStr);
-      if (isNaN(d.getTime())) return '-';
-      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-      const day = String(d.getDate()).padStart(2, '0');
-      const month = months[d.getMonth()];
-      const year = d.getFullYear();
-      const hours = String(d.getHours()).padStart(2, '0');
-      const minutes = String(d.getMinutes()).padStart(2, '0');
-      return day + ' ' + month + ' ' + year + ', ' + hours + ':' + minutes;
-    } catch (_) {
-      return isoStr;
-    }
+      return new Intl.DateTimeFormat('en-GB', {
+        timeZone: _appTz, hourCycle: 'h23',
+        day: '2-digit', month: '2-digit', year: 'numeric',
+        hour: '2-digit', minute: '2-digit',
+      }).formatToParts(d).reduce((acc, part) => {
+        if (part.type !== 'literal') acc[part.type] = part.value;
+        return acc;
+      }, {});
+    } catch (_) { return null; }
   }
-
+  function formatScheduleTime(isoStr) {
+    const p = _tzParts(isoStr);
+    if (!p) return '-';
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+    return p.day + ' ' + months[Number(p.month) - 1] + ' ' + p.year + ', ' + p.hour + ':' + p.minute;
+  }
   function formatTimeOnly(isoStr) {
-    if (!isoStr) return '';
-    try {
-      const d = new Date(isoStr);
-      if (isNaN(d.getTime())) return '';
-      const hours = String(d.getHours()).padStart(2, '0');
-      const minutes = String(d.getMinutes()).padStart(2, '0');
-      return hours + ':' + minutes;
-    } catch (_) {
-      return '';
-    }
+    const p = _tzParts(isoStr);
+    return p ? (p.hour + ':' + p.minute) : '';
   }
 
   const _presets = (typeof presets !== 'undefined' && presets) ? presets : {
@@ -140,14 +139,18 @@
           const isDays = sc.schedule_type === 'days';
           const pillText = isDaily ? 'SETIAP HARI' : (isDays ? 'HARI TERTENTU' : 'SEKALI JALAN');
           const isPaused = sc.paused === 1;
-          const badgeText = isPaused ? 'JEDA' : (sc.status === 'started' ? 'LIVE' : 'MENUNGGU');
+          const badgeText = isPaused ? 'JEDA'
+            : (sc.status === 'started' ? 'LIVE'
+            : (sc.status === 'done' ? 'SELESAI'
+            : (sc.status === 'error' ? 'ERROR'
+            : (sc.status === 'cancelled' ? 'BATAL' : 'MENUNGGU'))));
           const modeText = sc.playlist_id ? 'Playlist' : (sc.stream_loop_video ? 'Loop' : 'Tanpa Loop');
           const startClock = sc.daily_time_start || formatTimeOnly(sc.start_at) || '-';
           const badgeClass = isPaused ? 'badge-paused' : (sc.status === 'started' ? 'badge-live' : '');
           
           let startTimeText = '-';
           if (isDaily) {
-            startTimeText = 'Setiap hari pukul ' + (sc.daily_time_start || formatTimeOnly(sc.start_at) || '06:00');
+            startTimeText = 'Setiap hari pukul ' + (sc.daily_time_start || formatTimeOnly(sc.start_at) || '-');
           } else {
             startTimeText = formatScheduleTime(sc.start_at);
           }
@@ -155,7 +158,7 @@
           let stopTimeText = 'Manual';
           if (sc.stop_at || sc.daily_time_stop) {
             if (isDaily) {
-              stopTimeText = 'Berakhir pukul ' + (sc.daily_time_stop || formatTimeOnly(sc.stop_at) || '07:01');
+              stopTimeText = 'Berakhir pukul ' + (sc.daily_time_stop || formatTimeOnly(sc.stop_at) || '-');
             } else {
               stopTimeText = 'Berakhir ' + formatScheduleTime(sc.stop_at);
             }
@@ -243,8 +246,20 @@
               </button>
             </form>
 
-            <!-- Edit Button -->
-            <button type="button" class="schedule-edit-btn" onclick="openScheduleEditModal(<%= sc.id %>)">
+            <!-- Edit Button: real timing edit, prefilled from data attributes -->
+            <button type="button" class="schedule-edit-btn js-edit-schedule"
+              data-schedule-id="<%= sc.id %>"
+              data-stream-name="<%= sc.stream_name %>"
+              data-schedule-type="<%= sc.schedule_type || 'daily' %>"
+              data-daily-time-start="<%= sc.daily_time_start || '' %>"
+              data-daily-time-stop="<%= sc.daily_time_stop || '' %>"
+              data-mode-duration="<%= sc.mode_duration || 'fixed' %>"
+              data-duration-hours="<%= sc.duration_hours != null ? sc.duration_hours : '' %>"
+              data-repeat-days="<%= sc.repeat_days || '' %>"
+              data-date-range-start="<%= sc.date_range_start || '' %>"
+              data-date-range-end="<%= sc.date_range_end || '' %>"
+              data-start-local="<%= sc.start_local || '' %>"
+              data-stop-local="<%= sc.stop_local || '' %>">
               Edit
             </button>
 
@@ -256,7 +271,7 @@
             </form>
 
             <!-- Delete Button -->
-            <button type="button" class="schedule-icon-btn btn-delete js-delete-schedule" title="Hapus Jadwal" data-schedule-id="<%= sc.id %>" data-stream-name="<%= sc.stream_name %>">
+            <button type="button" class="schedule-icon-btn btn-delete js-delete-schedule" title="Hapus Jadwal" data-schedule-id="<%= sc.id %>" data-stream-name="<%= sc.stream_name %>" data-status="<%= sc.status %>">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
             </button>
           </div>
@@ -302,8 +317,6 @@
     <form method="POST" action="/schedules" id="form-schedule-new"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <input type="hidden" name="source_type" id="sch-source-type-val" value="video">
       <input type="hidden" name="loop_video" id="sch-loop-video-val" value="1">
-      <input type="hidden" name="playlist_mode" id="sch-playlist-mode-val" value="urut">
-      <input type="hidden" name="playlist_pattern" id="sch-playlist-pattern-val" value="all">
       <input type="hidden" name="schedule_type" id="sch-schedule-type-val" value="daily">
       <input type="hidden" name="mode_duration" id="sch-mode-duration-val" value="fixed">
       <input type="hidden" name="rtmp_url" id="sch-rtmp-url-val" value="<%= _presets.youtube ? _presets.youtube.url : 'rtmp://x.rtmp.youtube.com/live2' %>">
@@ -399,29 +412,31 @@
 
           <!-- DYNAMIC PLAYLIST CONFIG (POLA CEPAT & MUXING SETTINGS) -->
           <div id="sch-playlist-config-box" style="display: none; margin-bottom: 16px;">
-            <!-- POLA CEPAT -->
-            <div class="sh-pola-label">POLA CEPAT</div>
+            <!-- POLA CEPAT: belum diterapkan scheduler, ditampilkan nonaktif -->
+            <div class="sh-pola-label">POLA CEPAT <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); font-size: 10px; padding: 2px 6px; border-radius: 4px;">Belum Tersedia</span></div>
+            <div style="font-size: 11px; color: #94a3b8; margin: 4px 0 8px; line-height: 1.4;">
+              Pola cepat, mode video/audio, dan subset per sesi belum diterapkan. Playlist diputar sesuai urutan &amp; pengaturan shuffle/loop playlist itu sendiri.
+            </div>
             <div class="sh-pola-grid">
-              <button type="button" class="sh-pola-card active" id="sch-pola-1v1a" onclick="schSelectPolaCepat('1_video_1_audio')">
+              <button type="button" class="sh-pola-card active" id="sch-pola-1v1a" disabled title="Belum tersedia">
                 <div class="sh-pola-title">1 video + 1 lagu</div>
                 <div class="sh-pola-desc">berurutan tiap live</div>
               </button>
 
-              <button type="button" class="sh-pola-card" id="sch-pola-1vall" onclick="schSelectPolaCepat('1_video_all_audio')">
+              <button type="button" class="sh-pola-card" id="sch-pola-1vall" disabled title="Belum tersedia">
                 <div class="sh-pola-title">1 video + semua lagu</div>
                 <div class="sh-pola-desc">background musik</div>
               </button>
 
-              <button type="button" class="sh-pola-card" id="sch-pola-random" onclick="schSelectPolaCepat('all_random')">
+              <button type="button" class="sh-pola-card" id="sch-pola-random" disabled title="Belum tersedia">
                 <div class="sh-pola-title">Acak semua</div>
                 <div class="sh-pola-desc">video &amp; lagu acak</div>
               </button>
 
               <div class="sh-pola-card-manual">
-                <span>atau atur manual di bawah &darr;</span>
+                <span>belum tersedia</span>
               </div>
             </div>
-            <input type="hidden" name="pola_cepat" id="sch-pola-cepat-val" value="1_video_1_audio">
 
             <!-- MANUAL SETTINGS CARD -->
             <div class="sh-playlist-pola-card">
@@ -429,7 +444,7 @@
               <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                 <div>
                   <label class="sh-pola-sublabel" for="sch-mode-video">MODE VIDEO</label>
-                  <select name="mode_video" id="sch-mode-video" class="sh-select" onchange="schOnManualPolaChange()">
+                  <select name="mode_video" id="sch-mode-video" class="sh-select" disabled title="Belum tersedia">
                     <option value="sequential" selected>Urut (Sequential)</option>
                     <option value="random">Acak (Random)</option>
                   </select>
@@ -437,7 +452,7 @@
 
                 <div>
                   <label class="sh-pola-sublabel" for="sch-mode-audio">MODE AUDIO</label>
-                  <select name="mode_audio" id="sch-mode-audio" class="sh-select" onchange="schOnManualPolaChange()">
+                  <select name="mode_audio" id="sch-mode-audio" class="sh-select" disabled title="Belum tersedia">
                     <option value="sequential" selected>Urut (Sequential)</option>
                     <option value="random">Acak (Random)</option>
                   </select>
@@ -460,22 +475,22 @@
                 <div style="display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 10px; margin-top: 4px;">
                   <div>
                     <div class="sh-subset-col-label">JUMLAH VIDEO</div>
-                    <input type="number" name="subset_video_count" id="sch-subset-video" min="0" value="0" class="sh-input" oninput="schOnManualPolaChange()">
+                    <input type="number" name="subset_video_count" id="sch-subset-video" min="0" value="0" class="sh-input" disabled title="Belum tersedia">
                   </div>
                   <div>
                     <div class="sh-subset-col-label">JUMLAH AUDIO</div>
-                    <input type="number" name="subset_audio_count" id="sch-subset-audio" min="0" value="0" class="sh-input" oninput="schOnManualPolaChange()">
+                    <input type="number" name="subset_audio_count" id="sch-subset-audio" min="0" value="0" class="sh-input" disabled title="Belum tersedia">
                   </div>
                   <div>
                     <div class="sh-subset-col-label">MODE SUBSET</div>
-                    <select name="subset_mode" id="sch-subset-mode" class="sh-select">
+                    <select name="subset_mode" id="sch-subset-mode" class="sh-select" disabled title="Belum tersedia">
                       <option value="sequential" selected>Urut</option>
                       <option value="random">Acak</option>
                     </select>
                   </div>
                 </div>
                 <div class="sh-subset-hint">
-                  Contoh: 10 video + 10 audio = tiap live hanya putar 10 item dari playlist. Urut = giliran otomatis, Acak = random tiap live.
+                  Subset per sesi belum diterapkan; seluruh isi playlist diputar.
                 </div>
               </div>
             </div>
@@ -755,12 +770,12 @@
 
             <div id="sch-stop-input-wrap">
               <input type="time" name="daily_time_stop" id="sch-daily-stop" class="sh-input" value="14:05">
-              <div style="font-size: 11px; color: #94a3b8; font-style: italic; margin-top: 4px;">Live berhenti tepat jam ini.</div>
+              <div style="font-size: 11px; color: #94a3b8; font-style: italic; margin-top: 4px;">Live berhenti tepat jam ini. Jam stop sebelum/sama dengan jam mulai berarti berhenti keesokan harinya.</div>
             </div>
 
             <div id="sch-duration-input-wrap" style="display: none;">
-              <input type="number" name="duration_hours" id="sch-duration-hours" class="sh-input" step="0.5" min="0.5" value="1" placeholder="Misal: 1 atau 2.5">
-              <div style="font-size: 11px; color: #94a3b8; font-style: italic; margin-top: 4px;">Live berjalan selama durasi jam ini.</div>
+              <input type="number" name="duration_hours" id="sch-duration-hours" class="sh-input" step="0.5" min="0.5" max="168" value="1" placeholder="Misal: 1 atau 2.5">
+              <div style="font-size: 11px; color: #94a3b8; font-style: italic; margin-top: 4px;">Live berjalan selama durasi jam ini (maksimal 168 jam / 7 hari).</div>
             </div>
           </div>
         </div>
@@ -773,7 +788,7 @@
               <input type="datetime-local" name="start_at" id="sch-start-at" class="sh-input">
             </div>
             <div class="sh-field-group">
-              <label class="sh-label">JAM SELESAI (OPSIONAL)</label>
+              <label class="sh-label">JAM SELESAI (OPSIONAL, KOSONG = STOP MANUAL)</label>
               <input type="datetime-local" name="stop_at" id="sch-stop-at" class="sh-input">
             </div>
           </div>
@@ -864,7 +879,8 @@
                 <div>
                   <label class="sh-label">Mode Audio</label>
                   <select name="audio_mode" class="sh-select">
-                    <option value="mix" selected>Mix (Campur)</option>
+                    <option value="" selected>Ikuti Suara Asli Video</option>
+                    <option value="mix">Mix (Campur)</option>
                     <option value="replace">Replace (Ganti Audio)</option>
                   </select>
                 </div>
@@ -894,7 +910,114 @@
     </form>
   </div>
 </dialog>
+
+<!-- ============================================================
+     MODAL EDIT JADWAL (waktu saja; nama/video/stream key di Sesi Aktif)
+     ============================================================ -->
+<dialog id="modal-schedule-edit" class="modal">
+  <div class="modal-card">
+    <header class="sh-modal-header">
+      <div class="sh-header-title-wrap">
+        <h2 class="sh-header-title">Edit Jadwal</h2>
+      </div>
+      <div class="sh-header-right">
+        <button type="button" class="sh-modal-close" data-close-modal aria-label="Close">×</button>
+      </div>
+    </header>
+    <form method="POST" id="form-schedule-edit" action=""><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
+      <div class="sh-modal-body">
+        <div class="sh-field-group">
+          <label class="sh-label">SESI</label>
+          <div id="edit-schedule-name" style="font-size: 13px; color: #e2e8f0;"></div>
+          <div style="font-size: 11px; color: #94a3b8; margin-top: 3px;">
+            Yang diubah hanya waktunya. Nama, video/playlist, dan stream key diubah di Sesi Aktif.
+            Semua jam dalam zona aplikasi (<%= typeof tzLabel !== 'undefined' ? tzLabel : 'WIB' %>).
+          </div>
+        </div>
+
+        <div class="sh-field-group">
+          <label class="sh-label" for="edit-schedule-type">TIPE JADWAL</label>
+          <select name="schedule_type" id="edit-schedule-type" class="sh-select">
+            <option value="once">Sekali Jalan</option>
+            <option value="daily">Setiap Hari</option>
+            <option value="days">Hari Tertentu</option>
+          </select>
+        </div>
+
+        <div id="edit-once-wrap" style="display: none;">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="sh-field-group">
+              <label class="sh-label" for="edit-start-at">TANGGAL &amp; JAM MULAI</label>
+              <input type="datetime-local" name="start_at" id="edit-start-at" class="sh-input">
+            </div>
+            <div class="sh-field-group">
+              <label class="sh-label" for="edit-stop-at">JAM SELESAI (OPSIONAL, KOSONG = STOP MANUAL)</label>
+              <input type="datetime-local" name="stop_at" id="edit-stop-at" class="sh-input">
+            </div>
+          </div>
+        </div>
+
+        <div id="edit-recurring-wrap">
+          <div id="edit-days-wrap" class="sh-field-group" style="display: none; margin-bottom: 12px;">
+            <label class="sh-label">PILIH HARI LIVE</label>
+            <div class="sh-days-picker">
+              <button type="button" class="sh-day-btn edit-day-btn" data-day="1">Sen</button>
+              <button type="button" class="sh-day-btn edit-day-btn" data-day="2">Sel</button>
+              <button type="button" class="sh-day-btn edit-day-btn" data-day="3">Rab</button>
+              <button type="button" class="sh-day-btn edit-day-btn" data-day="4">Kam</button>
+              <button type="button" class="sh-day-btn edit-day-btn" data-day="5">Jum</button>
+              <button type="button" class="sh-day-btn edit-day-btn" data-day="6">Sab</button>
+              <button type="button" class="sh-day-btn edit-day-btn" data-day="0">Min</button>
+            </div>
+            <input type="hidden" name="repeat_days" id="edit-repeat-days-val" value="">
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+            <div class="sh-field-group">
+              <label class="sh-label" for="edit-daily-start">WAKTU MULAI HARIAN</label>
+              <input type="time" name="daily_time_start" id="edit-daily-start" class="sh-input">
+            </div>
+            <div class="sh-field-group">
+              <label class="sh-label" for="edit-mode-duration">MODE DURASI</label>
+              <select name="mode_duration" id="edit-mode-duration" class="sh-select">
+                <option value="fixed">Tetap (Sesuai Jam Stop)</option>
+                <option value="duration">Berdasarkan Durasi</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="edit-stop-wrap" class="sh-field-group">
+            <label class="sh-label" for="edit-daily-stop">JAM STOP</label>
+            <input type="time" name="daily_time_stop" id="edit-daily-stop" class="sh-input">
+            <div style="font-size: 11px; color: #94a3b8; font-style: italic; margin-top: 4px;">Wajib diisi. Jam stop sebelum/sama dengan jam mulai berarti berhenti keesokan harinya.</div>
+          </div>
+          <div id="edit-duration-wrap" class="sh-field-group" style="display: none;">
+            <label class="sh-label" for="edit-duration-hours">DURASI (JAM)</label>
+            <input type="number" name="duration_hours" id="edit-duration-hours" class="sh-input" step="0.5" min="0.5" max="168">
+            <div style="font-size: 11px; color: #94a3b8; font-style: italic; margin-top: 4px;">Maksimal 168 jam / 7 hari.</div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 6px;">
+            <div class="sh-field-group">
+              <label class="sh-label" for="edit-date-range-start">TANGGAL MULAI JADWAL (opsional)</label>
+              <input type="date" name="date_range_start" id="edit-date-range-start" class="sh-input">
+            </div>
+            <div class="sh-field-group">
+              <label class="sh-label" for="edit-date-range-end">TANGGAL BERAKHIR JADWAL (opsional)</label>
+              <input type="date" name="date_range_end" id="edit-date-range-end" class="sh-input">
+            </div>
+          </div>
+        </div>
+      </div>
+      <footer class="sh-modal-footer">
+        <button type="button" class="sh-btn-cancel" data-close-modal>BATAL</button>
+        <button type="submit" class="sh-btn-submit-blue">SIMPAN JADWAL</button>
+      </footer>
+    </form>
+  </div>
+</dialog>
 <script>
+  const APP_TZ = <%- JSON.stringify(typeof appTz !== 'undefined' && appTz ? appTz : 'Asia/Jakarta').replace(/</g, '\\u003c') %>;
   const PLATFORM_PRESETS = <%- JSON.stringify(_presets).replace(/</g, '\\u003c') %>;
 </script>
 <script src="/js/schedules.js?v=<%= typeof appVersion !== 'undefined' ? appVersion : 'dev' %>"></script>

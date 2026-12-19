@@ -240,7 +240,9 @@ async function runTests() {
     scheduler.tick(db, mockSm, tz, now);
     check('tick Layer B rejects expired schedule (startCount == 0)', mockSm.startCount === 0);
     const row = db.prepare('SELECT * FROM schedules WHERE id=1').get();
-    check('schedule was never claimed as started', row.status === 'pending');
+    // Expired pending windows are closed by tick (done), never left as a
+    // zombie 'pending' and never claimed as started.
+    check('schedule was never claimed as started (closed as done)', row.status === 'done');
 
     db.close();
     try { fs.unlinkSync(dbPath); } catch (_) {}

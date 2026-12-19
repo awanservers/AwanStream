@@ -45,6 +45,9 @@ jobs:
       - name: Batch 1 regression tests (stream-key masking, scheduler form)
         run: node scripts/test-batch1.js
 
+      - name: Stream routes regression tests (playlist mode per-stream, RTMP credentials)
+        run: node scripts/test-stream-routes.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 
@@ -57,10 +60,16 @@ jobs:
       - name: Batch 4 regression tests
         run: node scripts/test-batch4.js
 
+      - name: Scheduler critical/major regression tests
+        run: node scripts/test-scheduler-major.js
+
       # Muxing + codec suites spawn real ffmpeg (fixtures + a local RTMP
       # listener sink), so ffmpeg must exist before them.
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Stream engine regression tests (stop/start race, retry, shuffle, overlay)
+        run: node scripts/test-stream-engine.js
 
       - name: Muxing integration tests (playlist muxing, live RTMP push)
         run: node scripts/test-muxing.js

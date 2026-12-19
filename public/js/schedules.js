@@ -1,16 +1,23 @@
-// Real-time WIB Clock in Modal Header
+// Real-time clock in the APP timezone (APP_TZ from the view), not the
+// browser's local zone.
 function updateSchModalClock() {
   const el = document.getElementById('sh-sched-clock-text');
   if (!el) return;
-  const now = new Date();
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-  const day = String(now.getDate()).padStart(2, '0');
-  const month = months[now.getMonth()];
-  const year = now.getFullYear();
-  const hours = String(now.getHours()).padStart(2, '0');
-  const minutes = String(now.getMinutes()).padStart(2, '0');
-  const seconds = String(now.getSeconds()).padStart(2, '0');
-  el.textContent = day + ' ' + month + ' ' + year + ', ' + hours + ':' + minutes + ':' + seconds;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: (typeof APP_TZ !== 'undefined' && APP_TZ) ? APP_TZ : 'Asia/Jakarta',
+      hourCycle: 'h23', day: '2-digit', month: '2-digit', year: 'numeric',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }).formatToParts(new Date()).reduce(function (acc, part) {
+      if (part.type !== 'literal') acc[part.type] = part.value;
+      return acc;
+    }, {});
+    el.textContent = parts.day + ' ' + months[Number(parts.month) - 1] + ' ' + parts.year +
+      ', ' + parts.hour + ':' + parts.minute + ':' + parts.second;
+  } catch (_) {
+    el.textContent = '-- --- ----, --:--:--';
+  }
 }
 setInterval(updateSchModalClock, 1000);
 updateSchModalClock();
@@ -70,59 +77,6 @@ function schHandlePlaylistSelected(playlistId) {
   }
 }
 
-function schSelectPolaCepat(pola) {
-  const card1 = document.getElementById('sch-pola-1v1a');
-  const card2 = document.getElementById('sch-pola-1vall');
-  const card3 = document.getElementById('sch-pola-random');
-  const valInput = document.getElementById('sch-pola-cepat-val');
-
-  const modeVideo = document.getElementById('sch-mode-video');
-  const modeAudio = document.getElementById('sch-mode-audio');
-  const subsetVideo = document.getElementById('sch-subset-video');
-  const subsetAudio = document.getElementById('sch-subset-audio');
-  const subsetMode = document.getElementById('sch-subset-mode');
-
-  if (card1) card1.classList.remove('active');
-  if (card2) card2.classList.remove('active');
-  if (card3) card3.classList.remove('active');
-
-  if (valInput) valInput.value = pola;
-
-  if (pola === '1_video_1_audio') {
-    if (card1) card1.classList.add('active');
-    if (modeVideo) modeVideo.value = 'sequential';
-    if (modeAudio) modeAudio.value = 'sequential';
-    if (subsetVideo) subsetVideo.value = '1';
-    if (subsetAudio) subsetAudio.value = '1';
-    if (subsetMode) subsetMode.value = 'sequential';
-  } else if (pola === '1_video_all_audio') {
-    if (card2) card2.classList.add('active');
-    if (modeVideo) modeVideo.value = 'sequential';
-    if (modeAudio) modeAudio.value = 'sequential';
-    if (subsetVideo) subsetVideo.value = '1';
-    if (subsetAudio) subsetAudio.value = '0';
-    if (subsetMode) subsetMode.value = 'sequential';
-  } else if (pola === 'all_random') {
-    if (card3) card3.classList.add('active');
-    if (modeVideo) modeVideo.value = 'random';
-    if (modeAudio) modeAudio.value = 'random';
-    if (subsetVideo) subsetVideo.value = '0';
-    if (subsetAudio) subsetAudio.value = '0';
-    if (subsetMode) subsetMode.value = 'random';
-  }
-}
-
-function schOnManualPolaChange() {
-  const card1 = document.getElementById('sch-pola-1v1a');
-  const card2 = document.getElementById('sch-pola-1vall');
-  const card3 = document.getElementById('sch-pola-random');
-  const valInput = document.getElementById('sch-pola-cepat-val');
-  if (card1) card1.classList.remove('active');
-  if (card2) card2.classList.remove('active');
-  if (card3) card3.classList.remove('active');
-  if (valInput) valInput.value = 'manual';
-}
-
 // Set Loop for Single Video
 function schSetVideoLoop(isLoop) {
   const btnOn = document.getElementById('sch-btn-loop-on');
@@ -140,45 +94,19 @@ function schSetVideoLoop(isLoop) {
   }
 }
 
-// Set Playlist Pattern (Putar semua vs 1 video/hari bergilir)
-function schSetPlaylistPattern(pattern) {
-  const btnAll = document.getElementById('sch-pattern-all');
-  const btnDaily = document.getElementById('sch-pattern-daily');
-  const input = document.getElementById('sch-playlist-pattern-val');
-
-  btnAll.classList.remove('blue-active');
-  btnDaily.classList.remove('blue-active');
-
-  if (pattern === 'one_per_day') {
-    btnDaily.classList.add('blue-active');
-  } else {
-    btnAll.classList.add('blue-active');
-  }
-  input.value = pattern;
-}
-
-// Set Mode for Playlist (Urut | Acak | Tanpa Loop)
-function schSetPlaylistMode(mode) {
-  const btnUrut = document.getElementById('sch-pl-mode-urut');
-  const btnAcak = document.getElementById('sch-pl-mode-acak');
-  const btnNoLoop = document.getElementById('sch-pl-mode-noloop');
-  const inputMode = document.getElementById('sch-playlist-mode-val');
-
-  btnUrut.classList.remove('blue-active');
-  btnAcak.classList.remove('blue-active');
-  btnNoLoop.classList.remove('blue-active');
-
-  if (mode === 'acak') {
-    btnAcak.classList.add('blue-active');
-  } else if (mode === 'tanpa_loop') {
-    btnNoLoop.classList.add('blue-active');
-  } else {
-    btnUrut.classList.add('blue-active');
-  }
-  inputMode.value = mode;
-}
-
 // Set Schedule Type (once | daily | days)
+function schSyncRequired() {
+  var typeEl = document.getElementById('sch-schedule-type-val');
+  var modeEl = document.getElementById('sch-mode-duration-val');
+  var type = typeEl ? typeEl.value : 'daily';
+  var mode = modeEl ? modeEl.value : 'fixed';
+  var setReq = function (id, req) { var el = document.getElementById(id); if (el) el.required = !!req; };
+  setReq('sch-start-at', type === 'once');
+  setReq('sch-daily-start', type !== 'once');
+  setReq('sch-daily-stop', type !== 'once' && mode === 'fixed');
+  setReq('sch-duration-hours', type !== 'once' && mode === 'duration');
+}
+
 function schSetScheduleType(type) {
   const btnOnce = document.getElementById('sch-type-once');
   const btnDaily = document.getElementById('sch-type-daily');
@@ -211,6 +139,7 @@ function schSetScheduleType(type) {
     wrapDaily.style.display = 'block';
     wrapDays.style.display = 'none';
   }
+  schSyncRequired();
 }
 
 // Set Duration Submode (Jam Stop vs Durasi Jam)
@@ -233,6 +162,7 @@ function schSetDurationSubMode(mode) {
     wrapStop.style.display = 'block';
     wrapDurasi.style.display = 'none';
   }
+  schSyncRequired();
 }
 
 function schHandleDurationModeChange(val) {
@@ -365,7 +295,7 @@ function schHandlePlatformChange(val) {
 // instead of inline onclick strings, so names can never break out into JS.
 document.querySelectorAll('.js-delete-schedule').forEach(function (btn) {
   btn.addEventListener('click', function () {
-    confirmDeleteSchedule(btn.getAttribute('data-schedule-id'), btn.getAttribute('data-stream-name') || '');
+    confirmDeleteSchedule(btn.getAttribute('data-schedule-id'), btn.getAttribute('data-stream-name') || '', btn.getAttribute('data-status') || '');
   });
 });
 document.querySelectorAll('.js-channel-item').forEach(function (item) {
@@ -379,10 +309,13 @@ document.querySelectorAll('.js-channel-item').forEach(function (item) {
 });
 
 // Delete Confirmation
-function confirmDeleteSchedule(id, name) {
+function confirmDeleteSchedule(id, name, status) {
+  var liveNote = status === 'started'
+    ? ' Jadwal ini sedang LIVE: stream akan dihentikan.'
+    : '';
   Swal.fire({
     title: 'Hapus Jadwal?',
-    text: 'Yakin ingin menghapus jadwal live "' + name + '"?',
+    text: 'Yakin ingin menghapus jadwal live "' + name + '"?' + liveNote,
     icon: 'warning',
     showCancelButton: true,
     confirmButtonColor: '#ef4444',
@@ -482,10 +415,56 @@ function setScheduleViewMode(mode) {
   if (sortFilter) sortFilter.addEventListener('change', applyFilters);
 })();
 
-function openScheduleEditModal(id) {
-  const modal = document.getElementById('modal-schedule-new');
-  if (modal && typeof modal.showModal === 'function') {
-    modal.showModal();
-  }
+// ---- Real schedule edit ---------------------------------------------------
+// Prefills the edit modal from the card's data attributes and posts to
+// /schedules/:id/edit. (Previously Edit just opened the blank "new" modal.)
+function editSyncSections() {
+  var type = document.getElementById('edit-schedule-type').value;
+  var mode = document.getElementById('edit-mode-duration').value;
+  document.getElementById('edit-once-wrap').style.display = type === 'once' ? 'block' : 'none';
+  document.getElementById('edit-recurring-wrap').style.display = type === 'once' ? 'none' : 'block';
+  document.getElementById('edit-days-wrap').style.display = type === 'days' ? 'block' : 'none';
+  document.getElementById('edit-stop-wrap').style.display = mode === 'fixed' ? 'block' : 'none';
+  document.getElementById('edit-duration-wrap').style.display = mode === 'duration' ? 'block' : 'none';
+  document.getElementById('edit-start-at').required = type === 'once';
+  document.getElementById('edit-daily-start').required = type !== 'once';
+  document.getElementById('edit-daily-stop').required = type !== 'once' && mode === 'fixed';
+  document.getElementById('edit-duration-hours').required = type !== 'once' && mode === 'duration';
+  var days = Array.from(document.querySelectorAll('.edit-day-btn.active')).map(function (b) { return b.dataset.day; });
+  document.getElementById('edit-repeat-days-val').value = days.join(',');
 }
 
+function openScheduleEditModal(btn) {
+  var modal = document.getElementById('modal-schedule-edit');
+  var form = document.getElementById('form-schedule-edit');
+  if (!modal || !form || !btn) return;
+  form.action = '/schedules/' + btn.getAttribute('data-schedule-id') + '/edit';
+  document.getElementById('edit-schedule-name').textContent = btn.getAttribute('data-stream-name') || '';
+  document.getElementById('edit-schedule-type').value = btn.getAttribute('data-schedule-type') || 'daily';
+  document.getElementById('edit-daily-start').value = btn.getAttribute('data-daily-time-start') || '';
+  document.getElementById('edit-daily-stop').value = btn.getAttribute('data-daily-time-stop') || '';
+  document.getElementById('edit-mode-duration').value = btn.getAttribute('data-mode-duration') || 'fixed';
+  document.getElementById('edit-duration-hours').value = btn.getAttribute('data-duration-hours') || '';
+  document.getElementById('edit-date-range-start').value = btn.getAttribute('data-date-range-start') || '';
+  document.getElementById('edit-date-range-end').value = btn.getAttribute('data-date-range-end') || '';
+  document.getElementById('edit-start-at').value = btn.getAttribute('data-start-local') || '';
+  document.getElementById('edit-stop-at').value = btn.getAttribute('data-stop-local') || '';
+  var repeat = (btn.getAttribute('data-repeat-days') || '').split(',').filter(Boolean);
+  document.querySelectorAll('.edit-day-btn').forEach(function (b) {
+    b.classList.toggle('active', repeat.indexOf(b.dataset.day) !== -1);
+  });
+  editSyncSections();
+  if (typeof modal.showModal === 'function') modal.showModal();
+}
+
+document.querySelectorAll('.js-edit-schedule').forEach(function (btn) {
+  btn.addEventListener('click', function () { openScheduleEditModal(btn); });
+});
+document.querySelectorAll('.edit-day-btn').forEach(function (btn) {
+  btn.addEventListener('click', function () { btn.classList.toggle('active'); editSyncSections(); });
+});
+['edit-schedule-type', 'edit-mode-duration'].forEach(function (id) {
+  var el = document.getElementById(id);
+  if (el) el.addEventListener('change', editSyncSections);
+});
+schSyncRequired();

@@ -4,6 +4,8 @@ const path = require('path');
 const { db } = require('./db');
 const streamManager = require('./streamManager');
 const { computeNextOccurrence } = require('./scheduler/occurrence');
+const { safeTz } = require('./timezone');
+const { decryptSecret } = require('./secretBox');
 
 const POLL_MS = 15 * 1000; // 15 seconds — good balance between accuracy and load
 const ERROR_RETENTION_MS = 30 * 60 * 1000; // 30 minutes retention for recurring error schedules without stop_at
@@ -14,6 +16,7 @@ let timer = null;
  * If one-time schedule: marks status = 'done'.
  * If recurring (daily / days): advances to next occurrence within date_range bounds,
  * or marks status = 'done' if date_range_end has been reached.
+ * A paused schedule never advances: it lands in 'cancelled' (paused=1).
  *
  * @param {object} sch Row from schedules table
  * @param {object} [customDb] SQLite db handle (defaults to app db)
@@ -23,7 +26,13 @@ let timer = null;
  */
 function handleScheduleCompletion(sch, customDb = db, customTz, now = new Date()) {
   const activeDb = customDb || db;
-  const tz = customTz || process.env.TZ || 'Asia/Jakarta';
+  const tz = safeTz(customTz);
+
+  // If schedule was explicitly paused by user, do not advance occurrence
+  if (sch.paused === 1) {
+    activeDb.prepare(`UPDATE schedules SET status = 'cancelled' WHERE id = ?`).run(sch.id);
+    return { rescheduled: false, status: 'cancelled' };
+  }
 
   const isRecurring = (sch.schedule_type === 'daily' || sch.schedule_type === 'days') && Boolean(sch.daily_time_start);
 
@@ -31,12 +40,6 @@ function handleScheduleCompletion(sch, customDb = db, customTz, now = new Date()
   if (!isRecurring) {
     activeDb.prepare(`UPDATE schedules SET status = 'done' WHERE id = ?`).run(sch.id);
     return { rescheduled: false, status: 'done' };
-  }
-
-  // If schedule was explicitly paused by user, do not advance occurrence
-  if (sch.paused === 1) {
-    activeDb.prepare(`UPDATE schedules SET status = 'cancelled' WHERE id = ?`).run(sch.id);
-    return { rescheduled: false, status: 'cancelled' };
   }
 
   // Calculate next occurrence strictly after current time
@@ -70,33 +73,103 @@ function handleScheduleCompletion(sch, customDb = db, customTz, now = new Date()
   }
 }
 
-/**
- * Periodic poll tick.
- * Evaluates pending schedules to start, active schedules to stop or advance,
- * and recovers any expired error recurring schedules.
- */
-function tick(customDb = db, customStreamManager = streamManager, customTz, customNow) {
+// Stream ids whose RTMP target (url + plain stream key) is already being
+// pushed by a started schedule, mapped to that schedule's id. Two stream
+// rows can carry the same key (duplicate, or created twice); starting both
+// would fight over one live event.
+function liveTargets(activeDb) {
+  const rows = activeDb.prepare(`
+    SELECT sc.id AS schedule_id, sc.stream_id, st.rtmp_url, st.stream_key
+    FROM schedules sc JOIN streams st ON st.id = sc.stream_id
+    WHERE sc.status IN ('started', 'stopping', 'finishing')
+  `).all();
+  return rows.map((r) => ({
+    scheduleId: r.schedule_id,
+    streamId: r.stream_id,
+    url: String(r.rtmp_url || '').trim().replace(/\/+$/, ''),
+    key: decryptSecret(r.stream_key) || '',
+  }));
+}
+
+function tickInner(customDb, customStreamManager, customTz, customNow) {
   const activeDb = customDb || db;
   const sm = customStreamManager || streamManager;
-  const tz = customTz || process.env.TZ || 'Asia/Jakarta';
+  const tz = safeTz(customTz);
   const now = customNow || new Date();
   const nowIso = now.toISOString();
+
+  // 0. Close/advance pending schedules whose whole window already passed.
+  // They used to stay 'pending' forever (zombie): the start query below
+  // excludes stop_at <= now, and nothing else ever touched them outside
+  // reconcileOnBoot. Recurring ones jump to the next occurrence; one-time
+  // ones are done. Paused rows are left alone (resume validates them).
+  const expiredPending = activeDb.prepare(`
+    SELECT * FROM schedules
+    WHERE status = 'pending'
+      AND (paused = 0 OR paused IS NULL)
+      AND stop_at IS NOT NULL
+      AND stop_at <= ?
+    ORDER BY start_at ASC
+  `).all(nowIso);
+  for (const sch of expiredPending) {
+    const claim = activeDb.prepare(`
+      UPDATE schedules SET status = 'finishing' WHERE id = ? AND status = 'pending'
+    `).run(sch.id);
+    if (claim.changes === 0) continue;
+    const isRecurring = (sch.schedule_type === 'daily' || sch.schedule_type === 'days') && sch.daily_time_start;
+    if (!isRecurring) {
+      activeDb.prepare(`UPDATE schedules SET status = 'done', last_error = 'Jendela jadwal terlewat' WHERE id = ?`).run(sch.id);
+    } else {
+      handleScheduleCompletion(sch, activeDb, tz, now);
+    }
+  }
+
+  // 0b. A started schedule that got paused (paused=1) must stop its stream.
+  // The routes stop it immediately; this is the safety net for rows paused
+  // any other way, so RTMP never keeps pushing without a live schedule.
+  const pausedStarted = activeDb.prepare(`
+    SELECT * FROM schedules WHERE status = 'started' AND paused = 1
+  `).all();
+  for (const sch of pausedStarted) {
+    const claim = activeDb.prepare(`
+      UPDATE schedules SET status = 'stopping' WHERE id = ? AND status = 'started'
+    `).run(sch.id);
+    if (claim.changes === 0) continue;
+    try { sm.stopStream(sch.stream_id); } catch (_) {}
+    handleScheduleCompletion(sch, activeDb, tz, now);
+  }
 
   // 1. Start any pending schedule whose start_at has arrived.
   // Layer B protection: Ensure schedules with stop_at <= nowIso are NEVER started.
   const toStart = activeDb.prepare(`
-    SELECT s.*, st.video_id, st.status AS stream_status
+    SELECT s.*, st.video_id, st.status AS stream_status,
+           st.rtmp_url AS stream_rtmp_url, st.stream_key AS stream_key_enc
     FROM schedules s
     JOIN streams st ON st.id = s.stream_id
     WHERE s.status = 'pending'
       AND (s.paused = 0 OR s.paused IS NULL)
       AND s.start_at <= ?
       AND (s.stop_at IS NULL OR s.stop_at > ?)
+    ORDER BY s.start_at ASC, s.id ASC
   `).all(nowIso, nowIso);
 
   const justStartedIds = new Set();
 
   for (const sch of toStart) {
+    // Never steal a stream that is already live (started manually or by
+    // another schedule, incl. another stream row with the same RTMP
+    // url+key). Leave the schedule pending: it starts if the stream frees
+    // up inside its window, and step 0 closes/advances it if the window
+    // passes while busy. Claiming it here used to mark it 'started' and
+    // later stop the other owner's stream at this schedule's stop_at.
+    const live = liveTargets(activeDb);
+    const myUrl = String(sch.stream_rtmp_url || '').trim().replace(/\/+$/, '');
+    const myKey = decryptSecret(sch.stream_key_enc) || '';
+    const busy = sm.isRunning(sch.stream_id) || live.some((t) =>
+      t.scheduleId !== sch.id &&
+      (t.streamId === sch.stream_id || (myKey && t.key === myKey && t.url === myUrl)));
+    if (busy) continue;
+
     // ATOMIC CLAIM: Only one runner / process can transition pending -> started.
     // If another tick or callback already claimed it, claim.changes === 0.
     const claim = activeDb.prepare(`
@@ -121,11 +194,6 @@ function tick(customDb = db, customStreamManager = streamManager, customTz, cust
     if (!video) {
       activeDb.prepare(`UPDATE schedules SET status='error', last_error='video not found' WHERE id=?`)
         .run(sch.id);
-      continue;
-    }
-
-    if (sm.isRunning(stream.id)) {
-      // Already running (e.g. started manually earlier).
       continue;
     }
 
@@ -179,6 +247,9 @@ function tick(customDb = db, customStreamManager = streamManager, customTz, cust
 
   for (const sch of finishedStarted) {
     if (justStartedIds.has(sch.id)) continue;
+    // Stream may be running in the manager while its DB status lags; only
+    // finish when the manager agrees it is not running.
+    if (sm.isRunning && sm.isRunning(sch.stream_id)) continue;
     const claim = activeDb.prepare(`
       UPDATE schedules SET status = 'finishing' WHERE id = ? AND status = 'started'
     `).run(sch.id);
@@ -216,6 +287,18 @@ function tick(customDb = db, customStreamManager = streamManager, customTz, cust
   }
 }
 
+/**
+ * Periodic poll tick. Never throws: a bad TZ, a corrupt row, or a DB hiccup
+ * must not crash the process from inside setInterval.
+ */
+function tick(customDb = db, customStreamManager = streamManager, customTz, customNow) {
+  try {
+    tickInner(customDb, customStreamManager, customTz, customNow);
+  } catch (e) {
+    console.error('[scheduler] tick failed:', e && e.message);
+  }
+}
+
 function start() {
   if (timer) return;
   tick(); // immediate first tick
@@ -232,10 +315,19 @@ function stop() {
  * 2. Mark pending one-time schedules whose entire execution window passed as done (Layer A).
  * 3. Recover active recurring schedules (started, stopping, finishing) -> advance to next occurrence.
  * 4. Recover missed pending recurring occurrences (missed occurrence policy: do not run late, advance to next).
+ * Never throws (boot must survive a bad TZ / corrupt row).
  */
 function reconcileOnBoot(customDb = db, customTz, customNow) {
+  try {
+    reconcileInner(customDb, customTz, customNow);
+  } catch (e) {
+    console.error('[scheduler] reconcileOnBoot failed:', e && e.message);
+  }
+}
+
+function reconcileInner(customDb, customTz, customNow) {
   const activeDb = customDb || db;
-  const tz = customTz || process.env.TZ || 'Asia/Jakarta';
+  const tz = safeTz(customTz);
   const now = customNow || new Date();
   const nowIso = now.toISOString();
 
@@ -257,7 +349,8 @@ function reconcileOnBoot(customDb = db, customTz, customNow) {
       AND stop_at <= ?
   `).run(nowIso);
 
-  // 3. Active recurring schedules that were 'started', 'stopping', or 'finishing' when server restarted -> reschedule
+  // 3. Active recurring schedules that were 'started', 'stopping', or 'finishing' when server restarted -> reschedule.
+  // Paused ones land in 'cancelled' via handleScheduleCompletion.
   const activeRecurring = activeDb.prepare(`
     SELECT * FROM schedules
     WHERE status IN ('started', 'stopping', 'finishing')

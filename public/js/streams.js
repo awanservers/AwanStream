@@ -558,7 +558,8 @@ function confirmStopStream(streamId, streamName) {
       if (showIcon) showIcon.style.display = '';
       if (hideIcon) hideIcon.style.display = 'none';
     }
-    document.getElementById('edit-pl-stream-loop').checked = btn.dataset.streamLoop === '1';
+    const modeSelect = document.getElementById('edit-pl-stream-mode');
+    if (modeSelect) modeSelect.value = btn.dataset.streamPlaylistMode || 'urut';
     document.getElementById('edit-pl-re-encode').value = btn.dataset.streamReEncode || '0';
     const plTitleSelect = document.getElementById('edit-pl-title-playlist');
     if (plTitleSelect) plTitleSelect.value = btn.dataset.streamTitlePlaylistId || '';

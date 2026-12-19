@@ -4,7 +4,7 @@ const path = require('path');
 const HEALTH_CHECK_INTERVAL = 60000;   // 60 seconds (polling)
 const STALE_THRESHOLD = 10 * 60 * 1000; // 10 minutes no activity = stale
 
-function createHealthMonitor({ db, logsDir, state, cleanupStreamEntry }) {
+function createHealthMonitor({ db, logsDir, state, cleanupStreamEntry, noteStableRun }) {
   const { running } = state;
   let healthCheckTimer = null;
 
@@ -23,6 +23,12 @@ function createHealthMonitor({ db, logsDir, state, cleanupStreamEntry }) {
   function healthCheck() {
     const now = Date.now();
     for (const [streamId, entry] of running) {
+      // A session that has run healthily for a while earns a fresh
+      // retry budget even before it eventually crashes.
+      if (noteStableRun && entry.startedAt) noteStableRun(streamId, entry.startedAt);
+      // Placeholder entries (start deferred while the previous ffmpeg
+      // is still terminating) have no process to kill yet.
+      if (!entry.process) continue;
       if (entry.lastActivity && (now - entry.lastActivity) > STALE_THRESHOLD) {
         const logPath = path.join(logsDir, `stream-${streamId}.log`);
         try {

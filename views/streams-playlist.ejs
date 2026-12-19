@@ -66,7 +66,7 @@
                       data-stream-playlist-id="<%= s.playlist_id %>"
                       data-stream-platform="<%= s.platform %>"
                       data-stream-rtmp-url="<%= s.rtmp_url %>"
-                      data-stream-loop="<%= s.loop_video %>"
+                      data-stream-playlist-mode="<%= s.playlist_mode || 'urut' %>"
                       data-stream-re-encode="<%= s.re_encode %>"
                       data-stream-audio-id="<%= s.audio_id || '' %>"
                       data-stream-audio-volume="<%= s.audio_volume || '0.3' %>"
@@ -170,9 +170,12 @@
                   <% }) %>
                 </select>
               </label>
-              <label class="full inline-check">
-                <input type="checkbox" name="loop_video" value="1" checked>
-                Loop playlist (setelah video terakhir, mulai dari awal)
+              <label class="full">Mode playlist <span class="muted small">(hanya untuk stream ini, playlist bersama tidak berubah)</span>
+                <select name="playlist_mode">
+                  <option value="urut" selected>Urut + Loop (setelah video terakhir, mulai dari awal)</option>
+                  <option value="acak">Acak + Loop</option>
+                  <option value="tanpa_loop">Urut, Tanpa Loop (berhenti setelah video terakhir)</option>
+                </select>
               </label>
             </div>
           </div>
@@ -277,9 +280,12 @@
               <% }) %>
             </select>
           </label>
-          <label class="full inline-check">
-            <input type="checkbox" name="loop_video" value="1" id="edit-pl-stream-loop">
-            Loop playlist (setelah video terakhir, mulai dari awal)
+          <label class="full">Mode playlist <span class="muted small">(hanya untuk stream ini, playlist bersama tidak berubah)</span>
+            <select name="playlist_mode" id="edit-pl-stream-mode">
+              <option value="urut">Urut + Loop (setelah video terakhir, mulai dari awal)</option>
+              <option value="acak">Acak + Loop</option>
+              <option value="tanpa_loop">Urut, Tanpa Loop (berhenti setelah video terakhir)</option>
+            </select>
           </label>
         </div>
       </div>

@@ -4,6 +4,10 @@ const path = require('path');
 const MAX_RETRIES = 5;
 const BASE_RETRY_DELAY = 3000;      // 3 seconds
 const MAX_RETRY_DELAY = 60000;      // 60 seconds
+// A session that ran healthily at least this long has proven the setup
+// works; its crash starts a fresh retry budget instead of continuing
+// the count from an earlier flaky period.
+const STABLE_RUN_MS = 5 * 60 * 1000;
 
 /**
  * Calculate retry delay with exponential backoff + jitter.
@@ -15,7 +19,8 @@ function getRetryDelay(attempt) {
   return Math.round(delay + jitter);
 }
 
-function createRetryPolicy({ db, logsDir, uploadDir, getAudioManager, state, saveHistory, startStream }) {
+function createRetryPolicy({ db, logsDir, uploadDir, getAudioManager, state, saveHistory, startStream, stableRunMs }) {
+  const stableMs = Number(stableRunMs) > 0 ? Number(stableRunMs) : STABLE_RUN_MS;
   const { retryCount, retryTimers, retryStopped } = state;
 
   function clearRetryTimer(streamId) {
@@ -44,6 +49,27 @@ function createRetryPolicy({ db, logsDir, uploadDir, getAudioManager, state, sav
     const id = Number(streamId);
     clearRetryTimer(id);
     retryCount.delete(id);
+  }
+
+  // Fresh user/scheduler start: cancel any pending retry and give the
+  // stream a full retry budget again. Retry/advance restarts must NOT
+  // call this or the budget would never be exhausted.
+  function beginManualStart(streamId) {
+    const id = Number(streamId);
+    clearRetryTimer(id);
+    retryStopped.delete(id);
+    retryCount.delete(id);
+  }
+
+  // Reset the retry budget when the session that just ended (or is
+  // still running, via the health monitor) lasted long enough to be
+  // considered healthy. Returns true when it reset.
+  function noteStableRun(streamId, startedAtMs) {
+    const id = Number(streamId);
+    if (!startedAtMs || Date.now() - startedAtMs < stableMs) return false;
+    if (!retryCount.has(id)) return false;
+    retryCount.delete(id);
+    return true;
   }
 
   /**
@@ -84,6 +110,7 @@ function createRetryPolicy({ db, logsDir, uploadDir, getAudioManager, state, sav
     } catch (_) {}
 
     clearRetryTimer(stream.id);
+    const generation = state.generations ? state.generations.get(stream.id) : undefined;
     const timer = setTimeout(() => {
       retryTimers.delete(stream.id);
       // Re-check: user might have stopped or deleted the stream during the delay.
@@ -91,6 +118,9 @@ function createRetryPolicy({ db, logsDir, uploadDir, getAudioManager, state, sav
         retryCount.delete(stream.id);
         return;
       }
+      // A newer session (manual start) supersedes this retry.
+      if (state.generations && state.generations.get(stream.id) !== generation) return;
+      if (state.running && state.running.has(stream.id)) return;
       const current = db.prepare('SELECT * FROM streams WHERE id=?').get(stream.id);
       if (!current || current.status === 'idle') {
         retryCount.delete(stream.id);
@@ -112,8 +142,11 @@ function createRetryPolicy({ db, logsDir, uploadDir, getAudioManager, state, sav
         audioPath = audioManager.getFilePath(current.audio_id);
       }
       try {
-        startStream(current, newVideoPath, audioPath);
+        startStream(current, newVideoPath, audioPath, { fromRetry: true });
       } catch (e) {
+        // Never stamp error over a session that is actually running
+        // (e.g. the throw was 'already running' from a manual start).
+        if (state.running && state.running.has(stream.id)) return;
         db.prepare("UPDATE streams SET status='error', stopped_at=CURRENT_TIMESTAMP, last_error=? WHERE id=?")
           .run('Retry failed: ' + e.message, stream.id);
         const fullStream = db.prepare('SELECT * FROM streams WHERE id=?').get(stream.id);
@@ -137,6 +170,9 @@ function createRetryPolicy({ db, logsDir, uploadDir, getAudioManager, state, sav
     markStopped,
     clearStopped,
     resetRetryCount,
+    beginManualStart,
+    noteStableRun,
+    stableRunMs: stableMs,
   };
 }
 
@@ -144,6 +180,7 @@ module.exports = {
   MAX_RETRIES,
   BASE_RETRY_DELAY,
   MAX_RETRY_DELAY,
+  STABLE_RUN_MS,
   getRetryDelay,
   createRetryPolicy,
 };

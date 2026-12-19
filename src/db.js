@@ -229,6 +229,10 @@ function ensureSchema() {
   add('thumbnail_playlist_id', 'INTEGER', 'NULL');
   add('channel_name', 'TEXT', 'NULL');
   add('category', 'TEXT', "'Music'");
+  // Per-stream playlist mode (see src/playlistMode.js). NULL = inherit the
+  // playlist's shuffle/loop_playlist; 0/1 = this stream's own choice.
+  add('playlist_shuffle', 'INTEGER', 'NULL');
+  add('playlist_loop', 'INTEGER', 'NULL');
 
   const vcols = db.prepare('PRAGMA table_info(videos)').all().map((c) => c.name);
   const addv = (name, type, def) => {

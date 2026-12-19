@@ -1,12 +1,16 @@
 const express = require('express');
 const { db } = require('../db');
-const { parseLocalToUTC, tzLabel } = require('../timezone');
-const { computeNextOccurrence } = require('../scheduler/occurrence');
+const { parseLocalToUTC, formatUTCToLocalInput, tzLabel, safeTz } = require('../timezone');
+const { computeNextOccurrence, isValidTime, isRealYmd, MAX_DURATION_HOURS } = require('../scheduler/occurrence');
+const { schedulesOverlap } = require('../scheduler/overlap');
+const streamManager = require('../streamManager');
 const audioManager = require('../audioManager');
 const youtubeManager = require('../youtubeManager');
 const { scalar, toIntOrNull } = require('../inputUtils');
 const { toClientStream } = require('../streamKeyMask');
-const { encryptSecret } = require('../secretBox');
+const { encryptSecret, decryptSecret } = require('../secretBox');
+const { assertValidRtmpUrl } = require('../rtmpUrl');
+const { parsePlaylistMode } = require('../playlistMode');
 
 const router = express.Router();
 
@@ -27,12 +31,182 @@ const PRESETS = {
   custom:   { label: 'Custom',   url: '' },
 };
 
-// Helper: Format today YYYY-MM-DD in timezone
-function getLocalTodayDateString(tz) {
-  const now = new Date();
-  const dtf = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
-  return dtf.format(now); // "YYYY-MM-DD"
+
+// ---- Schedule timing validation + overlap guard ---------------------------
+// One place for create/edit/resume so the rules cannot drift apart. Every
+// rejection is explicit: no silent 06:00 default, no unbounded duration,
+// no empty stop in fixed mode.
+function appTz() { return safeTz(process.env.TZ); }
+
+function parseScheduleTiming(body, tz, now = new Date()) {
+  const sTypeRaw = scalar(body.schedule_type);
+  if (sTypeRaw && !['once', 'daily', 'days'].includes(sTypeRaw)) {
+    return { error: 'Tipe jadwal tidak valid' };
+  }
+  const sType = sTypeRaw || 'daily';
+  const modeRaw = scalar(body.mode_duration);
+  if (modeRaw && !['fixed', 'duration'].includes(modeRaw)) {
+    return { error: 'Mode durasi tidak valid' };
+  }
+  const modeDuration = modeRaw === 'duration' ? 'duration' : 'fixed';
+  const isoDate = (v) => { const x = scalar(v); return x ? (isRealYmd(x) ? x : undefined) : null; };
+
+  if (sType === 'once') {
+    const startAt = scalar(body.start_at);
+    const stopAt = scalar(body.stop_at);
+    if (!startAt) return { error: 'Waktu mulai harus diisi' };
+    const startIso = parseLocalToUTC(startAt, tz);
+    if (!startIso) return { error: 'Format waktu mulai tidak valid' };
+    // Small grace so picking the current minute is not instantly "past".
+    if (new Date(startIso).getTime() < now.getTime() - 60 * 1000) {
+      return { error: 'Waktu mulai sudah lewat. Pilih waktu di masa depan.' };
+    }
+    let stopIso = null;
+    if (stopAt) {
+      stopIso = parseLocalToUTC(stopAt, tz);
+      if (!stopIso) return { error: 'Format waktu selesai tidak valid' };
+      if (stopIso <= startIso) return { error: 'Waktu selesai harus setelah waktu mulai' };
+      if (new Date(stopIso) - new Date(startIso) > MAX_DURATION_HOURS * 3600 * 1000) {
+        return { error: `Durasi live maksimal ${MAX_DURATION_HOURS / 24} hari` };
+      }
+    }
+    // Empty stop is allowed here only because the form labels it optional
+    // (manual stop); recurring fixed mode below requires a stop time.
+    return {
+      sType, modeDuration: 'fixed', dailyTimeStart: null, dailyTimeStop: null,
+      durationHours: null, safeRepeatDays: null,
+      dateRangeStart: null, dateRangeEnd: null, startIso, stopIso,
+    };
+  }
+
+  // daily | days
+  const dailyTimeStart = scalar(body.daily_time_start);
+  if (!dailyTimeStart) return { error: 'Jam mulai harian harus diisi' };
+  if (!isValidTime(dailyTimeStart)) return { error: 'Format jam mulai tidak valid (HH:MM)' };
+
+  let dailyTimeStop = null;
+  let durationHours = null;
+  if (modeDuration === 'duration') {
+    const raw = scalar(body.duration_hours);
+    if (!raw) return { error: 'Durasi (jam) harus diisi' };
+    durationHours = Number(raw);
+    if (!Number.isFinite(durationHours) || durationHours <= 0) {
+      return { error: 'Durasi harus lebih dari 0 jam' };
+    }
+    if (durationHours > MAX_DURATION_HOURS) {
+      return { error: `Durasi maksimal ${MAX_DURATION_HOURS} jam (${MAX_DURATION_HOURS / 24} hari)` };
+    }
+  } else {
+    dailyTimeStop = scalar(body.daily_time_stop);
+    if (!dailyTimeStop) {
+      return { error: 'Jam stop harus diisi pada mode Tetap. Atau pilih mode Berdasarkan Durasi.' };
+    }
+    if (!isValidTime(dailyTimeStop)) return { error: 'Format jam stop tidak valid (HH:MM)' };
+  }
+
+  const repeatDaysList = [...new Set(
+    scalar(body.repeat_days).split(',').map((d) => d.trim()).filter((d) => /^[0-6]$/.test(d))
+  )];
+  if (sType === 'days' && repeatDaysList.length === 0) {
+    return { error: 'Pilih minimal satu hari live' };
+  }
+  // Stored (sanitised) even for daily so switching type in Edit keeps the
+  // day selection; daily occurrence calculation ignores it.
+  const safeRepeatDays = repeatDaysList.length ? repeatDaysList.join(',') : null;
+
+  const dateRangeStart = isoDate(body.date_range_start);
+  const dateRangeEnd = isoDate(body.date_range_end);
+  if (dateRangeStart === undefined || dateRangeEnd === undefined) {
+    return { error: 'Format tanggal mulai/berakhir jadwal tidak valid' };
+  }
+  if (dateRangeStart && dateRangeEnd && dateRangeEnd < dateRangeStart) {
+    return { error: 'Tanggal berakhir jadwal sebelum tanggal mulai jadwal' };
+  }
+
+  const occ = computeNextOccurrence({
+    scheduleType: sType, dailyTimeStart, dailyTimeStop, modeDuration,
+    durationHours, repeatDays: safeRepeatDays,
+    dateRangeStart, dateRangeEnd, tz, refTime: now,
+  });
+  if (!occ) {
+    return { error: 'Jadwal sudah melewati tanggal berakhir atau tidak ada hari yang valid.' };
+  }
+  return {
+    sType, modeDuration, dailyTimeStart, dailyTimeStop, durationHours,
+    safeRepeatDays, dateRangeStart, dateRangeEnd,
+    startIso: occ.startIso, stopIso: occ.stopIso,
+  };
 }
+
+// Candidate shape for overlap checks (DB-row field names).
+function timingCandidate(timing) {
+  return {
+    schedule_type: timing.sType,
+    start_at: timing.startIso,
+    stop_at: timing.stopIso,
+    daily_time_start: timing.dailyTimeStart,
+    daily_time_stop: timing.dailyTimeStop,
+    mode_duration: timing.modeDuration,
+    duration_hours: timing.durationHours,
+    repeat_days: timing.safeRepeatDays,
+    date_range_start: timing.dateRangeStart,
+    date_range_end: timing.dateRangeEnd,
+  };
+}
+
+const normUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
+
+// Find an active schedule that would be live at the same time on the same
+// stream, or on another stream row carrying the same RTMP url + stream key.
+// Paused/done/cancelled schedules do not block; a recurring schedule in
+// 'error' will advance to its next occurrence, so it still blocks.
+function findScheduleConflict(candidate, identity, excludeId, tz) {
+  const rows = db.prepare(`
+    SELECT sc.*, st.name AS stream_name, st.rtmp_url AS stream_rtmp_url,
+           st.stream_key AS stream_key_enc
+    FROM schedules sc JOIN streams st ON st.id = sc.stream_id
+    WHERE (sc.paused = 0 OR sc.paused IS NULL)
+      AND (sc.status IN ('pending', 'started', 'stopping', 'finishing')
+           OR (sc.status = 'error' AND sc.schedule_type IN ('daily', 'days')
+               AND sc.daily_time_start IS NOT NULL))
+      AND (? IS NULL OR sc.id != ?)
+  `).all(excludeId || null, excludeId || null);
+  for (const row of rows) {
+    const sameStream = identity.streamId && Number(row.stream_id) === Number(identity.streamId);
+    const sameTarget = identity.plainKey &&
+      decryptSecret(row.stream_key_enc) === identity.plainKey &&
+      normUrl(row.stream_rtmp_url) === normUrl(identity.rtmpUrl);
+    if (!sameStream && !sameTarget) continue;
+    if (schedulesOverlap(candidate, row, tz)) return row;
+  }
+  return null;
+}
+
+function conflictMessage(row) {
+  return `Jadwal bentrok dengan jadwal aktif "${row.stream_name}" pada stream/stream key yang sama. ` +
+    'Pause atau hapus jadwal itu dulu, atau pilih waktu lain.';
+}
+
+// Stop the RTMP push when a live schedule is paused/deleted/cancelled.
+// Only when this schedule actually owns the live run: if another schedule
+// for the same stream is also 'started' (legacy overlap), it owns the
+// stream and must not be killed from here.
+function stopStreamIfScheduleLive(sch) {
+  if (!sch || !['started', 'stopping', 'finishing'].includes(sch.status)) return false;
+  const other = db.prepare(`
+    SELECT COUNT(*) AS c FROM schedules
+    WHERE stream_id = ? AND id != ? AND status IN ('started', 'stopping', 'finishing')
+  `).get(sch.stream_id, sch.id);
+  if (other && other.c > 0) return false;
+  try {
+    streamManager.stopStream(sch.stream_id);
+    return true;
+  } catch (e) {
+    console.error('[schedules] stopStream failed:', e.message);
+    return false;
+  }
+}
+
 
 router.get('/', (req, res) => {
   // stream_key is selected only so it can be masked; toClientStream() below
@@ -59,6 +233,12 @@ router.get('/', (req, res) => {
     LEFT JOIN audio_tracks at ON at.id = s.audio_id
     ORDER BY sc.start_at ASC
   `).all().map(toClientStream);
+  // Prefill values for the edit modal, in app TZ (never server-local time).
+  const tz = appTz();
+  for (const sc of schedules) {
+    sc.start_local = formatUTCToLocalInput(sc.start_at, tz);
+    sc.stop_local = formatUTCToLocalInput(sc.stop_at, tz);
+  }
 
   const streams = db.prepare("SELECT id, name FROM streams ORDER BY name").all();
   const videos = db.prepare("SELECT id, title, thumbnail, status FROM videos WHERE status='ready' ORDER BY title").all();
@@ -110,28 +290,27 @@ router.get('/', (req, res) => {
     youtubeAccount,
     youtubeConnected,
     channelList,
-    tzLabel: tzLabel(process.env.TZ),
+    tzLabel: tzLabel(tz),
+    appTz: tz,
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
 });
 
 router.post('/', (req, res) => {
-  const tz = process.env.TZ || 'Asia/Jakarta';
+  const tz = appTz();
   const body = req.body || {};
   const fail = (msg) => res.redirect('/schedules?error=' + msg);
 
   // ---- 1. Normalise every incoming field to a safe scalar ------------------
   // Repeated field names arrive as arrays; better-sqlite3 cannot bind those.
-  // Fields that the UI offers but that are not persisted/acted on yet
-  // (smart stop, unlist replay, pola cepat, subset, YouTube metadata, ...)
-  // are intentionally not read here.
+  // Pola cepat / subset / playlist_mode / playlist_pattern are NOT applied
+  // by the scheduler; the UI shows them disabled and they are not read here
+  // (creating a schedule must not silently rewrite playlist shuffle/loop).
   const streamIdInput = toIntOrNull(body.stream_id);
   const sessionName = scalar(body.name);
   const videoIdInput = toIntOrNull(body.video_id);
   const playlistIdInput = toIntOrNull(body.playlist_id);
-  const playlistMode = scalar(body.playlist_mode);
-  const playlistPattern = scalar(body.playlist_pattern) || 'all';
   const platformInput = scalar(body.platform);
   const rtmpUrlInput = scalar(body.rtmp_url);
   const streamKeyInput = scalar(body.stream_key);
@@ -139,13 +318,14 @@ router.post('/', (req, res) => {
   const audioIdInput = toIntOrNull(body.audio_id);
   const audioVolumeInput = parseFloat(scalar(body.audio_volume));
   const videoAudioSource = scalar(body.video_audio_source);
+  const audioModeInput = scalar(body.audio_mode);
+  const playlistMode = scalar(body.playlist_mode);
   const youtubeTitle = scalar(body.youtube_title);
 
   const isAutoYt = (scalar(body.auto_youtube_event) === '1' || scalar(body.auto_youtube_event) === 'true');
   if (isAutoYt) {
     return fail(encodeURIComponent('Fitur Buat Event Otomatis di YouTube belum tersedia. Silakan gunakan RTMP Key manual.'));
   }
-  const useRotation = false;
 
   // Accordion "Pengaturan Tambahan" → channel_name, category, title_playlist_id, thumbnail_playlist_id
   const channelNameValue = scalar(body.channel_name);
@@ -159,10 +339,16 @@ router.post('/', (req, res) => {
   // ---- 2. Validate (no DB writes yet) --------------------------------------
   let effectiveStreamId = streamIdInput;
   let newStream = null; // params for the stream row, when one must be created
+  let identity = { streamId: effectiveStreamId, plainKey: null, rtmpUrl: null };
 
   if (effectiveStreamId) {
-    const existing = db.prepare('SELECT id FROM streams WHERE id=?').get(effectiveStreamId);
+    const existing = db.prepare('SELECT id, rtmp_url, stream_key FROM streams WHERE id=?').get(effectiveStreamId);
     if (!existing) return fail('Stream+tidak+ditemukan');
+    identity = {
+      streamId: effectiveStreamId,
+      plainKey: decryptSecret(existing.stream_key),
+      rtmpUrl: existing.rtmp_url,
+    };
   } else {
     if (!effectiveName || !effectiveKey) {
       return fail('Nama+sesi+dan+stream+key+harus+diisi');
@@ -204,12 +390,23 @@ router.post('/', (req, res) => {
 
     const safePlatform = platformInput || 'youtube';
     const effectiveRtmpUrl = (rtmpUrlInput || (PRESETS[safePlatform] && PRESETS[safePlatform].url) || '').trim();
+    // Same RTMP validation as stream create/edit: no credentials in the
+    // URL (user:pass@host, ?token=) — the key has its own field.
+    try {
+      assertValidRtmpUrl(effectiveRtmpUrl);
+    } catch (err) {
+      return fail(encodeURIComponent(err.message));
+    }
+    const mode = parsePlaylistMode(playlistMode);
+    if (mode === undefined) {
+      return fail(encodeURIComponent('Mode playlist tidak valid'));
+    }
     const safeVol = (Number.isFinite(audioVolumeInput) && audioVolumeInput >= 0 && audioVolumeInput <= 10)
       ? String(audioVolumeInput) : '0.3';
 
+    identity = { streamId: null, plainKey: effectiveKey, rtmpUrl: effectiveRtmpUrl };
     newStream = {
       plid,
-      playlistMode,
       values: [
         effectiveName,
         effectiveVideoId,
@@ -228,85 +425,37 @@ router.post('/', (req, res) => {
         'veryfast',
         audioIdInput,
         safeVol,
-        (videoAudioSource === 'mix') ? 'mix' : (videoAudioSource === 'keep' ? 'keep' : 'replace'),
+        // Explicit overlay mode (Pengaturan Tambahan) wins; otherwise the
+        // playlist "suara asli video" choice maps onto audio_mode.
+        (audioModeInput === 'mix' || audioModeInput === 'replace')
+          ? audioModeInput
+          : (videoAudioSource === 'mix' ? 'mix' : (videoAudioSource === 'keep' ? 'keep' : 'replace')),
+        // Per-stream playlist mode; the shared playlist is never mutated.
+        plid && mode ? mode.shuffle : null,
+        plid && mode ? mode.loop : null,
       ],
     };
-    // Note: as before, the streams.audio_mode column is fed by the form's
-    // "video_audio_source"; the overlay "audio_mode" select is not persisted.
   }
 
-  // repeat_days: keep only weekday digits 0-6 (comma separated, unique).
-  const repeatDaysList = [...new Set(
-    scalar(body.repeat_days).split(',').map((d) => d.trim()).filter((d) => /^[0-6]$/.test(d))
-  )];
-  const safeRepeatDays = repeatDaysList.length ? repeatDaysList.join(',') : null;
-  const isoDate = (v) => { const s = scalar(v); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null; };
+  // Timing: explicit validation (jam kosong, durasi 0/negatif/>7 hari,
+  // jam stop kosong mode tetap, sekali jalan lampau) — no silent defaults.
+  const timing = parseScheduleTiming(body, tz);
+  if (timing.error) return fail(encodeURIComponent(timing.error));
 
-  // Calculate startIso and stopIso
-  const sTypeRaw = scalar(body.schedule_type);
-  const sType = (sTypeRaw === 'once' || sTypeRaw === 'days') ? sTypeRaw : 'daily';
-  const modeDuration = scalar(body.mode_duration) === 'duration' ? 'duration' : 'fixed';
-  const dailyTimeStart = scalar(body.daily_time_start);
-  const dailyTimeStop = scalar(body.daily_time_stop);
-  const durationHours = parseFloat(scalar(body.duration_hours));
-  let startIso = null;
-  let stopIso = null;
-
-  if (sType === 'once') {
-    const startAt = scalar(body.start_at);
-    const stopAt = scalar(body.stop_at);
-    if (!startAt) {
-      return fail('Waktu+mulai+harus+diisi');
-    }
-    startIso = parseLocalToUTC(startAt, tz);
-    if (!startIso) {
-      return fail('Format+waktu+mulai+tidak+valid');
-    }
-    stopIso = stopAt ? parseLocalToUTC(stopAt, tz) : null;
-    if (stopIso && stopIso <= startIso) {
-      return fail('Waktu+selesai+harus+setelah+waktu+mulai');
-    }
-  } else {
-    // 'daily' or 'days'
-    const occ = computeNextOccurrence({
-      scheduleType: sType,
-      dailyTimeStart,
-      dailyTimeStop,
-      modeDuration,
-      durationHours,
-      repeatDays: safeRepeatDays,
-      dateRangeStart: isoDate(body.date_range_start),
-      dateRangeEnd: isoDate(body.date_range_end),
-      tz,
-      refTime: new Date(),
-    });
-
-    if (!occ) {
-      return fail(encodeURIComponent('Jadwal sudah melewati tanggal berakhir atau tidak ada hari yang valid.'));
-    }
-
-    startIso = occ.startIso;
-    stopIso = occ.stopIso;
-  }
+  // Overlap: never two active schedules live at once on the same stream or
+  // the same RTMP url + stream key.
+  const conflict = findScheduleConflict(timingCandidate(timing), identity, null, tz);
+  if (conflict) return fail(encodeURIComponent(conflictMessage(conflict)));
 
   // ---- 3. Persist atomically ----------------------------------------------
-  // Playlist-mode update + stream row + schedule row succeed or fail together,
-  // so a failing schedule insert can never leave an orphan `streams` row.
+  // Stream row + schedule row succeed or fail together, so a failing
+  // schedule insert can never leave an orphan `streams` row.
   const persist = db.transaction(() => {
     if (newStream) {
-      if (newStream.plid && newStream.playlistMode) {
-        if (newStream.playlistMode === 'acak') {
-          db.prepare('UPDATE playlists SET shuffle=1, loop_playlist=1 WHERE id=?').run(newStream.plid);
-        } else if (newStream.playlistMode === 'tanpa_loop') {
-          db.prepare('UPDATE playlists SET shuffle=0, loop_playlist=0 WHERE id=?').run(newStream.plid);
-        } else {
-          db.prepare('UPDATE playlists SET shuffle=0, loop_playlist=1 WHERE id=?').run(newStream.plid);
-        }
-      }
       const insertStream = db.prepare(`INSERT INTO streams
         (name, video_id, playlist_id, title_playlist_id, thumbnail_playlist_id, channel_name, category, platform, rtmp_url, stream_key, loop_video,
-         re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...newStream.values);
+         re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode, playlist_shuffle, playlist_loop)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...newStream.values);
       effectiveStreamId = Number(insertStream.lastInsertRowid);
     }
 
@@ -314,17 +463,17 @@ router.post('/', (req, res) => {
       (stream_id, start_at, stop_at, status, schedule_type, daily_time_start, daily_time_stop, mode_duration, duration_hours, repeat_days, date_range_start, date_range_end, playlist_pattern, paused)
       VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`).run(
       effectiveStreamId,
-      startIso,
-      stopIso,
-      sType,
-      dailyTimeStart || null,
-      dailyTimeStop || null,
-      modeDuration,
-      durationHours || null,
-      safeRepeatDays,
-      isoDate(body.date_range_start),
-      isoDate(body.date_range_end),
-      playlistPattern,
+      timing.startIso,
+      timing.stopIso,
+      timing.sType,
+      timing.dailyTimeStart,
+      timing.dailyTimeStop,
+      timing.modeDuration,
+      timing.durationHours,
+      timing.safeRepeatDays,
+      timing.dateRangeStart,
+      timing.dateRangeEnd,
+      'all', // playlist_pattern is not applied; never store a fake pattern
     );
   });
 
@@ -338,20 +487,34 @@ router.post('/', (req, res) => {
   res.redirect('/schedules?notice=' + encodeURIComponent('Sesi live terjadwal berhasil dibuat'));
 });
 
-// Toggle pause/resume schedule
+// Toggle pause/resume schedule. Pausing a LIVE schedule stops the stream:
+// previously only the row changed and RTMP kept pushing without a schedule.
 router.post('/:id/toggle', (req, res) => {
   const sch = db.prepare('SELECT * FROM schedules WHERE id=?').get(req.params.id);
   if (!sch) return res.redirect('/schedules?error=Jadwal+tidak+ditemukan');
+  const tz = appTz();
+  const fail = (msg) => res.redirect('/schedules?error=' + encodeURIComponent(msg));
 
-  const newPaused = sch.paused ? 0 : 1;
-  if (newPaused === 1) {
+  if (!sch.paused) {
+    const stopped = stopStreamIfScheduleLive(sch);
     db.prepare("UPDATE schedules SET paused=1, status='cancelled' WHERE id=?").run(req.params.id);
-    return res.redirect('/schedules?notice=' + encodeURIComponent('Jadwal dihentikan sementara (Paused)'));
+    return res.redirect('/schedules?notice=' + encodeURIComponent(
+      stopped
+        ? 'Jadwal di-pause dan stream yang sedang live dihentikan'
+        : 'Jadwal dihentikan sementara (Paused)'));
   }
 
-  // Resuming: if recurring, advance to next valid future occurrence to avoid firing missed occurrences
+  // Resuming. Identity for the overlap guard: this schedule's stream + key.
+  const stream = db.prepare('SELECT id, rtmp_url, stream_key FROM streams WHERE id=?').get(sch.stream_id);
+  if (!stream) return fail('Stream terkait tidak ditemukan');
+  const identity = {
+    streamId: sch.stream_id,
+    plainKey: decryptSecret(stream.stream_key),
+    rtmpUrl: stream.rtmp_url,
+  };
+
+  // Recurring: advance to next valid future occurrence (never fire missed).
   if ((sch.schedule_type === 'daily' || sch.schedule_type === 'days') && sch.daily_time_start) {
-    const tz = process.env.TZ || 'Asia/Jakarta';
     const occ = computeNextOccurrence({
       scheduleType: sch.schedule_type,
       dailyTimeStart: sch.daily_time_start,
@@ -364,36 +527,111 @@ router.post('/:id/toggle', (req, res) => {
       tz,
       refTime: new Date(),
     });
-
-    if (occ) {
-      db.prepare("UPDATE schedules SET paused=0, status='pending', start_at=?, stop_at=?, last_error=NULL WHERE id=?")
-        .run(occ.startIso, occ.stopIso, req.params.id);
-      return res.redirect('/schedules?notice=' + encodeURIComponent('Jadwal diaktifkan kembali'));
-    } else {
+    if (!occ) {
       db.prepare("UPDATE schedules SET paused=0, status='done', last_error='Rentang tanggal telah berakhir' WHERE id=?")
         .run(req.params.id);
       return res.redirect('/schedules?notice=' + encodeURIComponent('Jadwal sudah melewati tanggal berakhir'));
     }
+    const candidate = { ...sch, start_at: occ.startIso, stop_at: occ.stopIso };
+    const conflict = findScheduleConflict(candidate, identity, sch.id, tz);
+    if (conflict) return fail(conflictMessage(conflict) + ' Jadwal tetap di-pause.');
+    db.prepare("UPDATE schedules SET paused=0, status='pending', start_at=?, stop_at=?, last_error=NULL WHERE id=?")
+      .run(occ.startIso, occ.stopIso, req.params.id);
+    return res.redirect('/schedules?notice=' + encodeURIComponent('Jadwal diaktifkan kembali'));
   }
 
-  db.prepare("UPDATE schedules SET paused=0, status='pending' WHERE id=?").run(req.params.id);
+  // One-time: a past start must not be revived into an immediate/zombie run.
+  if (!sch.start_at || new Date(sch.start_at).getTime() <= Date.now()) {
+    return fail('Jadwal sekali jalan ini sudah lewat dan tidak bisa diaktifkan lagi. Edit waktunya atau buat jadwal baru.');
+  }
+  const conflict = findScheduleConflict(sch, identity, sch.id, tz);
+  if (conflict) return fail(conflictMessage(conflict) + ' Jadwal tetap di-pause.');
+  db.prepare("UPDATE schedules SET paused=0, status='pending', last_error=NULL WHERE id=?").run(req.params.id);
   res.redirect('/schedules?notice=' + encodeURIComponent('Jadwal diaktifkan kembali'));
 });
 
-// Duplicate schedule and stream
+// Edit schedule timing (real edit; stream name/video/key live on Sesi Aktif).
+router.post('/:id/edit', (req, res) => {
+  const sch = db.prepare('SELECT * FROM schedules WHERE id=?').get(req.params.id);
+  if (!sch) return res.redirect('/schedules?error=Jadwal+tidak+ditemukan');
+  const fail = (msg) => res.redirect('/schedules?error=' + encodeURIComponent(msg));
+  if (['started', 'stopping', 'finishing'].includes(sch.status)) {
+    return fail('Jadwal sedang live. Pause dulu atau tunggu selesai sebelum mengedit.');
+  }
+  const tz = appTz();
+  const timing = parseScheduleTiming(req.body || {}, tz);
+  if (timing.error) return fail(timing.error);
+
+  // A paused schedule may be edited into a conflicting slot (resume is the
+  // guard); an active one must not be edited into a conflict.
+  if (!sch.paused) {
+    const stream = db.prepare('SELECT id, rtmp_url, stream_key FROM streams WHERE id=?').get(sch.stream_id);
+    if (!stream) return fail('Stream terkait tidak ditemukan');
+    const conflict = findScheduleConflict(timingCandidate(timing), {
+      streamId: sch.stream_id,
+      plainKey: decryptSecret(stream.stream_key),
+      rtmpUrl: stream.rtmp_url,
+    }, sch.id, tz);
+    if (conflict) return fail(conflictMessage(conflict));
+  }
+
+  db.prepare(`
+    UPDATE schedules
+    SET start_at=?, stop_at=?, schedule_type=?, daily_time_start=?, daily_time_stop=?,
+        mode_duration=?, duration_hours=?, repeat_days=?, date_range_start=?,
+        date_range_end=?, status=?, last_error=NULL
+    WHERE id=?
+  `).run(
+    timing.startIso, timing.stopIso, timing.sType, timing.dailyTimeStart,
+    timing.dailyTimeStop, timing.modeDuration, timing.durationHours,
+    timing.safeRepeatDays, timing.dateRangeStart, timing.dateRangeEnd,
+    sch.paused ? 'cancelled' : 'pending',
+    req.params.id,
+  );
+  res.redirect('/schedules?notice=' + encodeURIComponent('Jadwal berhasil diubah'));
+});
+
+// Duplicate schedule and stream. The copy carries the SAME stream key, so it
+// is created PAUSED: two active schedules must never push one key at once.
+// Resuming it is blocked while the original (or any same-key schedule) is
+// active at an overlapping time.
 router.post('/:id/duplicate', (req, res) => {
   const sch = db.prepare('SELECT * FROM schedules WHERE id=?').get(req.params.id);
   if (!sch) return res.redirect('/schedules?error=Jadwal+tidak+ditemukan');
+  const fail = (msg) => res.redirect('/schedules?error=' + encodeURIComponent(msg));
 
   const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(sch.stream_id);
-  if (!stream) return res.redirect('/schedules?error=Stream+terkait+tidak+ditemukan');
+  if (!stream) return fail('Stream terkait tidak ditemukan');
+
+  let dupStartIso = sch.start_at;
+  let dupStopIso = sch.stop_at;
+  if ((sch.schedule_type === 'daily' || sch.schedule_type === 'days') && sch.daily_time_start) {
+    const occ = computeNextOccurrence({
+      scheduleType: sch.schedule_type,
+      dailyTimeStart: sch.daily_time_start,
+      dailyTimeStop: sch.daily_time_stop,
+      modeDuration: sch.mode_duration,
+      durationHours: sch.duration_hours,
+      repeatDays: sch.repeat_days,
+      dateRangeStart: sch.date_range_start,
+      dateRangeEnd: sch.date_range_end,
+      tz: appTz(),
+      refTime: new Date(),
+    });
+    if (!occ) return fail('Jadwal sudah melewati tanggal berakhir, tidak bisa diduplikasi. Buat jadwal baru.');
+    dupStartIso = occ.startIso;
+    dupStopIso = occ.stopIso;
+  } else if (!sch.start_at || new Date(sch.start_at).getTime() <= Date.now()) {
+    // Never duplicate a past one-time schedule into a pending zombie.
+    return fail('Jadwal sekali jalan ini sudah lewat, tidak bisa diduplikasi. Buat jadwal baru dengan waktu mendatang.');
+  }
 
   // Stream copy + schedule copy are one unit of work (no orphan stream rows).
   const duplicate = db.transaction(() => {
     const insertStream = db.prepare(`INSERT INTO streams
       (name, video_id, playlist_id, title_playlist_id, thumbnail_playlist_id, channel_name, category, platform, rtmp_url, stream_key, loop_video,
-       re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+       re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode, playlist_shuffle, playlist_loop)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       stream.name + ' (Copy)',
       stream.video_id,
       stream.playlist_id,
@@ -404,7 +642,9 @@ router.post('/:id/duplicate', (req, res) => {
       stream.platform,
       stream.rtmp_url,
       stream.stream_key,
-      stream.loop_video,
+      // A playlist stream must never carry loop_video=1 (locks ffmpeg on
+      // the first video); don't propagate it from a legacy row either.
+      stream.playlist_id ? 0 : stream.loop_video,
       stream.re_encode,
       stream.video_bitrate,
       stream.keyframe_interval,
@@ -412,35 +652,15 @@ router.post('/:id/duplicate', (req, res) => {
       stream.audio_id,
       stream.audio_volume,
       stream.audio_mode,
+      stream.playlist_shuffle === undefined ? null : stream.playlist_shuffle,
+      stream.playlist_loop === undefined ? null : stream.playlist_loop,
     );
 
     const newStreamId = Number(insertStream.lastInsertRowid);
 
-    let dupStartIso = sch.start_at;
-    let dupStopIso = sch.stop_at;
-    if ((sch.schedule_type === 'daily' || sch.schedule_type === 'days') && sch.daily_time_start) {
-      const tz = process.env.TZ || 'Asia/Jakarta';
-      const occ = computeNextOccurrence({
-        scheduleType: sch.schedule_type,
-        dailyTimeStart: sch.daily_time_start,
-        dailyTimeStop: sch.daily_time_stop,
-        modeDuration: sch.mode_duration,
-        durationHours: sch.duration_hours,
-        repeatDays: sch.repeat_days,
-        dateRangeStart: sch.date_range_start,
-        dateRangeEnd: sch.date_range_end,
-        tz,
-        refTime: new Date(),
-      });
-      if (occ) {
-        dupStartIso = occ.startIso;
-        dupStopIso = occ.stopIso;
-      }
-    }
-
     db.prepare(`INSERT INTO schedules
       (stream_id, start_at, stop_at, status, schedule_type, daily_time_start, daily_time_stop, mode_duration, duration_hours, repeat_days, date_range_start, date_range_end, playlist_pattern, paused)
-      VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`).run(
+      VALUES (?, ?, ?, 'cancelled', ?, ?, ?, ?, ?, ?, ?, ?, 'all', 1)`).run(
       newStreamId,
       dupStartIso,
       dupStopIso,
@@ -452,7 +672,6 @@ router.post('/:id/duplicate', (req, res) => {
       sch.repeat_days,
       sch.date_range_start,
       sch.date_range_end,
-      sch.playlist_pattern,
     );
   });
 
@@ -460,20 +679,32 @@ router.post('/:id/duplicate', (req, res) => {
     duplicate();
   } catch (err) {
     console.error('[schedules] duplicate failed (rolled back):', err.message);
-    return res.redirect('/schedules?error=' + encodeURIComponent('Gagal menduplikasi jadwal. Tidak ada data yang tersimpan.'));
+    return fail('Gagal menduplikasi jadwal. Tidak ada data yang tersimpan.');
   }
 
-  res.redirect('/schedules?notice=' + encodeURIComponent('Jadwal berhasil diduplikasi'));
+  res.redirect('/schedules?notice=' + encodeURIComponent(
+    'Jadwal diduplikasi dalam keadaan PAUSE karena stream key-nya sama persis dengan jadwal asal. ' +
+    'Aktifkan setelah jadwal asal di-pause/dihapus, atau ganti stream key salinan ini di Sesi Aktif.'));
 });
 
 router.post('/:id/cancel', (req, res) => {
-  db.prepare("UPDATE schedules SET status='cancelled' WHERE id=? AND status='pending'").run(req.params.id);
-  res.redirect('/schedules?notice=' + encodeURIComponent('Jadwal dibatalkan'));
+  const sch = db.prepare('SELECT * FROM schedules WHERE id=?').get(req.params.id);
+  if (!sch) return res.redirect('/schedules?error=Jadwal+tidak+ditemukan');
+  const stopped = stopStreamIfScheduleLive(sch);
+  db.prepare("UPDATE schedules SET status='cancelled', paused=1 WHERE id=?").run(req.params.id);
+  res.redirect('/schedules?notice=' + encodeURIComponent(
+    stopped ? 'Jadwal dibatalkan dan stream yang sedang live dihentikan' : 'Jadwal dibatalkan'));
 });
 
 router.post('/:id/delete', (req, res) => {
+  const sch = db.prepare('SELECT * FROM schedules WHERE id=?').get(req.params.id);
+  if (!sch) return res.redirect('/schedules?error=Jadwal+tidak+ditemukan');
+  // Deleting a LIVE schedule stops the stream first; previously the row
+  // vanished and RTMP kept pushing with nothing left to stop it.
+  const stopped = stopStreamIfScheduleLive(sch);
   db.prepare('DELETE FROM schedules WHERE id=?').run(req.params.id);
-  res.redirect('/schedules?notice=' + encodeURIComponent('Jadwal berhasil dihapus'));
+  res.redirect('/schedules?notice=' + encodeURIComponent(
+    stopped ? 'Jadwal dihapus dan stream yang sedang live dihentikan' : 'Jadwal berhasil dihapus'));
 });
 
 module.exports = router;

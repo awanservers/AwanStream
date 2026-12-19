@@ -2,6 +2,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { decryptSecret } = require('../secretBox');
+const { effectivePlaylistMode } = require('../playlistMode');
 
 // Same scheme whitelist as streamManager.assertValidRtmpUrl — repeated
 // here so the muxing path validates right before spawn even if the
@@ -86,11 +87,11 @@ function createMuxingEngine({
 }) {
   const { running, retryStopped } = state;
   const { redact, openStreamLog } = logRedactor;
-  const { shouldRetry, scheduleRetry, clearStopped, resetRetryCount } = retryPolicy;
+  const { shouldRetry, scheduleRetry, clearStopped, resetRetryCount, beginManualStart, noteStableRun } = retryPolicy;
   const { updateActivity } = healthMonitor;
   const { saveHistory } = historyService;
 
-  function startMuxingStream(stream, playlist) {
+  function startMuxingStream(stream, playlist, opts = {}) {
     const audioManager = getAudioManager();
 
     const rawVideos = db.prepare(`
@@ -145,14 +146,10 @@ function createMuxingEngine({
       throw new Error('Muxing playlist has no valid audio tracks on disk');
     }
 
-    clearStopped(stream.id);
-
-    const firstVideo = validVideos[0];
-    db.prepare('UPDATE streams SET video_id=?, audio_id=? WHERE id=?')
-      .run(firstVideo.video_id, validAudios[0].audio_id, stream.id);
-
     assertValidRtmpUrl(stream.rtmp_url);
     const target = buildRtmpTarget(stream.rtmp_url, stream.stream_key);
+
+    const firstVideo = validVideos[0];
     const args = [
       '-hide_banner',
       '-loglevel', 'info',
@@ -236,7 +233,21 @@ function createMuxingEngine({
     const safeArgs = args.map((a) => redact(a, decryptSecret(stream.stream_key)));
     safeLog.write(`\n=== ${new Date().toISOString()} starting muxing ffmpeg (${validVideos.length} videos, ${validAudios.length} audios) ${safeArgs.join(' ')}\n`);
 
-    const mainProc = spawn('ffmpeg', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    let mainProc;
+    try {
+      mainProc = spawn('ffmpeg', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (e) {
+      safeLog.write(`\n=== spawn failed: ${e.message}\n`);
+      safeLog.end();
+      throw e;
+    }
+    // Spawn succeeded: now it is safe to cancel a pending retry (fresh
+    // manual start also resets the retry budget).
+    if (opts.fromRetry || opts.fromAdvance) clearStopped(stream.id);
+    else beginManualStart(stream.id);
+    if (typeof opts.commitGeneration === 'function') opts.commitGeneration();
+    db.prepare('UPDATE streams SET video_id=?, audio_id=? WHERE id=?')
+      .run(firstVideo.video_id, validAudios[0].audio_id, stream.id);
     mainProc.stdin.on('error', () => { /* ignore EPIPE on shutdown */ });
     mainProc.stdout.on('data', (c) => {
       safeLog.write(c);
@@ -256,6 +267,8 @@ function createMuxingEngine({
       audioProcess: null,
       logStream: safeLog,
       lastActivity: Date.now(),
+      startedAt: Date.now(),
+      generation: opts.generation,
       isMuxing: true,
       stopped: false,
       completedNaturally: false,
@@ -271,16 +284,19 @@ function createMuxingEngine({
     };
     running.set(stream.id, entry);
 
-    let audioQueue = buildOrderedAudioQueue(rawAudios, !!playlist.shuffle, null);
+    // Per-stream mode wins; NULL columns inherit the playlist's settings.
+    let audioQueue = buildOrderedAudioQueue(rawAudios, effectivePlaylistMode(stream, playlist).shuffle, null);
     let queueIdx = -1;
     let consecutiveFailures = 0;
 
     function playNextAudioTrack() {
-      if (entry.stopped || !running.has(stream.id)) return;
+      if (entry.stopped || running.get(stream.id) !== entry) return;
 
       queueIdx++;
       if (queueIdx >= audioQueue.length) {
         const latestPl = db.prepare('SELECT loop_playlist, shuffle FROM playlists WHERE id=?').get(playlist.id);
+        const latestStream = db.prepare('SELECT playlist_shuffle, playlist_loop FROM streams WHERE id=?').get(stream.id);
+        const latestMode = effectivePlaylistMode(latestStream || stream, latestPl || playlist);
         const freshAudios = db.prepare(`
           SELECT pai.audio_id, pai.position, a.title, a.filename
           FROM playlist_audio_items pai
@@ -289,8 +305,8 @@ function createMuxingEngine({
           ORDER BY pai.position ASC, pai.id ASC
         `).all(playlist.id);
 
-        if (latestPl && latestPl.loop_playlist && freshAudios.length > 0) {
-          audioQueue = buildOrderedAudioQueue(freshAudios, !!latestPl.shuffle, entry.currentAudioId);
+        if (latestPl && latestMode.loop && freshAudios.length > 0) {
+          audioQueue = buildOrderedAudioQueue(freshAudios, latestMode.shuffle, entry.currentAudioId);
           queueIdx = 0;
         } else {
           safeLog.write(`\n=== ${new Date().toISOString()} muxing audio sequence completed ===\n`);
@@ -367,11 +383,15 @@ function createMuxingEngine({
         safeLog.write(c);
       });
 
-      audioProc.on('exit', (code, signal) => {
+      let audioDone = false;
+      const onAudioDone = (code, signal, spawnErr) => {
+        if (audioDone) return;
+        audioDone = true;
         if (entry.audioProcess === audioProc) {
           entry.audioProcess = null;
         }
-        if (entry.stopped || !running.has(stream.id)) return;
+        if (entry.stopped || running.get(stream.id) !== entry) return;
+        if (spawnErr) code = code === null || code === undefined ? -1 : code;
 
         if (code !== 0 || bytesProduced === 0) {
           safeLog.write(`\n=== ${new Date().toISOString()} muxing audio track id=${track.audio_id} decode failed (code=${code}, signal=${signal}, bytes=${bytesProduced}), skipping ===\n`);
@@ -390,20 +410,29 @@ function createMuxingEngine({
 
         consecutiveFailures = 0;
         playNextAudioTrack();
-      });
-
+      };
+      audioProc.on('exit', (code, signal) => onAudioDone(code, signal, null));
       audioProc.on('error', (err) => {
         safeLog.write(`\n=== muxing audio spawn error: ${err.message}\n`);
+        onAudioDone(null, null, err);
       });
     }
 
-    mainProc.on('exit', (code, signal) => {
-      cleanupStreamEntry(entry);
-      safeLog.write(`\n=== ${new Date().toISOString()} muxing ffmpeg exit code=${code} signal=${signal}\n`);
+    let mainDone = false;
+    const onMainDone = (code, signal, spawnErr) => {
+      if (mainDone) return;
+      mainDone = true;
+      const isCurrent = running.get(stream.id) === entry;
+      if (isCurrent) cleanupStreamEntry(entry);
+      safeLog.write(`\n=== ${new Date().toISOString()} muxing ffmpeg exit code=${code} signal=${signal}${spawnErr ? ` spawnError=${spawnErr.message}` : ''}\n`);
       safeLog.end();
-      if (running.get(stream.id) === entry) {
-        running.delete(stream.id);
+      if (!isCurrent) {
+        // Stop -> start race: this process belongs to a superseded
+        // session. Its exit must not touch the new session's DB row,
+        // history, or retry state.
+        return;
       }
+      running.delete(stream.id);
       const info = db.prepare('SELECT status FROM streams WHERE id=?').get(stream.id);
 
       if (info && info.status === 'running') {
@@ -428,12 +457,15 @@ function createMuxingEngine({
           return;
         }
 
-        const failed = code !== 0 && signal !== 'SIGTERM';
+        const failed = !!spawnErr || (code !== 0 && signal !== 'SIGTERM');
         if (failed) {
+          noteStableRun(stream.id, entry.startedAt);
           if (!retryStopped.has(stream.id) && shouldRetry(stream.id)) {
-            scheduleRetry(stream, firstVideo.filePath, code);
+            scheduleRetry(stream, firstVideo.filePath, spawnErr ? spawnErr.message : code);
           } else {
-            const errMsg = `ffmpeg exited with code ${code}`;
+            const errMsg = spawnErr
+              ? `ffmpeg gagal dijalankan: ${spawnErr.message}`
+              : `ffmpeg exited with code ${code}`;
             db.prepare(`UPDATE streams
               SET status='error', stopped_at=CURRENT_TIMESTAMP, last_error=?
               WHERE id=?`).run(errMsg, stream.id);
@@ -450,11 +482,11 @@ function createMuxingEngine({
           resetRetryCount(stream.id);
         }
       }
-    });
-
-    mainProc.on('error', (err) => {
-      safeLog.write(`\n=== spawn error: ${err.message}\n`);
-    });
+    };
+    mainProc.on('exit', (code, signal) => onMainDone(code, signal, null));
+    // Spawn failure (e.g. ffmpeg missing) fires 'error' and may never
+    // fire 'exit'; without this the stream stayed 'running' forever.
+    mainProc.on('error', (err) => onMainDone(null, null, err));
 
     playNextAudioTrack();
   }
