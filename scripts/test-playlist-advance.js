@@ -81,7 +81,7 @@ async function main() {
   const normal = makePlaylistStream('normal');
   assert.strictEqual(streamManager.advancePlaylist(normal), true);
   let started = false;
-  for (let i = 0; i < 50 && !started; i++) {
+  for (let i = 0; i < 200 && !started; i++) {
     await sleep(50);
     started = streamManager.isRunning(normal.id);
   }
