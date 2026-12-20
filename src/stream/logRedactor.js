@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const { StringDecoder } = require('string_decoder');
 const { decryptSecret } = require('../secretBox');
-const { redactRtmpCredentials } = require('../rtmpUrl');
+const { redactRtmpCredentials, rtmpHoldbackLength } =
+  require('../rtmpUrl');
 
 function redact(text, secret) {
   // Always strip RTMP URL credentials (user:pass@host, ?token=) that
@@ -17,12 +18,56 @@ function redact(text, secret) {
 // Generic RTMP target redaction for log text written by older sessions
 // whose stream key has since been rotated: the current key alone no
 // longer matches, so also blank the last path segment (the key) of any
-// rtmp(s)://host/app/key URL found in the text.
+// rtmp(s)://host/app/key URL found in the text. Credentials are
+// redacted FIRST (round 29): blanking the last segment first left
+// password fragments behind whenever the password contained '/'
+// + '@' or a quote/space/control delimiter, because the segment
+// pattern stopped at the delimiter. A quote inside the app/key
+// segment (host/li've/oldkey, host/live/old'frag@x) stays inside
+// the segment and is blanked with it; surrounding markup
+// ('...oldkey' for, href="...oldkey">click) is preserved.
 function redactRtmpTargets(text) {
-  return String(text).replace(
-    /(rtmps?:\/\/[^/\s'"]+\/(?:[^/\s'"]+\/)+)[^/\s'"]+/g,
-    '$1***REDACTED***'
-  );
+  const cleaned = redactRtmpCredentials(text);
+  return cleaned.replace(/rtmps?:\/\/[^\s]+/gi, (whole) => {
+    const schemeEnd = whole.indexOf('://') + 3;
+    const scheme = whole.slice(0, schemeEnd);
+    let rest = whole.slice(schemeEnd);
+    // Trailing markup/prose suffix: a delimiter run that is not
+    // a single quote/'<'/'>'/backtick between segment chars,
+    // plus sentence punctuation.
+    let suffix = '';
+    for (;;) {
+      const punct = /[,.;:!?)\]}]+$/.exec(rest);
+      if (punct && punct[0].length < rest.length) {
+        suffix = punct[0] + suffix;
+        rest = rest.slice(0, -punct[0].length);
+        continue;
+      }
+      const delim = /["'<>`]+$/.exec(rest);
+      if (delim && delim[0].length < rest.length) {
+        suffix = delim[0] + suffix;
+        rest = rest.slice(0, -delim[0].length);
+        continue;
+      }
+      const markup = /["'<>`]{2,}[^/]*$/.exec(rest);
+      if (markup && markup.index > 0) {
+        suffix = markup[0] + suffix;
+        rest = rest.slice(0, markup.index);
+        continue;
+      }
+      break;
+    }
+    const q = rest.search(/[?#]/);
+    const main = q === -1 ? rest : rest.slice(0, q);
+    const query = q === -1 ? '' : rest.slice(q);
+    const segments = main.split('/');
+    // authority/app only (or authority alone): no key segment.
+    let last = segments.length - 1;
+    while (last > 0 && segments[last] === '') last--;
+    if (last < 2) return whole;
+    segments[last] = '***REDACTED***';
+    return scheme + segments.join('/') + query + suffix;
+  });
 }
 
 // Longest suffix of `text` that is a proper prefix of `secret`. That
@@ -38,23 +83,19 @@ function secretPrefixSuffixLength(text, secret) {
   return 0;
 }
 
-// Round 28 audit: a credential-bearing RTMP URL split across
+// Round 28/29 audit: a credential-bearing RTMP URL split across
 // two ffmpeg chunks leaked both halves (neither half matches
 // the redaction pattern, and the URL password is not the
-// known stream-key secret). Hold back an unterminated RTMP
-// token at the end of the pending text — plus a partial
-// scheme prefix — until whitespace/a quote ends it or the
-// stream ends. Bounded: a token longer than the cap is
-// emitted redacted as-is rather than buffering unboundedly.
+// known stream-key secret) — including splits on a quote,
+// space, control, backslash, query or fragment delimiter
+// inside the password. Hold back the unterminated RTMP token
+// (plus a partial scheme prefix) until a delimiter proves it
+// complete or the stream ends. Bounded: a token longer than
+// the cap is emitted redacted as-is rather than buffering
+// unboundedly.
 const RTMP_TOKEN_HOLD_CAP = 16384;
 function rtmpTokenSuffixLength(text) {
-  const token = /rtmps?:\/\/[^\s"'<>]*$/i.exec(text);
-  if (token && token[0].length <= RTMP_TOKEN_HOLD_CAP) {
-    return token[0].length;
-  }
-  const scheme = /(?:^|[\s"'<>])(r|rt|rtm|rtmp|rtmps|rtmp:|rtmps:|rtmp:\/|rtmps:\/)$/i
-    .exec(text);
-  return scheme ? scheme[1].length : 0;
+  return rtmpHoldbackLength(text, RTMP_TOKEN_HOLD_CAP);
 }
 
 function makeRedactingStream(logStream, secret) {
@@ -138,7 +179,9 @@ function createLogRedactor({ db, logsDir }) {
     // stream key that no longer matches the row. Blank the key segment
     // of every RTMP target regardless of which key it was, and strip
     // any credentials embedded in RTMP URLs.
-    text = redactRtmpCredentials(redactRtmpTargets(text));
+        // redactRtmpTargets redacts credentials first, then the
+    // key segment (see its header).
+    text = redactRtmpTargets(text);
     return text;
   }
 

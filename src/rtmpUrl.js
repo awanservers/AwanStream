@@ -50,46 +50,319 @@ function sanitizeRtmpUrl(rtmpUrl) {
 // target URL, including any userinfo/query a legacy row may carry).
 // Round 28 minor: the old [^/@]+ stopped at the FIRST '@', so a raw
 // '@' inside the password (user:p@ssw0rd@host) leaked everything
-// after it. The userinfo delimiter is the LAST '@' before the path
-// slash (URL authority rules) — greedy within the authority, never
-// across the slash, so an '@' in the path/key segment survives.
-// A raw '/' inside the password (user:pa/ss@host, an unparseable
-// legacy fallback) puts the delimiter after a slash: an authority
-// carrying a non-port ':' (or any '@') is credential-bearing, and
-// its delimiter is the last '@' before the first slash that
-// follows an '@' — that still stops at the host, before the real
-// path. A healthy host:port authority (numeric port, no '@') is
-// never touched, percent-encoded credentials (%40/%2F) redact
-// like raw ones, and query/fragment credentials are blanked too.
+// after it.
+// Round 29 minor: bounding the delimiter by the first slash
+// after the first '@' still leaked a password combining '/'
+// and '@' (user:pa/ss@x/y@host/live -> ***@x/y@host/live: the
+// x/y password fragments stayed in logs, tail, the log
+// endpoint and the canonical fallback), and a quote/'<'/space/
+// control delimiter inside the password ended the token early
+// (user:pa'ss@host -> ***'ss@host). Now:
+//  - Invalid authority (a '/', '?', '#', backslash or token
+//    delimiter before the first '@', i.e. the value cannot be
+//    a parseable userinfo authority): the delimiter is the
+//    LAST '@' before the LAST slash when at least two slashes
+//    follow the first '@' (pa/ss@x/y@host/live -> ***@host/live
+//    and pa/ss@host/live/key@x keeps its app/key@x), otherwise
+//    the last '@' overall (pa/ss@x/y@host -> ***@host; an '@'
+//    in the app segment is over-redacted, which is safe).
+//  - Valid authority: delimiter is the last '@' in the
+//    authority, so '@' in the path/key survives, and a healthy
+//    host:port / [v6]:port authority is never touched.
+//  - A credential-bearing or query-bearing token that ends at
+//    a token delimiter (quote, '<', '>', backtick, whitespace,
+//    control) is extended across the delimiter when a
+//    following chunk carries the '@' delimiter (pa'ss@host,
+//    pa ss@host, pa\tss@host, ?token=se'frag@x), looking
+//    through a few fragment chunks (pa'ss"tt@host). A healthy
+//    complete URL is never extended, so quoted healthy URLs
+//    and following log text / e-mail addresses survive.
+//  - Query/fragment credentials are blanked, including a '?'
+//    or '#' inside the password itself (pa?ss@x/y@host/live
+//    -> ***@host/live, not ***?*** with the host lost).
+const RTMP_DELIM_RE =
+  /[\s\u0000-\u001f\u007f-\u009f"'<>`\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+const RTMP_SCHEME_RE = /rtmps?:\/\//gi;
+
+function isRtmpDelim(ch) { return RTMP_DELIM_RE.test(ch); }
+function rtmpChunkEnd(text, i) {
+  while (i < text.length && !isRtmpDelim(text[i])) i++;
+  return i;
+}
+function rtmpDelimEnd(text, i) {
+  while (i < text.length && isRtmpDelim(text[i])) i++;
+  return i;
+}
+
+// Analyse the part after "rtmp://" (token may already include
+// extension delimiters/chunks). extendedDelim is the offset of
+// the first extension delimiter inside the token, or -1.
+function analyzeRtmpToken(token, extendedDelim) {
+  const firstSlash = token.indexOf('/');
+  const firstAt = token.indexOf('@');
+  const authority = firstSlash === -1 ? token : token.slice(0, firstSlash);
+  const hostPort = /^\[[^\]]*\](:\d*)?$/.test(authority)
+    || /^[^:@]+:\d*$/.test(authority);
+  const credential = authority.includes('@')
+    || (authority.includes(':') && !hostPort);
+  const queryIdx = token.search(/[?#]/);
+  const lastSlash = token.lastIndexOf('/');
+  const invalid = firstAt !== -1 && (credential || extendedDelim !== -1)
+    && ((firstSlash !== -1 && firstSlash < firstAt)
+      || (queryIdx !== -1 && queryIdx < firstAt)
+      || (extendedDelim !== -1 && extendedDelim < firstAt)
+      || token.slice(0, firstAt).includes('\\')
+      // '@' between slashes (pa@ss/tt@host/live) or after an
+      // extension delimiter (pa@ss'tt@x/y@host/live): the
+      // earlier host/app-looking fragments may be password,
+      // so the real delimiter may be the later '@'. A query
+      // extension (?token=se'frag@x) does not invalidate the
+      // credential delimiter already established.
+      || (firstSlash !== -1 && lastSlash > firstSlash
+        && token.slice(firstSlash + 1, lastSlash).includes('@'))
+      || (extendedDelim !== -1 && extendedDelim > firstAt
+        && !(queryIdx !== -1 && queryIdx < extendedDelim)
+        && token.slice(extendedDelim + 1).includes('@')));
+  return {
+    firstSlash, firstAt, authority, hostPort, credential,
+    queryIdx, invalid,
+  };
+}
+
+// Could a following delimiter+chunk still be password/query
+// continuation? Only for credential-bearing, invalid, or
+// query-bearing tokens, and for a bare authority with no path
+// yet (username fragment: user'name@host). A healthy URL with
+// a path and no query is complete: never extend it.
+function rtmpShouldExtend(token, extendedDelim) {
+  const a = analyzeRtmpToken(token, extendedDelim);
+  if (a.invalid) return true;
+  if (a.credential) {
+    if (a.firstAt === -1) return true;
+    if (a.firstSlash === -1) return true;
+    if (a.firstSlash < a.firstAt) return true;
+    return a.queryIdx !== -1 && a.queryIdx > a.firstSlash;
+  }
+  if (a.firstSlash === -1) return true;
+  return a.queryIdx !== -1;
+}
+
+// Look ahead from a delimiter run for a chunk carrying '@'.
+// Intermediate fragment chunks (pa'ss"tt@host) are consumed
+// too, bounded so log prose after a garbage URL is not
+// swallowed whole. Returns the end offset to consume, or -1.
+function rtmpExtensionEnd(text, pos, token) {
+  const a = analyzeRtmpToken(token, -1);
+  let p = pos;
+  for (let iter = 0; iter < 4; iter++) {
+    const dEnd = rtmpDelimEnd(text, p);
+    if (dEnd === p || dEnd >= text.length) return -1;
+    const cEnd = rtmpChunkEnd(text, dEnd);
+    const chunk = text.slice(dEnd, cEnd);
+    if (!chunk || /^rtmps?:\/\//i.test(chunk)) return -1;
+    const at = chunk.indexOf('@');
+    if (at !== -1) {
+      if (chunk.slice(0, at).includes('://')) return -1;
+      // '@' starting the chunk only continues a token that is
+      // already credential/query-bearing (pa'@host); a healthy
+      // host followed by '@mention' is not userinfo.
+      if (at === 0 && !a.credential && a.queryIdx === -1
+        && !a.invalid) return -1;
+      return cEnd;
+    }
+    if (cEnd - pos > 16384) return -1;
+    p = cEnd;
+    if (p >= text.length) return -1;
+  }
+  return -1;
+}
+
+// Scan one RTMP token starting at schemeStart. Returns the
+// consumed end (including extensions / a blanked fragment
+// chunk), the token text after the scheme, and where the
+// first extension delimiter sits inside it.
+function scanRtmpToken(text, schemeStart, schemeEnd) {
+  let pos = rtmpChunkEnd(text, schemeEnd);
+  // A second scheme glued on by punctuation after a complete
+  // first URL (host/live/key,rtmp://user:pass@host2/live) is
+  // a separate URL, not password content; after an incomplete
+  // credential it is password content and stays in the token.
+  const core = text.slice(schemeEnd, pos);
+  const embedded = /rtmps?:\/\//gi;
+  let m;
+  while ((m = embedded.exec(core)) !== null) {
+    if (m.index === 0) continue;
+    const prefix = core.slice(0, m.index);
+    if (!/[,;|)\]}]$/.test(prefix)) continue;
+    const bare = prefix.slice(0, -1);
+    const pa = analyzeRtmpToken(bare, -1);
+    const complete = pa.firstSlash !== -1
+      && (!pa.credential
+        || (pa.firstAt !== -1 && pa.firstAt < pa.firstSlash));
+    if (complete) {
+      return {
+        end: schemeEnd + m.index, token: prefix, extendedDelim: -1,
+      };
+    }
+  }
+  let extendedDelim = -1;
+  while (pos < text.length && isRtmpDelim(text[pos])) {
+    const token = text.slice(schemeEnd, pos);
+    if (!rtmpShouldExtend(token, extendedDelim)) break;
+    const extEnd = rtmpExtensionEnd(text, pos, token);
+    if (extEnd === -1) break;
+    if (extendedDelim === -1) extendedDelim = pos - schemeEnd;
+    pos = extEnd;
+  }
+  // No '@' ever arrived but a quote/control delimiter joins a
+  // fragment chunk to a credential/query token (user:pa'ss,
+  // ?token=se'frag): that fragment is password/query content,
+  // blank it too. A delimiter run longer than one character
+  // (closing quote + '>', quote + space) is surrounding
+  // markup/prose, not a joiner, and is preserved.
+  let tokenEnd = pos;
+  if (pos < text.length && isRtmpDelim(text[pos])
+    && rtmpDelimEnd(text, pos) === pos + 1
+    && !/\s/.test(text[pos])) {
+    const token = text.slice(schemeEnd, pos);
+    const a = analyzeRtmpToken(token, extendedDelim);
+    const fragmentBearing = (a.credential && a.firstAt === -1)
+      || a.queryIdx !== -1;
+    if (fragmentBearing) {
+      const cEnd = rtmpChunkEnd(text, pos + 1);
+      const chunk = text.slice(pos + 1, cEnd);
+      if (chunk && !/^rtmps?:\/\//i.test(chunk)) pos = cEnd;
+    }
+  }
+  return {
+    end: pos,
+    token: text.slice(schemeEnd, tokenEnd),
+    extendedDelim,
+  };
+}
+
+function blankRtmpQuery(s) {
+  const q = s.search(/[?#]/);
+  if (q === -1) return s;
+  const suffix = /[,.;:!?)\]}]+$/.exec(s.slice(q + 1));
+  return s.slice(0, q + 1) + '***' + (suffix ? suffix[0] : '');
+}
+
+function redactRtmpToken(scheme, token, extendedDelim) {
+  const a = analyzeRtmpToken(token, extendedDelim);
+  // Healthy authority, no extension: preserve exactly except
+  // query/fragment credentials. Healthy authority extended
+  // only for a query fragment: blank the query, keep the rest.
+  if (!a.credential && extendedDelim === -1) {
+    return scheme + blankRtmpQuery(token);
+  }
+  if (!a.credential && a.queryIdx !== -1
+    && a.queryIdx < extendedDelim) {
+    return scheme + blankRtmpQuery(token);
+  }
+  if (a.firstAt === -1) {
+    // user:pass with no delimiter at all (garbage legacy):
+    // blank the authority, keep a path/query shape.
+    if (a.queryIdx !== -1
+      && (a.firstSlash === -1 || a.queryIdx < a.firstSlash)) {
+      return scheme + '***' + blankRtmpQuery(token.slice(a.queryIdx));
+    }
+    if (a.firstSlash !== -1) {
+      return scheme + '***' + blankRtmpQuery(token.slice(a.firstSlash));
+    }
+    return scheme + '***';
+  }
+  let delim;
+  if (!a.invalid) {
+    const bound = a.firstSlash === -1 ? token.length : a.firstSlash;
+    delim = token.slice(0, bound).lastIndexOf('@');
+  } else {
+    const lastSlash = token.lastIndexOf('/');
+    const slashesAfterAt = token.slice(a.firstAt).split('/').length - 1;
+    if (lastSlash !== -1 && slashesAfterAt >= 2) {
+      delim = token.slice(0, lastSlash).lastIndexOf('@');
+      if (delim === -1) delim = token.lastIndexOf('@');
+    } else {
+      delim = token.lastIndexOf('@');
+    }
+  }
+  return scheme + '***@' + blankRtmpQuery(token.slice(delim + 1));
+}
+
 function redactRtmpCredentials(text) {
-  const cleaned = String(text === undefined || text === null ? '' : text)
-    .replace(/(rtmps?:\/\/)([^\s"'<>]+)/gi, (whole, scheme, rest) => {
-      const cut = rest.search(/[?#]/);
-      const main = cut === -1 ? rest : rest.slice(0, cut);
-      const suffix = cut === -1 ? '' : rest.slice(cut);
-      const slash = main.indexOf('/');
-      const authority = slash === -1 ? main : main.slice(0, slash);
-      const hasAt = authority.includes('@');
-      // host:port (or [v6]:port) is the only healthy ':' form.
-      const hostPort = /^\[[^\]]*\](:\d*)?$/.test(authority)
-        || /^[^:@]+:\d*$/.test(authority);
-      if (!hasAt && (hostPort || !authority.includes(':'))) {
-        return whole;
+  const s = String(text === undefined || text === null ? '' : text);
+  let out = '';
+  let i = 0;
+  RTMP_SCHEME_RE.lastIndex = 0;
+  let m;
+  while ((m = RTMP_SCHEME_RE.exec(s)) !== null) {
+    if (m.index < i) continue;
+    const schemeEnd = m.index + m[0].length;
+    const scan = scanRtmpToken(s, m.index, schemeEnd);
+    out += s.slice(i, m.index)
+      + redactRtmpToken(m[0], scan.token, scan.extendedDelim);
+    i = scan.end;
+    RTMP_SCHEME_RE.lastIndex = i;
+  }
+  return out + s.slice(i);
+}
+
+// Length of the suffix of `text` a streaming log writer must
+// hold back: an RTMP token (or partial scheme) that reaches
+// the end of the pending text may still grow a credential
+// continuation in the next chunk, whatever delimiter the
+// split falls on (quote, space, control, backslash, query,
+// fragment, slash, '@'). A complete healthy/valid token
+// followed by a delimiter is safe to emit. Bounded by cap:
+// a longer token is emitted redacted as-is rather than
+// buffering unboundedly.
+function rtmpHoldbackLength(text, cap) {
+  const limit = cap || 16384;
+  const s = String(text || '');
+  const partial = /(?:^|[\s"'<>`([{,;|=])(r|rt|rtm|rtmp|rtmps|rtmp:|rtmps:|rtmp:\/|rtmps:\/)$/i
+    .exec(s);
+  let hold = partial ? partial[1].length : 0;
+  RTMP_SCHEME_RE.lastIndex = 0;
+  let m;
+  let last = null;
+  while ((m = RTMP_SCHEME_RE.exec(s)) !== null) last = m;
+  if (last) {
+    const schemeEnd = last.index + last[0].length;
+    const scan = scanRtmpToken(s, last.index, schemeEnd);
+    let holdFrom = -1;
+    if (scan.end >= s.length) {
+      holdFrom = last.index;
+    } else if (rtmpShouldExtend(scan.token, scan.extendedDelim)) {
+      const rest = s.slice(scan.end);
+      // Delimiter run to the end, or delimiter+fragment chunks
+      // (within the extension lookahead) reaching the end:
+      // the next chunk may still supply the '@'.
+      if (/^[\s\u0000-\u001f\u007f-\u009f"'<>`]+$/.test(rest)) {
+        holdFrom = last.index;
+      } else {
+        let p = scan.end;
+        let chunks = 0;
+        let incomplete = true;
+        while (p < s.length) {
+          const dEnd = rtmpDelimEnd(s, p);
+          if (dEnd === p) { incomplete = false; break; }
+          if (dEnd >= s.length) break;
+          const cEnd = rtmpChunkEnd(s, dEnd);
+          const chunk = s.slice(dEnd, cEnd);
+          if (!chunk || chunk.includes('@')
+            || /^rtmps?:\/\//i.test(chunk)) {
+            incomplete = false; break;
+          }
+          chunks++;
+          if (chunks > 4) { incomplete = false; break; }
+          p = cEnd;
+        }
+        if (incomplete && chunks > 0) holdFrom = last.index;
       }
-      const firstAt = main.indexOf('@');
-      if (firstAt === -1) {
-        // user:pass with no delimiter at all (garbage legacy):
-        // blank the whole authority, keep the path.
-        return scheme + '***'
-          + (slash === -1 ? '' : main.slice(slash)) + suffix;
-      }
-      const slashAfterAt = main.indexOf('/', firstAt);
-      const bound = slashAfterAt === -1 ? main.length : slashAfterAt;
-      const delim = main.slice(0, bound).lastIndexOf('@');
-      return scheme + '***@' + main.slice(delim + 1) + suffix;
-    });
-  return cleaned
-    .replace(/(rtmps?:\/\/[^\s"']+?)([?#])[^\s"']*/gi, '$1$2***');
+    }
+    if (holdFrom !== -1) hold = Math.max(hold, s.length - holdFrom);
+  }
+  return hold > limit ? 0 : hold;
 }
 
 // Round 26/27: ONE canonical form for "same RTMP endpoint"
@@ -273,5 +546,5 @@ function sameRtmpTarget(a, b) {
 
 module.exports = {
   assertValidRtmpUrl, sanitizeRtmpUrl, redactRtmpCredentials,
-  canonicalRtmpUrl, sameRtmpTarget,
+  canonicalRtmpUrl, sameRtmpTarget, rtmpHoldbackLength,
 };

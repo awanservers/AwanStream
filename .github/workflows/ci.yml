@@ -126,6 +126,9 @@ jobs:
       - name: Round 28 regression tests (raw-@ credential redaction, lowercase orphan mark definition)
         run: node scripts/test-round28-redact-orphan-case.js
 
+      - name: Round 29 regression tests (slash/@/slash + quote/control delimiter credential redaction)
+        run: node scripts/test-round29-redact-delimiters.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 
