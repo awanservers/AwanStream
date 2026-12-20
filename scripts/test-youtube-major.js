@@ -70,6 +70,7 @@ function channel(id, title, stats = {}) {
     id,
     snippet: { title, customUrl: '@' + title.replace(/\s+/g, ''), thumbnails: {} },
     statistics: {
+      hiddenSubscriberCount: !!stats.hidden,
       subscriberCount: String(stats.subs ?? 100),
       videoCount: String(stats.videos ?? 5),
       viewCount: String(stats.views ?? 1234567),
@@ -95,11 +96,13 @@ class FakeOAuth2 {
     }
   }
 }
+let validationCalls = 0;
 const fakeGoogle = {
   auth: { OAuth2: FakeOAuth2 },
   youtube: ({ auth }) => ({
     channels: {
       list: async () => {
+        validationCalls++;
         const ch = channelByRefresh[auth.creds.refresh_token];
         if (ch instanceof Error) throw ch;
         return { data: { items: ch ? [ch] : [] } };
@@ -133,7 +136,7 @@ function sessionOk(metadataCapture) {
       metadataCapture.meta = JSON.parse(call.body);
       metadataCapture.auth = call.headers.Authorization;
       metadataCapture.uploadLength = call.headers['X-Upload-Content-Length'];
-      return fakeResponse(200, { headers: { Location: 'https://upload.example/session/abc' } });
+      return fakeResponse(200, { headers: { Location: 'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=abc' } });
     }
     return null;
   };
@@ -326,7 +329,7 @@ async function main() {
       (video_id, account_id, channel_id, title, privacy, category_id, status,
        bytes_sent, total_bytes, resumable_session_enc)
       VALUES (?, ?, 'UC_A', 'Restart', 'private', '10', 'uploading', 4, 10, ?)`)
-      .run(videoId, accA, encryptSecret('https://upload.example/session/restart'));
+      .run(videoId, accA, encryptSecret('https://www.googleapis.com/upload/youtube/v3/videos?upload_id=restart'));
     const ranges4 = [];
     fetchHandler = (call) => {
       ranges4.push(call.headers['Content-Range']);
@@ -418,6 +421,245 @@ async function main() {
     const done6 = await waitJob(uploader, job6.jobId);
     check('cancelled + session DELETE sent', done6.status === 'cancelled' && deleteCalled);
 
+
+    // ---------- review M1: TTL for invalid/unknown, no page blocking ----------
+    console.log('[review M1] validation TTL all states');
+    db.prepare("UPDATE youtube_accounts SET validation_state='invalid', last_validated_at=CURRENT_TIMESTAMP WHERE id=?").run(accLast);
+    let callsBefore = validationCalls;
+    await manager.refreshValidationIfStale();
+    check('fresh invalid is NOT revalidated on refresh (TTL)', validationCalls === callsBefore,
+      'calls ' + callsBefore + '->' + validationCalls);
+    const cachedInvalid = await manager.validateAccount(accLast, { ifStale: true });
+    check('validateAccount ifStale returns cached invalid without API call',
+      !cachedInvalid.ok && cachedInvalid.state === 'invalid' && validationCalls === callsBefore);
+    db.prepare("UPDATE youtube_accounts SET validation_state='unknown', last_validated_at=CURRENT_TIMESTAMP WHERE id=?").run(accLast);
+    await manager.refreshValidationIfStale();
+    check('fresh unknown is NOT revalidated on refresh (TTL)', validationCalls === callsBefore);
+    db.prepare("UPDATE youtube_accounts SET last_validated_at=datetime('now','-1 hour') WHERE id=?").run(accLast);
+    await manager.refreshValidationIfStale();
+    check('stale unknown IS revalidated after TTL', validationCalls > callsBefore
+      && manager.getAccount(accLast).validation_state === 'valid');
+    const videosRouteSrc = fs.readFileSync(path.join(ROOT, 'src/routes/videos.js'), 'utf8');
+    const profileRouteSrc = fs.readFileSync(path.join(ROOT, 'src/routes/profile.js'), 'utf8');
+    const youtubeRouteSrc = fs.readFileSync(path.join(ROOT, 'src/routes/youtube.js'), 'utf8');
+    check('assets/profile pages never block on YouTube validation',
+      !videosRouteSrc.includes('refreshValidationIfStale')
+      && !profileRouteSrc.includes('refreshValidationIfStale'));
+    check('forced validation only via explicit YouTube button route + resume audit',
+      youtubeRouteSrc.includes("router.post('/validate/:id'")
+      && youtubeRouteSrc.includes("audit(req, 'youtube.resume'"));
+
+    // ---------- review M2: latest row wins over old done ----------
+    console.log('[review M2] latest upload row + warning surface');
+    const oldDone = Number(db.prepare(`INSERT INTO youtube_uploads
+      (video_id, account_id, status, youtube_video_id, last_error, total_bytes)
+      VALUES (?, ?, 'done', 'oldvid', 'peringatan lama', 10)`).run(videoId, accA).lastInsertRowid);
+    const newErr = Number(db.prepare(`INSERT INTO youtube_uploads
+      (video_id, account_id, status, last_error, total_bytes, resumable_session_enc)
+      VALUES (?, ?, 'error', 'putus di tengah', 10, ?)`)
+      .run(videoId, accA, encryptSecret('https://www.googleapis.com/upload/youtube/v3/videos?upload_id=m2')).lastInsertRowid);
+    const latest = uploader.getLatestUploadForVideo(videoId);
+    check('newer error-resumable beats older done (Lanjutkan can appear)',
+      latest.id === newErr && latest.status === 'error' && latest.has_resumable_session === true
+      && latest.last_error === 'putus di tengah', JSON.stringify(latest));
+    db.prepare('DELETE FROM youtube_uploads WHERE id IN (?, ?)').run(oldDone, newErr);
+
+    // ---------- review M5: disconnect undecryptable tokens ----------
+    console.log('[review M5] disconnect undecryptable / access-only');
+    const badEnc = 'enc:v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA==:AAAA';
+    const accX1 = Number(db.prepare(`INSERT INTO youtube_accounts
+      (channel_id, channel_title, access_token, refresh_token, validation_state, last_validated_at)
+      VALUES ('UC_X1', 'X1', ?, ?, 'unknown', CURRENT_TIMESTAMP)`)
+      .run(encryptSecret('access-X1'), badEnc).lastInsertRowid);
+    revoked.length = 0;
+    const dX1 = await manager.disconnect(accX1);
+    check('undecryptable refresh: row kept, failure reported, access revoked',
+      !dX1.ok && !!manager.getAccount(accX1) && revoked.includes('access-X1')
+      && /tidak bisa didekripsi/.test(dX1.revokeError || ''), JSON.stringify(dX1));
+    const accX2 = Number(db.prepare(`INSERT INTO youtube_accounts
+      (channel_id, channel_title, access_token, refresh_token, validation_state, last_validated_at)
+      VALUES ('UC_X2', 'X2', ?, ?, 'unknown', CURRENT_TIMESTAMP)`)
+      .run(badEnc, badEnc).lastInsertRowid);
+    const dX2 = await manager.disconnect(accX2);
+    check('all tokens undecryptable: row kept, not reported success',
+      !dX2.ok && !!manager.getAccount(accX2));
+    const accX3 = Number(db.prepare(`INSERT INTO youtube_accounts
+      (channel_id, channel_title, access_token, refresh_token, validation_state, last_validated_at)
+      VALUES ('UC_X3', 'X3', ?, '', 'unknown', CURRENT_TIMESTAMP)`)
+      .run(encryptSecret('access-X3')).lastInsertRowid);
+    revoked.length = 0;
+    const dX3 = await manager.disconnect(accX3);
+    check('access-only token is revoked and row removed',
+      dX3.ok && !manager.getAccount(accX3) && revoked.includes('access-X3'));
+    db.prepare('DELETE FROM youtube_accounts WHERE id IN (?, ?)').run(accX1, accX2);
+
+    // ---------- minor: exchange DB failure revokes new token ----------
+    console.log('[review minor] exchange insert failure + hidden subs + allowlist');
+    db.exec(`CREATE TRIGGER fail_yt_insert BEFORE INSERT ON youtube_accounts
+      WHEN NEW.channel_id='UC_FAILDB' BEGIN SELECT RAISE(ABORT, 'db fail simulasi'); END`);
+    tokensByCode['code-faildb'] = { access_token: 'access-faildb', refresh_token: 'refresh-faildb' };
+    channelByRefresh['refresh-faildb'] = channel('UC_FAILDB', 'FailDB');
+    revoked.length = 0;
+    let failDbThrew = false;
+    try { await manager.exchangeCodeAndStore('code-faildb'); } catch (_) { failDbThrew = true; }
+    db.exec('DROP TRIGGER fail_yt_insert');
+    check('exchange INSERT failure revokes new token, no row',
+      failDbThrew && revoked.includes('refresh-faildb')
+      && !db.prepare("SELECT id FROM youtube_accounts WHERE channel_id='UC_FAILDB'").get());
+
+    const accHidden = seedAccount('UC_HIDDEN', 'Channel Sembunyi', 'refresh-H', 'access-H');
+    channelByRefresh['refresh-H'] = channel('UC_HIDDEN', 'Channel Sembunyi', { hidden: true, subs: 0 });
+    await manager.validateAccount(accHidden);
+    check('hiddenSubscriberCount stored as flag',
+      manager.getAccount(accHidden).hidden_subscriber_count === 1);
+    await manager.disconnect(accHidden);
+
+    check('session URI allowlist https googleapis only',
+      uploader._isAllowedSessionUri('https://www.googleapis.com/upload/youtube/v3/videos?upload_id=x')
+      && uploader._isAllowedSessionUri('https://upload.googleapis.com/upload?upload_id=x')
+      && !uploader._isAllowedSessionUri('http://www.googleapis.com/upload?upload_id=x')
+      && !uploader._isAllowedSessionUri('https://evil.example/session')
+      && !uploader._isAllowedSessionUri('https://www.googleapis.com.evil.example/session')
+      && !uploader._isAllowedSessionUri('https://user:pass@www.googleapis.com/session')
+      && !uploader._isAllowedSessionUri('https://www.googleapis.com:8443/session'));
+
+    // Evil session URI from create: never PUT to it, never stored.
+    fetchCalls = [];
+    fetchHandler = (call) => {
+      if (call.method === 'POST') {
+        return fakeResponse(200, { headers: { Location: 'https://evil.example/session/steal' } });
+      }
+      return fakeResponse(500, { body: 'must not be called' });
+    };
+    const jobEvil = uploader.start(videoId, { accountId: accA, title: 'Evil', privacy: 'private' });
+    const doneEvil = await waitJob(uploader, jobEvil.jobId);
+    check('non-googleapis session URI rejected, no PUT, not stored',
+      doneEvil.status === 'error' && /tidak valid/.test(doneEvil.error)
+      && fetchCalls.every((c) => c.method === 'POST')
+      && !db.prepare('SELECT resumable_session_enc FROM youtube_uploads WHERE id=?').get(jobEvil.uploadId).resumable_session_enc,
+      doneEvil.error);
+
+    // ---------- review M4: create/query transient retry, 401 once ----------
+    console.log('[review M4] transient retry create/query, quota/auth no retry');
+    let createPosts = 0;
+    const capRetry = {};
+    fetchHandler = (call) => {
+      if (call.method === 'POST') {
+        createPosts++;
+        if (createPosts <= 2) return fakeResponse(503, { body: 'backend error' });
+      }
+      const s = sessionOk(capRetry)(call);
+      if (s) return s;
+      if (call.headers['Content-Range'] === 'bytes 0-3/10') return fakeResponse(308, { headers: { Range: 'bytes=0-3' } });
+      if (call.headers['Content-Range'] === 'bytes 4-7/10') return fakeResponse(308, { headers: { Range: 'bytes=0-7' } });
+      return fakeResponse(201, { body: { id: 'ytretry', snippet: { channelId: 'UC_A' }, status: { privacyStatus: 'private' } } });
+    };
+    const jobRetry = uploader.start(videoId, { accountId: accA, title: 'RetryCreate', privacy: 'private' });
+    const doneRetry = await waitJob(uploader, jobRetry.jobId);
+    check('createSession 503 retried with backoff then succeeds',
+      doneRetry.status === 'done' && createPosts === 3, 'posts=' + createPosts);
+
+    const resumeRow2 = Number(db.prepare(`INSERT INTO youtube_uploads
+      (video_id, account_id, channel_id, title, privacy, category_id, status, bytes_sent, total_bytes, resumable_session_enc)
+      VALUES (?, ?, 'UC_A', 'ResumeQuery', 'private', '10', 'error', 4, 10, ?)`)
+      .run(videoId, accA, encryptSecret('https://www.googleapis.com/upload/youtube/v3/videos?upload_id=q')).lastInsertRowid);
+    let queryCalls = 0;
+    fetchHandler = (call) => {
+      const range = call.headers['Content-Range'];
+      if (range === 'bytes */10') {
+        queryCalls++;
+        if (queryCalls === 1) return fakeResponse(500, { body: 'oops' });
+        if (queryCalls === 2) return fakeResponse(429, { body: 'slow down' });
+        return fakeResponse(308, { headers: { Range: 'bytes=0-3' } });
+      }
+      if (range === 'bytes 4-7/10') return fakeResponse(308, { headers: { Range: 'bytes=0-7' } });
+      return fakeResponse(201, { body: { id: 'ytq', snippet: { channelId: 'UC_A' }, status: { privacyStatus: 'private' } } });
+    };
+    const resumed2 = await uploader.resume(resumeRow2);
+    const doneResume2 = await waitJob(uploader, resumed2.jobId);
+    check('query offset 500/429 retried then resume succeeds',
+      doneResume2.status === 'done' && queryCalls === 3, 'queries=' + queryCalls);
+
+    let authPosts = 0;
+    const capAuth = {};
+    fetchHandler = (call) => {
+      if (call.method === 'POST') {
+        authPosts++;
+        if (authPosts === 1) {
+          return fakeResponse(401, { body: { error: { errors: [{ reason: 'authError' }], message: 'unauthorized' } } });
+        }
+        capAuth.auth = call.headers.Authorization;
+      }
+      const s = sessionOk(capAuth)(call);
+      if (s) return s;
+      if (call.headers['Content-Range'] === 'bytes 0-3/10') return fakeResponse(308, { headers: { Range: 'bytes=0-3' } });
+      if (call.headers['Content-Range'] === 'bytes 4-7/10') return fakeResponse(308, { headers: { Range: 'bytes=0-7' } });
+      return fakeResponse(201, { body: { id: 'ytauth', snippet: { channelId: 'UC_A' }, status: { privacyStatus: 'private' } } });
+    };
+    const jobAuth = uploader.start(videoId, { accountId: accA, title: 'AuthRefresh', privacy: 'private' });
+    const doneAuth = await waitJob(uploader, jobAuth.jobId);
+    check('create 401 refreshes token once and retries',
+      doneAuth.status === 'done' && authPosts === 2 && capAuth.auth === 'Bearer access-A-refreshed',
+      capAuth.auth);
+
+    // Resume re-validates account: dead token blocks, session kept.
+    const accDead = seedAccount('UC_DEAD', 'Channel Mati', 'refresh-DEAD', 'access-DEAD');
+    channelByRefresh['refresh-DEAD'] = Object.assign(new Error('invalid_grant: token revoked'), { code: 401 });
+    const deadRow = Number(db.prepare(`INSERT INTO youtube_uploads
+      (video_id, account_id, channel_id, title, privacy, category_id, status, total_bytes, resumable_session_enc)
+      VALUES (?, ?, 'UC_DEAD', 'Dead', 'private', '10', 'error', 10, ?)`)
+      .run(videoId, accDead, encryptSecret('https://www.googleapis.com/upload/youtube/v3/videos?upload_id=dead')).lastInsertRowid);
+    fetchCalls = [];
+    let resumeDeadThrew = false;
+    try { await uploader.resume(deadRow); } catch (e) { resumeDeadThrew = /belum terverifikasi/.test(e.message); }
+    const deadAfter = db.prepare('SELECT * FROM youtube_uploads WHERE id=?').get(deadRow);
+    check('resume re-validates account, dead token blocks, session kept, no fetch',
+      resumeDeadThrew && deadAfter.status === 'error' && !!deadAfter.resumable_session_enc
+      && fetchCalls.length === 0);
+    await manager.disconnect(accDead);
+
+    // ---------- review M3: chunk timeout -> query offset -> resume ----------
+    console.log('[review M3] per-request timeout');
+    check('chunk timeout scales with chunk size',
+      uploader._timeoutForChunkBytes(8 * 1024 * 1024) > uploader._timeoutForChunkBytes(256 * 1024)
+      && uploader._timeoutForChunkBytes(8 * 1024 * 1024) >= 120000);
+    uploader._setDepsForTest({ fetchImpl: fakeFetch, chunkSize: 4, sleepImpl: async () => {}, requestTimeoutMs: 30 });
+    const capTimeout = {};
+    let chunkAttempts = 0;
+    fetchHandler = (call, options) => {
+      const s = sessionOk(capTimeout)(call);
+      if (s) return s;
+      const range = call.headers['Content-Range'];
+      if (range === 'bytes */10') return fakeResponse(308, {}); // nothing confirmed
+      chunkAttempts++;
+      if (chunkAttempts === 1) {
+        // Hung chunk: only the per-request timeout can save us.
+        return new Promise((_, reject) => {
+          options.signal.addEventListener('abort', () => {
+            const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+          }, { once: true });
+        });
+      }
+      if (range === 'bytes 0-3/10') return fakeResponse(308, { headers: { Range: 'bytes=0-3' } });
+      if (range === 'bytes 4-7/10') return fakeResponse(308, { headers: { Range: 'bytes=0-7' } });
+      return fakeResponse(201, { body: { id: 'yttimeout', snippet: { channelId: 'UC_A' }, status: { privacyStatus: 'private' } } });
+    };
+    const jobTimeout = uploader.start(videoId, { accountId: accA, title: 'Timeout', privacy: 'private' });
+    const doneTimeout = await waitJob(uploader, jobTimeout.jobId);
+    check('hung chunk times out, queries offset, resumes and finishes',
+      doneTimeout.status === 'done' && chunkAttempts >= 2, JSON.stringify(doneTimeout));
+    uploader._setDepsForTest({ fetchImpl: fakeFetch, chunkSize: 4, sleepImpl: async () => {} });
+
+    // Modal reset between videos (static: fields + explicit defaults).
+    const videosJs = fs.readFileSync(path.join(ROOT, 'public/js/videos.js'), 'utf8');
+    check('modal resets channel/template/desc/tags/privacy/category/AI per video',
+      videosJs.includes('resetUploadFields()')
+      && videosJs.includes("privacy: 'unlisted'")
+      && videosJs.includes("categoryId: '10'")
+      && videosJs.includes('ai.checked = false')
+      && videosJs.includes("templateEl.value = ''")
+      && videosJs.includes('values.length === 1'));
+
     // ---------- honest analytics render ----------
     console.log('[analytics] no invented hours/revenue');
     const ejs = require('ejs');
@@ -427,15 +669,33 @@ async function main() {
       status: { connected: true, configured: true },
       accounts: [{
         id: accA, channel_id: 'UC_A', channel_title: 'Channel A', thumbnail_url: null,
-        subscriber_count: 100, video_count: 5, view_count: 1234567,
-        validation_state: 'unknown', validation_error: null, created_at: '2026-01-01',
+        subscriber_count: 0, hidden_subscriber_count: 1, video_count: 5, view_count: 1234567,
+        validation_state: 'valid', validation_error: null,
+        last_validated_at: new Date().toISOString(), created_at: '2026-01-01',
+      }, {
+        id: 999, channel_id: 'UC_BAD', channel_title: 'Channel Invalid', thumbnail_url: null,
+        subscriber_count: 999999, hidden_subscriber_count: 0, video_count: 999, view_count: 999999999,
+        validation_state: 'invalid', validation_error: 'token mati',
+        last_validated_at: new Date().toISOString(), created_at: '2026-01-01',
+      }, {
+        id: 998, channel_id: 'UC_STALE', channel_title: 'Channel Stale', thumbnail_url: null,
+        subscriber_count: 888888, hidden_subscriber_count: 0, video_count: 888, view_count: 888888888,
+        validation_state: 'valid', validation_error: null,
+        last_validated_at: new Date(Date.now() - 3600000).toISOString(), created_at: '2026-01-01',
       }],
       templates: [],
     });
-    check('analytics shows real views, no Rp fabrication',
-      html.includes('1.234.567') && html.includes('Views') && !/Rp\s*[0-9]/.test(html));
-    check('unvalidated channel not labeled verified',
-      html.includes('BELUM TERVERIFIKASI') && !html.includes('>TERVERIFIKASI<'));
+    const analyticsHtml = html.slice(html.indexOf('tab-content-analytics'));
+    check('analytics sums only valid+fresh, no Rp fabrication',
+      analyticsHtml.includes('1.234.567') && analyticsHtml.includes('Views')
+      && !/Rp\s*[0-9]/.test(analyticsHtml)
+      && !analyticsHtml.includes('999') && !analyticsHtml.includes('888'));
+    check('hidden subscribers shown as disembunyikan, not misleading 0',
+      html.includes('Subs disembunyikan') && html.includes('Disembunyikan'));
+    check('invalid channel not labeled verified, valid one is',
+      html.includes('TIDAK VALID') && html.includes('>TERVERIFIKASI<'));
+    check('explicit validate button rendered per channel',
+      html.includes('/youtube/validate/' + accA));
 
     // ---------- HTTP: modal + form encoding ----------
     console.log('[http] modal trigger + urlencoded & multipart form');
@@ -538,6 +798,38 @@ async function main() {
       && capMp.meta.status.containsSyntheticMedia === false
       && capMp.auth === 'Bearer access-LAST',
       JSON.stringify(capMp.meta));
+
+    // M2 render: newer error-resumable + done warning visible on rows.
+    const warnVideoId = Number(db.prepare(
+      "INSERT INTO videos (title, filename, size_bytes, status) VALUES ('Video Peringatan', 'peringatan.mp4', 10, 'ready')"
+    ).run().lastInsertRowid);
+    db.prepare(`INSERT INTO youtube_uploads
+      (video_id, account_id, status, youtube_video_id, last_error, total_bytes)
+      VALUES (?, ?, 'done', 'warnvid', 'YouTube menerapkan privasi "private", bukan "public" yang dipilih.', 10)`)
+      .run(warnVideoId, accA);
+    const resumableRowId = Number(db.prepare(`INSERT INTO youtube_uploads
+      (video_id, account_id, status, last_error, total_bytes, resumable_session_enc)
+      VALUES (?, ?, 'error', 'Sesi terputus uji M2', 10, ?)`)
+      .run(videoId, accA, encryptSecret('https://www.googleapis.com/upload/youtube/v3/videos?upload_id=m2http')).lastInsertRowid);
+    const videosResp2 = await fetch(base + '/videos', { headers: { Cookie: cookie } });
+    const videosHtml2 = await videosResp2.text();
+    check('row shows Lanjutkan for newer resumable error after reload',
+      videosHtml2.includes('data-yt-resume-upload="' + resumableRowId + '"'));
+    check('row renders last_error after reload (not only modal)',
+      videosHtml2.includes('Upload YouTube gagal: Sesi terputus uji M2'));
+    check('row renders applied-privacy warning after reload',
+      videosHtml2.includes('YouTube menerapkan privasi'));
+
+    const validateResp = await fetch(base + '/youtube/validate/' + accA, {
+      method: 'POST', redirect: 'manual',
+      headers: { Cookie: cookie, 'x-csrf-token': csrf, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ _csrf: csrf }).toString(),
+    });
+    check('explicit validate route works',
+      [302, 303].includes(validateResp.status)
+      && decodeURIComponent(validateResp.headers.get('location') || '').includes('terverifikasi'),
+      validateResp.headers.get('location'));
+
   } finally {
     try { fs.unlinkSync(filePath); } catch (_) {}
     try {
