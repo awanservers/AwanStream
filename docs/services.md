@@ -567,115 +567,25 @@ Match regex `\.(mp3|m4a|aac|wav|ogg|opus|flac|wma)$`.
 
 ## `src/youtubeManager.js`
 
-**Purpose:** YouTube OAuth manager (Phase 1). Handle authorization flow + token persistence + auto-refresh.
+**Purpose:** YouTube OAuth multi-channel + validasi koneksi ke API.
 
-### State
-
-- Tabel `youtube_accounts` (single row, multi-row not supported by current logic)
-
-### Exports
-
-```js
-const youtubeManager = require('./youtubeManager');
-// Methods: SCOPES, isConfigured, getAuthUrl, exchangeCodeAndStore,
-//          getAccount, getAuthedClient, getStatus, disconnect,
-//          reconcileOnBoot
-```
-
-#### `isConfigured()` → `boolean`
-
-Cek env vars `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REDIRECT_URI`.
-
-#### `getAuthUrl()` → `string`
-
-Return Google OAuth consent URL. **Throws** kalau credentials belum diset.
-
-Scopes: `youtube.upload`, `youtube.readonly`. `access_type: 'offline'` + `prompt: 'consent'` supaya selalu dapat refresh_token.
-
-#### `exchangeCodeAndStore(code)` → `{ channelId, channelTitle }` (async)
-
-- Exchange auth code → tokens via OAuth2 client
-- Fetch channel info via `youtube.channels.list({ mine: true })`
-- `DELETE FROM youtube_accounts` (single-account model)
-- INSERT row baru dengan tokens + channel info
-
-#### `getAuthedClient()` → `OAuth2Client | null`
-
-Return OAuth2 client object dengan credentials dari DB. **Auto-refresh transparently** — pakai `oauth2.on('tokens', ...)` untuk persist refreshed tokens kembali ke DB.
-
-#### `getStatus()` → `{ connected, configured, channelId?, channelTitle?, connectedAt? }`
-
-Quick check untuk UI badges.
-
-#### `disconnect()` → `{ ok, alreadyDisconnected?, revokeError? }` (async)
-
-- Try revoke token di Google (best-effort, kalau gagal tetap clear DB)
-- `DELETE FROM youtube_accounts`
-
-**Sentuh file ini kalau:** tambah multi-account support, tambah encrypt token at rest (pakai SESSION_SECRET sebagai key), submit OAuth consent untuk verification.
+- Tabel `youtube_accounts`: satu baris per channel, token terenkripsi at-rest, `validation_state` (`valid`/`invalid`/`unknown`) + `last_validated_at` + statistik channel nyata.
+- `exchangeCodeAndStore(code)`: exchange (`getToken`, timeout terbatas) → fetch channel (`channels.list mine=true`, timeout) → baru simpan. Gagal fetch/tidak ada channel = tidak ada baris hantu dan token baru dicabut (`revokeQuietly`, timeout terbatas). `getToken` resolve sesudah timeout → token telat dicabut di latar; cleanup revoke yang gagal (termasuk timeout lalu gagal di server) di-retry latar terbatas dengan backoff (token yang ternyata sudah tersimpan di baris tidak dicabut). Batas jujur: revoke tak pernah settle/semua retry gagal/restart sebelum retry = token bisa tetap hidup, cabut manual di myaccount.google.com/permissions.
+- `validateAccount(id, {ifStale})` / `refreshValidationIfStale()`: token harus milik `channel_id` tersimpan; sukses memperbarui statistik. `getStatus().connected` hanya true untuk validasi segar — baris DB saja bukan bukti.
+- `getAccount(id)` / `getAuthedClient(id)` / `getAccessToken(id)`: selalu channel eksplisit; id tidak ada = null, bukan channel terakhir.
+- `disconnect(id?)`: dengan id mencabut token channel itu saja; tanpa id mencabut token tiap channel secara paralel. Setiap revoke (`tryRevoke`) punya timeout terbatas, jadi satu revoke macet tidak memblokir disconnect semua selamanya. Revoke gagal/timeout mempertahankan baris agar token tetap bisa dicabut dari panel.
+- Test seam `_setGoogleForTest(fake)` untuk stub API di `scripts/test-youtube-major.js`.
 
 ---
 
 ## `src/youtubeUploader.js`
 
-**Purpose:** YouTube upload manager (Phase 2). Resumable upload via googleapis.
+**Purpose:** Upload resumable sungguhan mengikuti protokol YouTube (bukan multipart googleapis).
 
-### State
-
-- `jobs: Map<jobId, { jobState, abortController, logStream }>` — in-memory
-- Tabel `youtube_uploads` track full lifecycle
-
-### Exports
-
-```js
-const youtubeUploader = require('./youtubeUploader');
-// Methods: start, cancel, getProgress, listJobs,
-//          getLatestUploadForVideo, tailLog, reconcileOnBoot
-```
-
-#### `start(videoId, options)` → `{ jobId, uploadId }`
-
-- **Throws:**
-  - `Error('Video not found')`
-  - `Error('Video file missing on disk')`
-  - `Error('No YouTube account connected')`
-  - `Error('An upload for this video is already in progress')`
-
-**Options:**
-- `title` — default `videos.title`, max 100 chars
-- `description` — default empty
-- `privacy` — `'private'` | `'unlisted'` (default) | `'public'`
-- `categoryId` — default `'10'` (Music)
-- `tags` — array, default empty (max 30)
-
-**Side effects:**
-- Insert row `youtube_uploads` dengan `status='pending'`
-- Spawn upload async (fire-and-forget) via `youtube.videos.insert({ media: { body: fs.createReadStream(...) } })`
-- Progress tracked via `onUploadProgress` callback, persisted ke DB tiap 5%
-- AbortController di-attach untuk cancel
-- On success: update DB `status='done'`, `youtube_video_id`, `finished_at`
-- On error: update DB `status='error'`, `last_error`
-- Job stays in Map 30 detik setelah selesai supaya client bisa poll final status
-
-#### `cancel(jobId)` → `boolean`
-
-`abortController.abort()` → trigger AbortError di googleapis → exit handler set `status='cancelled'`.
-
-#### `getProgress(jobId)` → `jobState | null`
-
-```js
-{
-  jobId, uploadId, videoId, title, privacy, categoryId,
-  status, bytesSent, totalBytes, percent,
-  youtubeVideoId, error, startedAt, finishedAt
-}
-```
-
-#### `getLatestUploadForVideo(videoId)` → DB row atau null
-
-Priority: `status='done'` row terbaru. Fallback ke row apa pun terbaru. Dipakai untuk annotate video library row.
-
-**Sentuh file ini kalau:** tambah set thumbnail via API, tambah set tags/description templates, tambah schedule publish via API, tambah resume across server restarts (need to persist resumable upload URL).
+- `start(videoId, {accountId, templateId, title, description, tags, privacy, categoryId, isAiContent})`: field `undefined` jatuh ke template lalu default; privasi eksplisit harus valid dan dikirim persis; beberapa channel tanpa pilihan = error. Metadata + deklarasi Konten AI (`containsSyntheticMedia`) masuk body session.
+- Protokol: POST session URI (`uploadType=resumable`, metadata JSON) → PUT chunk 8 MiB `Content-Range` → 308/`Range` = offset terkonfirmasi (progress jujur per chunk). Putus/5xx → backoff → query `bytes */total` → lanjut dari offset server. Sesi tersimpan terenkripsi di `youtube_uploads.resumable_session_enc` (tidak pernah di-log/dikirim ke client); `reconcileOnBoot()` dan `resume(uploadId)` melanjutkan sesi yang sama, 404 sesi = error kedaluwarsa jujur.
+- `cancel(jobId)`: abort + `DELETE` sesi di YouTube. Error kuota/batas/rate-limit dipetakan (`_mapApiError`); retry: 429 (termasuk rate-limit berstatus 429) dan 5xx/network/timeout di-retry backoff terbatas; `rateLimitExceeded`/`userRateLimitExceeded` berstatus 403, kuota (`quotaExceeded`/`dailyLimitExceeded`, status apa pun), batas upload, dan auth/forbidden tidak di-retry otomatis (401 refresh token sekali). Counter kegagalan chunk hanya direset bila offset terkonfirmasi melewati high-water mark sesi (regresi/osilasi offset dihitung kegagalan). Log stream punya error handler — gagal log tidak menjatuhkan proses.
+- `getProgress`/`listJobs` tidak pernah memuat token/session URI. Test seam `_setDepsForTest({fetchImpl, chunkSize, sleepImpl, logStreamFactory})`.
 
 ---
 
@@ -854,8 +764,10 @@ Helper internal `parseLocalToUTC(str, tz)` — convert `YYYY-MM-DDTHH:MM` (brows
 | GET | `/youtube` | Status page (3 states: not-configured / not-connected / connected) |
 | GET | `/youtube/connect` | Redirect ke Google OAuth consent screen |
 | GET | `/youtube/callback` | OAuth callback handler — exchange code, persist tokens |
-| POST | `/youtube/disconnect` | Revoke token + clear DB |
-| POST | `/youtube/upload/:videoId` | Start upload (return JSON kalau Accept: application/json) |
+| POST | `/youtube/disconnect/:id?` | Revoke channel terpilih (tanpa id: semua, per-token) |
+| POST | `/youtube/validate/:id` | Paksa validasi ulang satu channel (eksplisit, abaikan TTL) |
+| POST | `/youtube/upload/:videoId` | Start upload ke channel terpilih (urlencoded/multipart; JSON kalau Accept: application/json) |
+| POST | `/youtube/uploads/:uploadId/resume` | Lanjutkan sesi resumable tersimpan |
 | GET | `/youtube/upload/:jobId/progress` | JSON progress polling |
 | POST | `/youtube/upload/:jobId/cancel` | Abort upload via AbortController |
 | GET | `/youtube/uploads/active` | List in-memory active jobs |

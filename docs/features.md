@@ -614,95 +614,52 @@ pending → started → done | error
 
 ## YouTube Upload
 
-**Apa:** Upload video langsung ke YouTube dari AwanStream tanpa harus download dulu ke PC. Sangat berguna kalau AwanStream di-deploy di VPS dengan bandwidth besar — file 30 GB selesai dalam menit, bukan jam.
+**Apa:** Upload video langsung ke YouTube dari AwanStream tanpa harus download dulu ke PC.
 
 ### Connect (OAuth)
 
 **Cara pakai:**
-1. Setup Google Cloud project + OAuth credentials (lihat `docs/youtube-setup.md`)
-2. Tambahkan ke `.env`:
-   ```env
-   YOUTUBE_CLIENT_ID=...
-   YOUTUBE_CLIENT_SECRET=...
-   YOUTUBE_REDIRECT_URI=http://localhost:8080/youtube/callback
-   ```
-3. Restart AwanStream
-4. Buka `/youtube` (sidebar: YouTube)
-5. Klik **Connect YouTube** → redirect ke Google consent screen
-6. Login + setujui akses (upload + read channel info)
-7. Status berubah jadi **Connected** dengan channel name
+1. Setup Google Cloud project + OAuth credentials (lihat `docs/youtube-setup.md`), isi `YOUTUBE_CLIENT_ID`/`YOUTUBE_CLIENT_SECRET`/`YOUTUBE_REDIRECT_URI` di `.env`, restart.
+2. Buka `/youtube`, klik **Login dengan YouTube**, setujui akses (upload + read channel info).
+3. Channel tampil **TERVERIFIKASI** hanya sesudah token divalidasi ke API (`channels.list mine=true` dan channel_id cocok); baris DB saja tidak dianggap connected. Statistik subscriber/video/views diperbarui dari API saat validasi — jam tonton dan pendapatan tidak tersedia dari API/scope saat ini dan tidak ditampilkan (tidak ditebak).
 
 **Teknis:**
-- Tabel: `youtube_accounts` (channel_id, channel_title, access_token, refresh_token, expiry_date, scope)
-- Single-account model — connect satu kali, semua upload pakai akun itu
-- Refresh token auto-update via googleapis `oauth2.on('tokens')` event
-- Disconnect tombol revoke token di Google + clear DB row
+- Tabel: `youtube_accounts` (satu baris per channel; token terenkripsi at-rest; `validation_state` valid/invalid/unknown + `last_validated_at`)
+- Multi-channel: upload wajib memilih channel tujuan bila lebih dari satu terhubung — tidak ada fallback "channel terakhir"
+- Exchange OAuth yang gagal mengambil channel tidak menyimpan akun (tidak ada akun hantu) dan token barunya dicabut
+- Disconnect per channel mencabut token channel itu; disconnect semua mencabut token tiap channel secara paralel, yang gagal revoke dipertahankan agar bisa dicoba lagi dari panel. Semua panggilan googleapis di luar upload (exchange `getToken`, revoke, validasi channel, ambil/refresh access token) punya timeout terbatas — satu revoke macet tidak memblokir disconnect semua selamanya. `getToken` yang resolve sesudah timeout dicabut tokennya di latar (tanpa baris hantu), dan cleanup revoke exchange yang gagal/timeout-lalu-gagal di-retry latar terbatas; batas jujurnya, bila revoke tidak pernah settle, semua retry gagal, atau proses restart sebelum retry latar jalan, token bisa tetap hidup di Google dan perlu dicabut manual di myaccount.google.com/permissions
 
 ### Upload video
 
 **Cara pakai:**
-1. Di video library, klik tombol YouTube (icon biru) di row video status `ready`
-2. Modal terbuka dengan form:
-   - **Title** — default dari `videos.title`, max 100 karakter
-   - **Privacy** — Unlisted (default, recommended) / Private / Public
-   - **Category** — Music (default), People & Blogs, Entertainment, Gaming, Education, Science & Tech
-3. Klik **Start upload**
-4. Progress bar real-time + bytes sent/total + percent + status
-5. Setelah selesai → 2 tombol:
-   - **Open in YouTube Studio** — edit metadata + publish manual
-   - **View on YouTube** — buka video page
-
-**Default behavior:**
-- Privacy: **Unlisted** — supaya kamu bisa cek hasil dulu sebelum public
-- Description: empty (edit di Studio)
-- Tags: empty (edit di Studio)
-- Notify subscribers: **false**
-- Made for kids: **false**
+1. Di Manajer Aset, klik tombol upload di kartu/baris video.
+2. Modal: pilih **channel tujuan**, **template** (opsional; mengisi deskripsi/tag/kategori/privasi/deklarasi Konten AI — nama template bukan judul video), title, deskripsi, tag, **privacy** (diterapkan persis: private tetap private, public langsung publish), category, dan centang **Konten AI** bila relevan (dikirim sebagai `status.containsSyntheticMedia`).
+3. Klik **Start upload**; progress = byte yang sudah dikonfirmasi YouTube per chunk. Selesai → tombol Open in YouTube Studio / View on YouTube; bila YouTube menerapkan privasi berbeda dari pilihan (mis. project API belum diaudit), panel menampilkan peringatan.
 
 **Teknis:**
-- Tabel: `youtube_uploads` (video_id, youtube_video_id, title, privacy, category_id, status, bytes_sent, total_bytes, percent, last_error, started_at, finished_at)
-- Status state machine: `pending → uploading → done | error | cancelled`
-- Module: `src/youtubeUploader.js`
-- Resumable upload via googleapis `youtube.videos.insert` — handle chunked transfer + auto-retry transparently
-- Cancel via `AbortController` signal
-- Log per upload: `logs/youtube-upload-<id>.log`
-- Reconcile on boot: stale `pending`/`uploading` rows → `error` ("upload interrupted by server restart")
+- Tabel: `youtube_uploads` (video_id, account_id, channel_id, title, description, tags, is_ai_content, template_id, privacy, category_id, status, bytes_sent, total_bytes, percent, resumable_session_enc, last_error, started_at, finished_at)
+- Status: `pending → uploading → done | error | cancelled`
+- Resumable sungguhan mengikuti protokol YouTube (POST session URI → PUT chunk `Content-Range` → 308/`Range`; putus/5xx → query `bytes */total` lalu lanjut dari offset terkonfirmasi). Bukan `videos.insert` multipart googleapis yang mengulang dari nol. Sesi tersimpan terenkripsi, jadi restart server melanjutkan sesi yang sama selama belum kedaluwarsa (404 sesi = error jujur, mulai baru). Cancel ikut `DELETE` sesi di YouTube. Setiap request punya timeout (chunk diskalakan ukuran); kegagalan transien pada create/query/chunk: 429 (termasuk rate-limit berstatus 429) dan 5xx/network/timeout di-retry backoff terbatas; `rateLimitExceeded`/`userRateLimitExceeded` berstatus 403, kuota (`quotaExceeded`/`dailyLimitExceeded`, status apa pun), batas upload, dan auth/forbidden tidak di-retry otomatis (401 refresh token sekali). Counter kegagalan hanya direset bila offset terkonfirmasi melewati puncak tertinggi sesi (high-water mark) — offset yang mundur lalu naik ke titik sama dihitung kegagalan, bukan progres, jadi osilasi offset mati terbatas. Session URI hanya https `*.googleapis.com`. Baris video menampilkan upload terbaru kronologis termasuk tombol Lanjutkan + warning/`last_error` sesudah reload, dan modal reset field antar-video.
+- Error kuota/batas upload/rate-limit dipetakan ke pesan jelas; retry-nya mengikuti aturan di atas (429 backoff terbatas, rate-limit 403 dan kuota tidak di-retry). Form modal dikirim urlencoded (server juga menerima multipart lama) supaya field tidak hilang.
+- Log per upload: `logs/youtube-upload-<id>.log` (tanpa token/session URI); error log tidak menjatuhkan proses.
 
 ### Resume modal
 
-**Apa:** Kalau modal di-close mid-upload, klik icon biru YouTube di video row akan re-open modal dan resume polling progress. Server upload tetap jalan independen dari modal.
-
-**Cara pakai:**
-1. Mulai upload, modal close
-2. Di video row, icon YouTube biru dengan badge percent muncul (auto-refresh tiap 3 detik)
-3. **Klik icon biru itu** → modal terbuka kembali
-4. Polling progress resume otomatis dari job aktif
-
-**Teknis:**
-- Button uploading punya `data-yt-watch-job` (untuk badge auto-update) + `data-yt-resume-job` (untuk click handler)
-- Click handler set `resumeMode = true`, skip form, langsung tampilkan progress view
-- `resumeMode` di-check di submit handler — kalau true, return early supaya tidak start upload baru
-
-**Limitasi sekarang:**
-- Job hilang dari memory 30 detik setelah selesai → klik icon setelah itu reload page
-- Server restart mid-upload → status `error`, harus mulai dari awal (no resume across restarts)
-- Cuma visible di halaman `/videos` — kalau navigate ke halaman lain tidak ada indicator
+Modal ditutup mid-upload: tombol persen di kartu/baris video membuka lagi modal progress. Upload terputus yang sesinya masih tersimpan menampilkan tombol lanjutkan (resume sesi, bukan dari nol).
 
 **Endpoints:**
-- `GET /youtube` — status page (3 states: not-configured / not-connected / connected)
-- `GET /youtube/connect` — redirect ke Google consent
-- `GET /youtube/callback` — OAuth callback handler
-- `POST /youtube/disconnect` — revoke + clear DB
-- `POST /youtube/upload/:videoId` — start upload (return JSON kalau Accept: application/json)
-- `GET /youtube/upload/:jobId/progress` — JSON polling
-- `POST /youtube/upload/:jobId/cancel` — abort
-- `GET /youtube/uploads/active` — list active jobs
+- `GET /youtube` — koneksi channel + template + analytics nyata
+- `GET /youtube/connect` / `GET /youtube/callback` — OAuth
+- `POST /youtube/disconnect/:id?` — revoke channel terpilih (tanpa id: semua channel)
+- `POST /youtube/validate/:id` — paksa validasi ulang satu channel (tombol Validasi Ulang; halaman lain tidak memvalidasi)
+- `POST /youtube/templates`, `POST /youtube/templates/:id/delete`
+- `POST /youtube/upload/:videoId` — start upload (JSON bila Accept: application/json)
+- `POST /youtube/uploads/:uploadId/resume` — lanjutkan sesi resumable tersimpan
+- `GET /youtube/upload/:jobId/progress`, `POST /youtube/upload/:jobId/cancel`, `GET /youtube/uploads/active`
 
 **Quota:**
-- Default: 10,000 units/hari per Google Cloud project
-- Upload video = ~1,600 units → max **6 video/hari**
-- Reset jam 00:00 Pacific Time (= 15:00 WIB)
-- Request quota increase di Google Cloud Console kalau perlu
+- Upload memakai kuota YouTube Data API v3 project kamu; batas persisnya tergantung project/audit Google dan bisa berubah — cek Google Cloud Console.
+- Bila kuota habis, panel menampilkan pesan kuota yang jelas dan tidak me-retry otomatis (retry hanya membakar kuota).
 
 ---
 

@@ -3,11 +3,30 @@ const express = require('express');
 const crypto = require('crypto');
 const youtubeManager = require('../youtubeManager');
 const youtubeUploader = require('../youtubeUploader');
+const multer = require('multer');
 const { db } = require('../db');
 
-const router = express.Router();
+// The upload modal historically sent FormData (multipart) while the app
+// only parsed urlencoded bodies, so title/privacy/category silently
+// vanished. The client now sends urlencoded, and this parser also
+// accepts multipart field-only posts so a stale cached page still works.
+const parseFields = multer({ limits: { fields: 32, fieldSize: 64 * 1024 } }).none();
+function parseFieldsIfMultipart(req, res, next) {
+  const ct = String(req.headers['content-type'] || '');
+  if (!ct.startsWith('multipart/form-data')) return next();
+  return parseFields(req, res, next);
+}
 
-router.get('/', (req, res) => {
+const router = express.Router();
+// Express 4 does not catch async handler rejections: a DB throw
+// would hang the request instead of reaching the 500 error handler.
+const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+router.get('/', asyncHandler(async (req, res) => {
+  // "Connected" must be validated against the API, not just a DB row.
+  // Stale-only (TTL applies to valid/invalid/unknown alike) and
+  // parallel; forced re-validation is the explicit button below.
+  try { await youtubeManager.refreshValidationIfStale(); } catch (_) {}
   const configured = youtubeManager.isConfigured();
   const status = youtubeManager.getStatus();
   const accounts = youtubeManager.getAccounts();
@@ -29,7 +48,7 @@ router.get('/', (req, res) => {
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
-});
+}));
 
 // Step 1 of OAuth: redirect to Google consent screen.
 router.get('/connect', (req, res) => {
@@ -49,16 +68,22 @@ router.get('/connect', (req, res) => {
 });
 
 // Step 2 of OAuth: callback from Google with the auth code.
-router.get('/callback', async (req, res) => {
+router.get('/callback', asyncHandler(async (req, res) => {
   const { code, error: oauthError, error_description, state } = req.query;
 
   // Verify OAuth state (anti account-linking CSRF). One-time use:
   // clear it whatever happens next.
   const expectedState = req.session ? req.session.youtubeOauthState : null;
   if (req.session) delete req.session.youtubeOauthState;
-  const stateOk = !!expectedState && !!state
-    && String(state).length === String(expectedState).length
-    && crypto.timingSafeEqual(Buffer.from(String(state)), Buffer.from(String(expectedState)));
+  // Compare BYTE lengths: a multibyte state with the same character
+  // count as the expected hex state has more bytes, and
+  // timingSafeEqual throws on unequal buffer lengths (crashing the
+  // callback instead of rejecting the state).
+  const stateBuf = state ? Buffer.from(String(state)) : null;
+  const expectedBuf = expectedState ? Buffer.from(String(expectedState)) : null;
+  const stateOk = !!stateBuf && !!expectedBuf
+    && stateBuf.length === expectedBuf.length
+    && crypto.timingSafeEqual(stateBuf, expectedBuf);
   if (!stateOk) {
     return res.redirect('/youtube?error=' + encodeURIComponent(
       'OAuth state tidak cocok. Mulai ulang koneksi YouTube dari halaman ini.'
@@ -83,18 +108,43 @@ router.get('/callback', async (req, res) => {
       'OAuth exchange gagal: ' + (e.message || 'unknown error')
     ));
   }
+}));
+
+// Explicit forced re-validation (ignores TTL) for one channel.
+router.post('/validate/:id', async (req, res) => {
+  audit(req, 'youtube.validate', 'id=' + req.params.id);
+  try {
+    const v = await youtubeManager.validateAccount(Number(req.params.id));
+    if (v.ok) {
+      return res.redirect('/youtube?notice=' + encodeURIComponent('Channel terverifikasi terhubung'));
+    }
+    return res.redirect('/youtube?error=' + encodeURIComponent(
+      'Validasi channel gagal (' + v.state + ')' + (v.error ? ': ' + v.error : '')));
+  } catch (e) {
+    return res.redirect('/youtube?error=' + encodeURIComponent(e.message));
+  }
 });
 
 router.post('/disconnect/:id?', async (req, res) => {
-  audit(req, 'youtube.disconnect', 'id=' + (req.params.id || 'all'));
+  const targetId = req.params.id || (req.body && req.body.id) || null;
+  audit(req, 'youtube.disconnect', 'id=' + (targetId || 'all'));
   try {
-    const targetId = req.params.id || req.body.id || null;
+    // With an id: revoke + remove exactly that channel. Without: revoke
+    // every channel's own token; a channel whose revoke fails keeps its
+    // row so the token stays revocable from this panel.
     const result = await youtubeManager.disconnect(targetId);
-    const note = result.alreadyDisconnected
-      ? 'Sudah terputus'
-      : (result.revokeError
-          ? 'Koneksi lokal diputus (peringatan token: ' + result.revokeError + ')'
-          : 'Koneksi channel YouTube berhasil diputuskan');
+    let note;
+    if (result.alreadyDisconnected) {
+      note = 'Sudah terputus';
+    } else if (result.failed && result.failed.length) {
+      note = 'Sebagian channel belum terputus (revoke token gagal, koneksi dipertahankan agar bisa dicoba lagi): ' +
+        result.failed.map((f) => '#' + f.id + ' ' + f.error).join('; ') +
+        (result.disconnectedIds.length ? '. Channel lain berhasil diputuskan.' : '');
+    } else {
+      note = result.disconnectedIds.length > 1
+        ? result.disconnectedIds.length + ' channel YouTube berhasil diputuskan'
+        : 'Koneksi channel YouTube berhasil diputuskan';
+    }
     res.redirect('/youtube?notice=' + encodeURIComponent(note));
   } catch (e) {
     res.redirect('/youtube?error=' + encodeURIComponent(e.message));
@@ -106,7 +156,13 @@ router.post('/templates', (req, res) => {
   try {
     const { title, description, tags, category_id, privacy, is_ai_content } = req.body;
     if (!title || !title.trim()) {
-      return res.redirect('/youtube?error=' + encodeURIComponent('Judul template wajib diisi'));
+      return res.redirect('/youtube?error=' + encodeURIComponent('Nama template wajib diisi'));
+    }
+    if (privacy && !['private', 'unlisted', 'public'].includes(privacy)) {
+      return res.redirect('/youtube?error=' + encodeURIComponent('Privasi template tidak valid'));
+    }
+    if (category_id && !/^\d{1,3}$/.test(String(category_id))) {
+      return res.redirect('/youtube?error=' + encodeURIComponent('Kategori template tidak valid'));
     }
     db.prepare(`INSERT INTO youtube_templates (title, description, tags, category_id, privacy, is_ai_content)
       VALUES (?, ?, ?, ?, ?, ?)`).run(
@@ -134,26 +190,67 @@ router.post('/templates/:id/delete', (req, res) => {
 
 // -- Upload routes --------------------------------------------------------
 
-router.post('/upload/:videoId', (req, res) => {
+router.post('/upload/:videoId', parseFieldsIfMultipart, async (req, res) => {
   const videoId = Number(req.params.videoId);
-  const { title, privacy, category_id } = req.body;
-
+  const body = req.body || {};
+  audit(req, 'youtube.upload', 'videoId=' + videoId + ' accountId=' + (body.account_id || '-'));
+  const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json');
   try {
+    // Validate the chosen channel (or the only channel) if its last
+    // validation is stale, so upload never trusts a bare DB row.
+    let candidateId = body.account_id || null;
+    if (!candidateId) {
+      const accounts = youtubeManager.getAccounts();
+      if (accounts.length === 1) candidateId = accounts[0].id;
+    }
+    if (candidateId) {
+      const v = await youtubeManager.validateAccount(candidateId, { ifStale: true });
+      if (!v.ok) {
+        throw new Error('Channel YouTube belum terverifikasi terhubung' +
+          (v.error ? ' (' + v.error + ')' : '') + '. Periksa halaman YouTube.');
+      }
+    }
+    // Undefined = "not supplied" (template/default applies); a supplied
+    // empty string is the user's explicit choice and is kept.
+    const opt = (v) => (v === undefined ? undefined : v);
     const result = youtubeUploader.start(videoId, {
-      title,
-      privacy,
-      categoryId: category_id,
+      accountId: opt(body.account_id),
+      templateId: opt(body.template_id),
+      title: opt(body.title),
+      description: opt(body.description),
+      tags: opt(body.tags),
+      privacy: opt(body.privacy),
+      categoryId: opt(body.category_id),
+      // Checkbox semantics: marker present => unchecked means explicit
+      // "bukan konten AI"; no marker => template/default decides.
+      isAiContent: body.is_ai_content_present !== undefined
+        ? body.is_ai_content === '1'
+        : (body.is_ai_content !== undefined ? body.is_ai_content === '1' : undefined),
     });
-    if (req.xhr || (req.headers.accept || '').includes('application/json')) {
+    if (wantsJson) {
       return res.json({ ok: true, jobId: result.jobId, uploadId: result.uploadId });
     }
     res.redirect('/videos?notice=' + encodeURIComponent(
-      `YouTube upload started — check progress in video row (job ${result.jobId})`
+      'Upload YouTube dimulai — pantau progres di baris video'
     ));
   } catch (e) {
-    if (req.xhr || (req.headers.accept || '').includes('application/json')) {
+    if (wantsJson) {
       return res.status(400).json({ ok: false, error: e.message });
     }
+    res.redirect('/videos?error=' + encodeURIComponent(e.message));
+  }
+});
+
+router.post('/uploads/:uploadId/resume', async (req, res) => {
+  const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json');
+  audit(req, 'youtube.resume', 'uploadId=' + req.params.uploadId);
+  try {
+    // resume() re-validates the target account before continuing.
+    const result = await youtubeUploader.resume(Number(req.params.uploadId));
+    if (wantsJson) return res.json({ ok: true, jobId: result.jobId, uploadId: result.uploadId });
+    res.redirect('/videos?notice=' + encodeURIComponent('Upload YouTube dilanjutkan dari sesi sebelumnya'));
+  } catch (e) {
+    if (wantsJson) return res.status(400).json({ ok: false, error: e.message });
     res.redirect('/videos?error=' + encodeURIComponent(e.message));
   }
 });
@@ -165,6 +262,7 @@ router.get('/upload/:jobId/progress', (req, res) => {
 });
 
 router.post('/upload/:jobId/cancel', (req, res) => {
+  audit(req, 'youtube.cancel', 'jobId=' + req.params.jobId);
   const ok = youtubeUploader.cancel(req.params.jobId);
   if (req.xhr || (req.headers.accept || '').includes('application/json')) {
     return res.json({ ok });

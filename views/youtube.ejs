@@ -15,9 +15,30 @@
     subscriber_count: 0,
     video_count: 0,
     view_count: 0,
+    validation_state: 'valid',
+    verified: true,
+    last_validated_at: new Date().toISOString(),
+    hidden_subscriber_count: 0,
     created_at: status.connectedAt || ''
   }] : []);
   const _templates = (typeof templates !== 'undefined' && templates) ? templates : [];
+  // Satu syarat untuk badge/dot/analytics: valid DAN segar (TTL 10
+  // menit) DAN token masih bisa didekripsi. Server menghitungnya
+  // sebagai acc.verified (token tidak pernah dikirim ke view);
+  // verified===false (basi / tak terdekripsi) tidak pernah dilabeli
+  // TERVERIFIKASI dan tidak ikut analytics. Fallback segar+valid
+  // hanya untuk render tanpa flag server.
+  const _isFreshValid = (acc) => {
+    if (!acc || acc.verified === false) return false;
+    if (acc.validation_state !== 'valid' || !acc.channel_id) return false;
+    if (!acc.last_validated_at) return false;
+    const raw = String(acc.last_validated_at);
+    const t = Date.parse(raw.includes('T') ? raw : raw.replace(' ', 'T') + 'Z');
+    return Number.isFinite(t) && (Date.now() - t) <= 10 * 60 * 1000;
+  };
+  const _validAccounts = _accounts.filter(_isFreshValid);
+  const _subsKnown = _validAccounts.filter((c) => !c.hidden_subscriber_count);
+  const _subsHidden = _validAccounts.filter((c) => c.hidden_subscriber_count);
 %>
 
 <div class="yt-page-wrapper">
@@ -120,7 +141,7 @@
                     <%= (acc.channel_title || 'Y')[0].toUpperCase() %>
                   </div>
                 <% } %>
-                <span class="yt-online-dot" title="Channel Terhubung"></span>
+                <% if (_isFreshValid(acc)) { %><span class="yt-online-dot" title="Channel terverifikasi terhubung"></span><% } %>
               </div>
 
               <div class="yt-channel-details">
@@ -128,35 +149,37 @@
                   <%= acc.channel_title || 'YouTube Channel' %>
                 </div>
 
-                <!-- Stats Row: Subs | Videos | Hours | Revenue -->
+                <!-- Stats Row: hanya angka nyata dari statistics channel API -->
                 <div class="yt-stats-row">
                   <span class="yt-stat-item">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                    <span><%= Number(acc.subscriber_count || 0).toLocaleString('id-ID') %> Subs</span>
+                    <span><%= acc.hidden_subscriber_count ? 'Subs disembunyikan' : Number(acc.subscriber_count || 0).toLocaleString('id-ID') + ' Subs' %></span>
                   </span>
                   <span class="yt-stat-divider">|</span>
                   <span class="yt-stat-item">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>
-                    <span><%= Number(acc.video_count || 0).toLocaleString('id-ID') %></span>
+                    <span><%= Number(acc.video_count || 0).toLocaleString('id-ID') %> Video</span>
                   </span>
                   <span class="yt-stat-divider">|</span>
                   <span class="yt-stat-item">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                    <span><%= Math.round((Number(acc.view_count || 0) * 4) / 60).toLocaleString('id-ID') %> Jam</span>
-                  </span>
-                  <span class="yt-stat-divider">|</span>
-                  <span class="yt-stat-item yt-stat-gold">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-                    <span>Rp <%= Math.round((Number(acc.view_count || 0) * 0.15)).toLocaleString('id-ID') %></span>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <span><%= Number(acc.view_count || 0).toLocaleString('id-ID') %> Views</span>
                   </span>
                 </div>
 
-                <div class="yt-badge-active">ACTIVE</div>
+                <% if (_isFreshValid(acc)) { %>
+                  <div class="yt-badge-active">TERVERIFIKASI</div>
+                <% } else { %>
+                  <div class="yt-badge-active" title="<%= acc.validation_error || (acc.validation_state === 'valid' ? 'Validasi sudah basi atau token tidak bisa didekripsi — validasi ulang / hubungkan ulang' : '') %>"><%= acc.validation_state === 'invalid' ? 'TIDAK VALID — HUBUNGKAN ULANG' : 'BELUM TERVERIFIKASI' %></div>
+                <% } %>
               </div>
             </div>
 
             <!-- Card Bottom: Disconnect Button -->
             <div class="yt-channel-bottom">
+              <form method="POST" action="/youtube/validate/<%= acc.id || '' %>" class="inline"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
+                <button type="submit" class="btn-yt-disconnect" title="Paksa validasi ulang koneksi channel ini ke API YouTube sekarang">Validasi Ulang</button>
+              </form>
               <form method="POST" action="/youtube/disconnect/<%= acc.id || '' %>" class="inline"
                     data-confirm="Putuskan koneksi channel YouTube '<%= acc.channel_title %>'? Token akan dicabut dan fitur otomatisasi berhenti untuk channel ini."
                     data-confirm-title="Putuskan Koneksi"
@@ -249,37 +272,37 @@
     <div class="yt-section-header">
       <div>
         <h2 class="yt-section-title">Ringkasan Analytics Channel</h2>
-        <p class="yt-section-subtitle">Statistik performa channel YouTube yang terhubung ke AwanStream.</p>
+        <p class="yt-section-subtitle">Angka nyata dari statistik channel YouTube (diperbarui saat koneksi divalidasi). Jam tonton dan pendapatan tidak tersedia dari API/scope saat ini, jadi tidak ditampilkan — bukan ditebak.</p>
       </div>
     </div>
 
-    <!-- 4 Metrics Row -->
+    <!-- 4 Metrics Row: hanya channel valid+segar yang dijumlah -->
     <div class="yt-analytics-metrics">
       <div class="yt-metric-card">
-        <div class="yt-metric-label">Total Channel</div>
-        <div class="yt-metric-val"><%= _accounts.length %></div>
-        <div class="yt-metric-sub">Channel terhubung</div>
+        <div class="yt-metric-label">Channel Terverifikasi</div>
+        <div class="yt-metric-val"><%= _validAccounts.length %></div>
+        <div class="yt-metric-sub">Dari <%= _accounts.length %> channel tersimpan (invalid/belum segar tidak dihitung)</div>
       </div>
       <div class="yt-metric-card">
         <div class="yt-metric-label">Total Subscribers</div>
         <div class="yt-metric-val">
-          <%= _accounts.reduce((acc, c) => acc + (c.subscriber_count || 0), 0).toLocaleString('id-ID') %>
+          <%= _subsKnown.length ? _subsKnown.reduce((acc, c) => acc + (c.subscriber_count || 0), 0).toLocaleString('id-ID') : (_subsHidden.length ? 'Disembunyikan' : '0') %>
         </div>
-        <div class="yt-metric-sub">Pelanggan aktif</div>
+        <div class="yt-metric-sub"><%= _subsHidden.length ? _subsHidden.length + ' channel menyembunyikan jumlah subscriber (tidak dihitung sebagai 0)' : 'Pelanggan aktif channel terverifikasi' %></div>
       </div>
       <div class="yt-metric-card">
         <div class="yt-metric-label">Total Video</div>
         <div class="yt-metric-val">
-          <%= _accounts.reduce((acc, c) => acc + (c.video_count || 0), 0).toLocaleString('id-ID') %>
+          <%= _validAccounts.reduce((acc, c) => acc + (c.video_count || 0), 0).toLocaleString('id-ID') %>
         </div>
-        <div class="yt-metric-sub">Video dipublikasi</div>
+        <div class="yt-metric-sub">Video dipublikasi channel terverifikasi</div>
       </div>
       <div class="yt-metric-card">
-        <div class="yt-metric-label">Estimasi Tayang</div>
+        <div class="yt-metric-label">Total Views</div>
         <div class="yt-metric-val">
-          <%= _accounts.reduce((acc, c) => acc + (c.view_count || 0), 0).toLocaleString('id-ID') %>
+          <%= _validAccounts.reduce((acc, c) => acc + (c.view_count || 0), 0).toLocaleString('id-ID') %>
         </div>
-        <div class="yt-metric-sub">Total views channel</div>
+        <div class="yt-metric-sub">Total views channel terverifikasi</div>
       </div>
     </div>
   </div>

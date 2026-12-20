@@ -357,6 +357,34 @@ function ensureSchema() {
   addyt('video_count', 'INTEGER NOT NULL', '0');
   addyt('view_count', 'INTEGER NOT NULL', '0');
   addyt('custom_url', 'TEXT', 'NULL');
+  // Validasi koneksi: 'valid' hanya sesudah channels.list mine=true
+  // berhasil dan channel_id cocok; 'invalid' token ditolak/mismatch;
+  // 'unknown' belum pernah / gagal jaringan. Row lama mulai 'unknown'
+  // dan divalidasi ulang saat halaman YouTube dibuka (TTL semua state;
+  // halaman aset/profil tidak memblokir menunggu validasi).
+  addyt('validation_state', 'TEXT', "'unknown'");
+  addyt('last_validated_at', 'DATETIME', 'NULL');
+  addyt('validation_error', 'TEXT', 'NULL');
+  // Channel menyembunyikan jumlah subscriber: API melaporkan 0 yang
+  // bukan nol sungguhan; flag ini mencegah UI menampilkan 0 menyesatkan.
+  addyt('hidden_subscriber_count', 'INTEGER NOT NULL', '0');
+
+  // YouTube uploads: channel terpilih + metadata persis yang dikirim +
+  // sesi resumable (terenkripsi, capability URL) supaya upload bisa
+  // dilanjutkan sesudah putus/restart, bukan mulai dari nol.
+  const yupcols = db.prepare('PRAGMA table_info(youtube_uploads)').all().map((c) => c.name);
+  const addyup = (name, type, def) => {
+    if (!yupcols.includes(name)) {
+      db.exec(`ALTER TABLE youtube_uploads ADD COLUMN ${name} ${type} DEFAULT ${def}`);
+    }
+  };
+  addyup('account_id', 'INTEGER', 'NULL');
+  addyup('channel_id', 'TEXT', 'NULL');
+  addyup('description', 'TEXT', 'NULL');
+  addyup('tags', 'TEXT', 'NULL');
+  addyup('is_ai_content', 'INTEGER NOT NULL', '0');
+  addyup('template_id', 'INTEGER', 'NULL');
+  addyup('resumable_session_enc', 'TEXT', 'NULL');
 
   db.exec(`CREATE TABLE IF NOT EXISTS youtube_templates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

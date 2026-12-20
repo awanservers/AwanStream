@@ -40,13 +40,11 @@ Fitur utama:
 - **Codec validation** sebelum stream start (H.264 + AAC check)
 
 ### YouTube Upload
-- **OAuth2 connection** — connect ke YouTube channel via standard Google OAuth flow
-- **Tombol Upload to YouTube** di video library — modal dengan title, privacy (Unlisted default), category
-- **Resumable upload** via `googleapis` library — handle chunked transfer + auto-retry
-- **Progress real-time** dengan polling 2 detik, **resume mode** kalau modal di-close
-- **Cancel mid-upload** via AbortController
-- **Live progress badge** di video row (icon biru dengan percent)
-- **Setelah upload:** "Open in YouTube Studio" + "View on YouTube" untuk edit metadata + publish manual
+- **OAuth2 multi-channel** — tiap channel satu baris; koneksi divalidasi ke API (`channels.list mine=true`, channel_id cocok, validasi segar) sebelum dianggap connected; TTL validasi 10 menit untuk semua state (valid/invalid/unknown), paksa validasi hanya tombol eksplisit halaman YouTube/upload/resume — halaman aset/profil tidak memvalidasi. Exchange gagal fetch/INSERT tidak menyimpan akun hantu dan mencabut token baru; `getToken` yang resolve sesudah timeout dicabut di latar (tanpa baris), dan cleanup revoke yang gagal — termasuk timeout lalu gagal di server — di-retry latar terbatas (batas jujur: revoke tak pernah settle/semua retry gagal/proses restart sebelum retry = token bisa tetap hidup, cabut manual di myaccount.google.com/permissions). Disconnect mencabut token channel yang dimaksud (semua = per-token paralel; gagal revoke/token tak terdekripsi mempertahankan baris + laporan gagal). Semua panggilan googleapis di luar upload (`getToken` exchange, revoke, validasi, access token) ber-timeout terbatas; state callback dibandingkan per byte length (multibyte ditolak aman).
+- **Tombol upload di kartu/list video** membuka modal: channel tujuan (wajib eksplisit bila >1), template (deskripsi/tag/kategori/privasi/deklarasi Konten AI; nama template bukan judul), title, deskripsi, tag, privacy (dikirim persis), category, centang Konten AI (`containsSyntheticMedia`). Form urlencoded; server juga menerima multipart lama.
+- **Resumable sungguhan** protokol YouTube (session URI + chunk Content-Range + query offset), bukan multipart googleapis: putus/restart lanjut dari offset terkonfirmasi (sesi terenkripsi di DB, tidak di-log), cancel ikut DELETE sesi, error kuota dipetakan dan tidak di-retry otomatis, progress per chunk terkonfirmasi, counter kegagalan hanya direset bila offset terkonfirmasi (308 sukses maupun query sesudah chunk gagal) melewati high-water mark sesi — regresi/osilasi ke titik sama dihitung kegagalan (upload lambat sah yang terus melewati puncak tidak mati); retry: 429 rate-limit dan 5xx generik backoff terbatas, `retryable=false` (kuota/batas upload/auth, status apa pun termasuk 429/503) tidak di-retry di create/query/chunk, rateLimitExceeded 403 tidak di-retry, timeout/cancel mencakup header+body response dan pengambilan access token, redirect session URI tidak diikuti (`redirect:'manual'`, 308 ber-Location ditolak), badge persen + tombol lanjutkan di baris video (baris upload terbaru kronologis yang ditampilkan; warning privasi-berbeda/`last_error` dirender di baris sesudah reload). Modal reset semua field antar-video ke default eksplisit.
+- **Analytics jujur**: hanya subscriber/video/views nyata dari channel valid+segar+token terdekripsi (`verified` dari `getAccounts()`, syarat yang sama untuk badge/dot/dropdown modal) yang dijumlah (invalid/stale/tak terdekripsi tidak ikut, subscriber tersembunyi tampil "disembunyikan" bukan 0); jam tonton/pendapatan tidak tersedia dari API/scope saat ini dan tidak ditebak.
+- Setelah upload: "Open in YouTube Studio" + "View on YouTube"; privasi yang diterapkan YouTube berbeda dari pilihan ditampilkan sebagai peringatan.
 
 ### UI / UX
 - **Sidebar layout** dengan 2 parent groups: **Library** (Videos + Audio + Playlists) + **Streams** (Single Stream + Playlist Stream + Schedules + History)
@@ -68,7 +66,7 @@ Fitur utama:
 - `morgan` untuk HTTP request logging (NestJS-style custom format)
 - `bcryptjs` untuk password hash
 - `axios` untuk HTTP download (Google Drive, direct URL)
-- **`googleapis`** untuk YouTube OAuth + upload (resumable)
+- **`googleapis`** untuk YouTube OAuth; upload resumable via `fetch` protokol asli (timeout per request, retry transien create/query/chunk, session URI allowlist https `*.googleapis.com`)
 - **FFmpeg + ffprobe** (dari system `$PATH`) untuk transcode, RTMP push, codec validation, media probe, loop, audio mix
 - Child process spawn per stream / per transcode job — **bukan** queue terpusat
 - `setInterval` 15 detik di main process untuk scheduler (no external cron)
@@ -99,12 +97,13 @@ src/looper.js          Video loop tool (smooth crossfade + fast mode) dengan
                        transcoder.js — Map jobs, progress, reconcileOnBoot.
 src/audioManager.js    Audio tracks manager (probe, register, remove, list).
                        File disimpan di public/uploads/audio/ (terpisah dari video).
-src/youtubeManager.js  YouTube OAuth — buildOAuthClient, getAuthUrl,
-                       exchangeCodeAndStore, getAuthedClient (auto-refresh
-                       via 'tokens' event), disconnect.
-src/youtubeUploader.js YouTube upload — start, cancel, getProgress, listJobs.
-                       Resumable upload via googleapis. AbortController untuk
-                       cancel. Tabel youtube_uploads track progress + status.
+src/youtubeManager.js  YouTube OAuth multi-channel — exchangeCodeAndStore
+                       (tanpa akun hantu), validateAccount/getStatus
+                       (connected = tervalidasi segar), getAccessToken(id),
+                       disconnect(id?) per-token.
+src/youtubeUploader.js YouTube upload resumable protokol asli (session URI +
+                       chunk + query offset, sesi terenkripsi) — start,
+                       resume, cancel, getProgress, listJobs.
 src/chunkUpload.js     Chunked upload backend (currently disabled di client-side).
 src/routes/auth.js     /login /logout
 src/routes/videos.js   /videos dengan pagination + folder filter
@@ -258,7 +257,7 @@ Lihat `docs/deployment.md` section "WSL (Ubuntu 24.04) development notes" untuk 
 - Pakai `transcoder.validateCodec(path)` sebelum start stream di Copy mode.
 - Pakai `uniqueTitle(base)` pattern di route videos untuk auto-suffix duplicate titles.
 - Pakai `audioManager.getFilePath(id)` untuk resolve audio file path (jangan query langsung tabel videos).
-- Pakai `youtubeManager.getAuthedClient()` untuk dapat OAuth2 client yang auto-refresh.
+- Pakai `youtubeManager.getAuthedClient(id)` / `getAccessToken(id)` untuk channel terpilih (auto-refresh); jangan fallback channel terakhir.
 
 **Don't:**
 - Jangan introduce framework baru (Next.js, React, TypeScript, ORM) tanpa diskusi. Project ini sengaja simple.
@@ -282,7 +281,6 @@ Urut dari yang paling feasible:
 8. **Disk usage warning** — alert di dashboard kalau disk > 85%.
 9. **Re-enable chunked upload** — backend sudah ada (`src/chunkUpload.js`), tinggal wire ke client dengan logic resume yang robust.
 10. **YouTube Phase 3** — set thumbnail via API, set tags/description templates, schedule publish via API.
-11. **Encrypt YouTube tokens at rest** — pakai SESSION_SECRET sebagai master key untuk encrypt access_token + refresh_token di DB.
 
 ## Lihat juga
 

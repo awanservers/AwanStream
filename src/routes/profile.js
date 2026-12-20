@@ -6,8 +6,13 @@ const { db } = require('../db');
 const youtubeManager = require('../youtubeManager');
 
 const router = express.Router();
+// Express 4 does not catch async handler rejections: a DB throw
+// would hang the request instead of reaching the 500 error handler.
+const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-router.get('/', (req, res) => {
+router.get('/', asyncHandler(async (req, res) => {
+  // No YouTube validation here either (see routes/videos.js): profile
+  // shows last known state and must not block on API timeouts.
   const user = db.prepare(`SELECT id, username, created_at, last_login_at, last_login_ip
     FROM users WHERE id=?`).get(req.session.userId);
   if (!user) return res.redirect('/logout');
@@ -27,13 +32,26 @@ router.get('/', (req, res) => {
     ).get().s,
   };
 
-  // Linked YouTube account (if any).
-  let youtube = { connected: false };
+  // Linked YouTube account: only a freshly validated channel counts as
+  // connected; an unvalidated/invalid row is reported as such.
+  let youtube = { connected: false, state: 'none' };
   try {
-    const acc = youtubeManager.getAccount();
-    if (acc) {
+    const status = youtubeManager.getStatus();
+    if (status.connected) {
       youtube = {
         connected: true,
+        state: 'valid',
+        channelTitle: status.channelTitle,
+        channelId: status.channelId,
+        connectedAt: status.connectedAt,
+      };
+    } else if (status.accounts && status.accounts.length) {
+      const acc = status.accounts[0];
+      youtube = {
+        connected: false,
+        state: (acc.validation_state === 'valid'
+            && (youtubeManager.validationIsStale(acc) || acc.verified === false))
+          ? 'unknown' : (acc.validation_state || 'unknown'),
         channelTitle: acc.channel_title,
         channelId: acc.channel_id,
         connectedAt: acc.created_at,
@@ -48,7 +66,7 @@ router.get('/', (req, res) => {
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
-});
+}));
 
 // Backward-compat: any old form/link posting to /profile or
 // /profile/password is forwarded to the canonical /users/me handlers.

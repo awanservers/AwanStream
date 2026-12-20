@@ -1,4 +1,12 @@
-// YouTube account manager — OAuth2 flow + token storage.
+// YouTube account manager — OAuth2 flow + token storage + validation.
+//
+// Multi-channel model: every connected channel is its own row. Callers
+// that act on a channel (upload, disconnect) must name the account id;
+// nothing silently falls back to "the last connected channel" except
+// the legacy no-id status summary, and even that only reports
+// `connected` for an account whose token was validated against the
+// YouTube API (channels.list mine=true, channel_id match). A bare DB
+// row is never proof of a live connection.
 const { google } = require('googleapis');
 const { db } = require('./db');
 const { encryptSecret, decryptSecret } = require('./secretBox');
@@ -9,9 +17,22 @@ const SCOPES = [
   'https://www.googleapis.com/auth/youtube.readonly',
 ];
 
-/**
- * Build OAuth2 client from env credentials.
- */
+// How long a validation result is trusted before re-checking. The TTL
+// applies to EVERY state (valid, invalid, unknown): a channel whose
+// token is dead or whose validation just timed out must not be
+// re-validated on every page load — that held unrelated pages hostage
+// to one API timeout per channel, repeatedly. Forced re-validation
+// happens only via explicit action (YouTube page button/upload/resume).
+const VALIDATION_TTL_MS = 10 * 60 * 1000;
+
+// Test seam (same pattern as downloader._setDownloadFileToDirForTest):
+// scripts/test-youtube-major.js injects a fake googleapis surface so no
+// real account/token is ever needed.
+let googleImpl = google;
+function _setGoogleForTest(fake) {
+  googleImpl = fake || google;
+}
+
 function buildOAuthClient() {
   const clientId = process.env.YOUTUBE_CLIENT_ID;
   const clientSecret = process.env.YOUTUBE_CLIENT_SECRET;
@@ -25,12 +46,9 @@ function buildOAuthClient() {
     );
   }
 
-  return new google.auth.OAuth2(clientId, clientSecret, redirectUri);
+  return new googleImpl.auth.OAuth2(clientId, clientSecret, redirectUri);
 }
 
-/**
- * Check if OAuth credentials are configured.
- */
 function isConfigured() {
   return !!(
     process.env.YOUTUBE_CLIENT_ID &&
@@ -39,9 +57,6 @@ function isConfigured() {
   );
 }
 
-/**
- * Generate authorization URL for user to visit.
- */
 function getAuthUrl(state) {
   const oauth2 = buildOAuthClient();
   return oauth2.generateAuthUrl({
@@ -55,205 +70,714 @@ function getAuthUrl(state) {
   });
 }
 
-/**
- * Exchange authorization code for tokens, fetch channel info, and persist to DB.
- */
-async function exchangeCodeAndStore(code) {
-  const oauth2 = buildOAuthClient();
-  const { tokens } = await oauth2.getToken(code);
-  oauth2.setCredentials(tokens);
+// Extract a safe, token-free error label from a Google API error.
+function apiErrorLabel(err) {
+  if (!err) return 'unknown error';
+  const data = err.response && err.response.data;
+  const apiErr = data && data.error;
+  if (apiErr) {
+    const reason = apiErr.errors && apiErr.errors[0] && apiErr.errors[0].reason;
+    const msg = typeof apiErr === 'string' ? apiErr : (apiErr.message || '');
+    return [reason, msg].filter(Boolean).join(': ') || 'YouTube API error';
+  }
+  if (typeof err.message === 'string' && err.message) return err.message.slice(0, 300);
+  return String(err).slice(0, 300);
+}
 
-  let channelId = null;
-  let channelTitle = null;
-  let thumbnailUrl = null;
-  let subscriberCount = 0;
-  let videoCount = 0;
-  let viewCount = 0;
-  let customUrl = null;
+function isTokenDeadError(err) {
+  const label = apiErrorLabel(err).toLowerCase();
+  const status = err && (err.code || (err.response && err.response.status));
+  return /invalid_grant|invalid_token|token.*(revoked|expired)|unauthorized/.test(label)
+    || status === 401;
+}
 
+// Every googleapis call outside the upload path gets a bounded
+// timeout: googleapis has none of its own here, so a hung revoke /
+// token exchange would otherwise hang disconnect (all channels!),
+// the OAuth callback, or exchange cleanup forever.
+const GOOGLE_CALL_TIMEOUT_MS = 30 * 1000;
+let googleCallTimeoutMsForTest = null;
+function _setGoogleCallTimeoutForTest(ms) {
+  googleCallTimeoutMsForTest = ms || null;
+}
+async function withGoogleTimeout(work, label) {
+  const limit = googleCallTimeoutMsForTest || GOOGLE_CALL_TIMEOUT_MS;
+  let rejectRace;
+  const racePromise = new Promise((_, reject) => { rejectRace = reject; });
+  racePromise.catch(() => {});
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; rejectRace(new Error(label + ' timeout')); }, limit);
+  // No unref: cleared when the race settles.
   try {
-    const youtube = google.youtube({ version: 'v3', auth: oauth2 });
-    const channelResp = await youtube.channels.list({
-      part: ['id', 'snippet', 'statistics'],
-      mine: true,
-    });
-
-    const channel = channelResp.data.items && channelResp.data.items[0];
-    if (channel) {
-      channelId = channel.id;
-      if (channel.snippet) {
-        channelTitle = channel.snippet.title;
-        customUrl = channel.snippet.customUrl || null;
-        if (channel.snippet.thumbnails) {
-          thumbnailUrl = channel.snippet.thumbnails.medium
-            ? channel.snippet.thumbnails.medium.url
-            : (channel.snippet.thumbnails.default ? channel.snippet.thumbnails.default.url : null);
-        }
-      }
-      if (channel.statistics) {
-        subscriberCount = Number(channel.statistics.subscriberCount || 0);
-        videoCount = Number(channel.statistics.videoCount || 0);
-        viewCount = Number(channel.statistics.viewCount || 0);
-      }
-    }
+    const promise = Promise.resolve(work);
+    promise.catch(() => { /* losing side of the race */ });
+    return await Promise.race([promise, racePromise]);
   } catch (err) {
-    console.error('Error fetching YouTube channel details:', err.message);
+    if (timedOut) {
+      const e = new Error(label + ' timeout sesudah ' + Math.round(limit / 1000) +
+        ' detik; periksa koneksi lalu coba lagi.');
+      e.code = 'YOUTUBE_GOOGLE_TIMEOUT';
+      throw e;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
+}
 
-  const existing = channelId ? db.prepare('SELECT id FROM youtube_accounts WHERE channel_id=?').get(channelId) : null;
-  if (existing) {
-    db.prepare(`UPDATE youtube_accounts SET
-      channel_title=?, access_token=?, refresh_token=COALESCE(?, refresh_token),
-      token_type=?, scope=?, expiry_date=?, thumbnail_url=?, subscriber_count=?,
-      video_count=?, view_count=?, custom_url=?, updated_at=CURRENT_TIMESTAMP
-      WHERE id=?`).run(
-      channelTitle,
-      encryptSecret(tokens.access_token) || null,
-      encryptSecret(tokens.refresh_token) || null,
-      tokens.token_type || 'Bearer',
-      Array.isArray(tokens.scope) ? tokens.scope.join(' ') : (tokens.scope || SCOPES.join(' ')),
-      tokens.expiry_date || null,
-      thumbnailUrl,
-      subscriberCount,
-      videoCount,
-      viewCount,
-      customUrl,
-      existing.id
-    );
-  } else {
-    db.prepare(`INSERT INTO youtube_accounts
-      (channel_id, channel_title, access_token, refresh_token, token_type, scope, expiry_date, thumbnail_url, subscriber_count, video_count, view_count, custom_url)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      channelId,
-      channelTitle,
-      encryptSecret(tokens.access_token) || null,
-      encryptSecret(tokens.refresh_token) || null,
-      tokens.token_type || 'Bearer',
-      Array.isArray(tokens.scope) ? tokens.scope.join(' ') : (tokens.scope || SCOPES.join(' ')),
-      tokens.expiry_date || null,
-      thumbnailUrl,
-      subscriberCount,
-      videoCount,
-      viewCount,
-      customUrl
-    );
+async function fetchOwnChannel(oauth2) {
+  const youtube = googleImpl.youtube({ version: 'v3', auth: oauth2 });
+  const call = youtube.channels.list({
+    part: ['id', 'snippet', 'statistics'],
+    mine: true,
+  });
+  // A hung validation must not hang the panel page that triggered it.
+  const resp = await Promise.race([
+    call,
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('validasi YouTube timeout')), 8000);
+    }),
+  ]);
+  const channel = resp && resp.data && resp.data.items && resp.data.items[0];
+  return channel || null;
+}
+
+function channelFields(channel) {
+  const snippet = channel.snippet || {};
+  const stats = channel.statistics || {};
+  let thumbnailUrl = null;
+  if (snippet.thumbnails) {
+    thumbnailUrl = snippet.thumbnails.medium
+      ? snippet.thumbnails.medium.url
+      : (snippet.thumbnails.default ? snippet.thumbnails.default.url : null);
   }
+  return {
+    channelId: channel.id,
+    channelTitle: snippet.title || null,
+    customUrl: snippet.customUrl || null,
+    thumbnailUrl,
+    // hiddenSubscriberCount: the channel hides its subscriber count;
+    // the API then reports 0, which is NOT a real zero. Keep the flag
+    // so the UI can say "disembunyikan" instead of a misleading 0.
+    hiddenSubscriberCount: stats.hiddenSubscriberCount === true
+      || stats.hiddenSubscriberCount === 'true' || stats.hiddenSubscriberCount === 1,
+    subscriberCount: Number(stats.subscriberCount || 0),
+    videoCount: Number(stats.videoCount || 0),
+    viewCount: Number(stats.viewCount || 0),
+  };
+}
 
-  return { channelId, channelTitle };
+// True when this exact token is already stored on some account row:
+// then it is tracked (disconnect can revoke it), not an orphan, and a
+// background cleanup must not revoke a live connection out from under
+// the panel (e.g. the user retried connect and Google reissued the
+// same refresh token before the background revoke fired).
+function tokenIsStored(token) {
+  try {
+    const rows = db.prepare(
+      'SELECT access_token, refresh_token FROM youtube_accounts').all();
+    return rows.some((row) =>
+      (row.refresh_token && decryptSecret(row.refresh_token) === token)
+      || (row.access_token && decryptSecret(row.access_token) === token));
+  } catch (_) {
+    return false; // cannot prove it is tracked: revoke (security first)
+  }
+}
+
+// Cleanup revoke for a just-issued token that will NOT be stored
+// (exchange failed / getToken resolved after its timeout). The first
+// attempt is awaited but timeout-bounded so the caller never hangs.
+// If that attempt fails — immediately, or late after the timeout when
+// the server finally answers with an error — retry in the background
+// with bounded attempts/backoff instead of silently abandoning a live
+// token with no row to revoke it from later. Honest limit: if the
+// revoke request never settles at all, every bounded retry fails, or
+// the process restarts before a background retry fires, the token can
+// remain alive at Google; the user can still revoke it manually at
+// myaccount.google.com/permissions. (Disconnect is different: a failed
+// revoke there keeps the row, so the token stays revocable in-panel.)
+const REVOKE_BACKGROUND_RETRIES = 3;
+function scheduleBackgroundRevokeRetry(oauth2, token, attempt) {
+  if (attempt > REVOKE_BACKGROUND_RETRIES) return;
+  const delay = googleCallTimeoutMsForTest
+    ? googleCallTimeoutMsForTest
+    : Math.min(5000 * 3 ** (attempt - 1), 45000);
+  // Deliberately ref'd (bounded attempts, finite delay): an unref'd
+  // timer could be dropped when the process is otherwise idle, which
+  // is exactly the abandoned-token outcome this retry exists to avoid.
+  setTimeout(() => {
+    revokeQuietly(oauth2, token, attempt).catch(() => {});
+  }, delay);
+}
+async function revokeQuietly(oauth2, token, attempt = 0) {
+  if (!token) return;
+  if (tokenIsStored(token)) return;
+  let promise;
+  try {
+    promise = Promise.resolve(oauth2.revokeToken(token));
+  } catch (err) {
+    if (!isTokenDeadError(err)) {
+      scheduleBackgroundRevokeRetry(oauth2, token, attempt + 1);
+    }
+    return;
+  }
+  try {
+    await withGoogleTimeout(promise, 'Pencabutan token YouTube');
+  } catch (err) {
+    if (err && err.code === 'YOUTUBE_GOOGLE_TIMEOUT') {
+      // Outcome unknown yet: if the server later confirms the revoke,
+      // done; if it later fails, the token is still alive and no row
+      // tracks it — retry in the background then.
+      promise.then(() => {}, (lateErr) => {
+        if (!isTokenDeadError(lateErr)) {
+          scheduleBackgroundRevokeRetry(oauth2, token, attempt + 1);
+        }
+      });
+    } else if (!isTokenDeadError(err)) {
+      scheduleBackgroundRevokeRetry(oauth2, token, attempt + 1);
+    }
+  }
 }
 
 /**
- * Get all connected accounts.
+ * Exchange authorization code for tokens, fetch the channel, and only
+ * then persist. If the channel cannot be fetched/identified, NO row is
+ * written (no ghost account) and the just-issued token is revoked so
+ * it does not live on outside the panel's control.
  */
+async function exchangeCodeAndStore(code) {
+  const oauth2 = buildOAuthClient();
+  const getTokenPromise = Promise.resolve(oauth2.getToken(code));
+  let tokens;
+  try {
+    ({ tokens } = await withGoogleTimeout(
+      getTokenPromise, 'Penukaran kode OAuth YouTube'));
+  } catch (err) {
+    if (err && err.code === 'YOUTUBE_GOOGLE_TIMEOUT') {
+      // The exchange is reported failed and no row is written, but
+      // Google may still issue the token after our timeout. If the
+      // promise eventually resolves, revoke that token in the
+      // background instead of leaving a live refresh token that no
+      // row tracks. (If it rejects, no token was issued to us.)
+      getTokenPromise.then((late) => {
+        const lateTokens = late && late.tokens;
+        const lateToken = lateTokens
+          && (lateTokens.refresh_token || lateTokens.access_token);
+        if (lateToken) return revokeQuietly(oauth2, lateToken);
+        return null;
+      }, () => {});
+    }
+    throw err;
+  }
+  if (!tokens || !tokens.access_token) {
+    if (tokens && tokens.refresh_token) {
+      await revokeQuietly(oauth2, tokens.refresh_token);
+    }
+    throw new Error('Google tidak mengembalikan access token. Coba hubungkan ulang.');
+  }
+  oauth2.setCredentials(tokens);
+
+  let channel = null;
+  try {
+    channel = await fetchOwnChannel(oauth2);
+  } catch (err) {
+    await revokeQuietly(oauth2, tokens.refresh_token || tokens.access_token);
+    throw new Error(
+      'Token diterima tapi channel YouTube gagal diambil (' + apiErrorLabel(err) +
+      '). Koneksi tidak disimpan; coba hubungkan ulang.'
+    );
+  }
+  if (!channel || !channel.id) {
+    await revokeQuietly(oauth2, tokens.refresh_token || tokens.access_token);
+    throw new Error(
+      'Akun Google ini tidak punya channel YouTube yang bisa diidentifikasi. ' +
+      'Koneksi tidak disimpan.'
+    );
+  }
+
+  const f = channelFields(channel);
+  let existing;
+  try {
+    existing = db.prepare('SELECT * FROM youtube_accounts WHERE channel_id=?').get(f.channelId);
+  } catch (err) {
+    await revokeQuietly(oauth2, tokens.refresh_token || tokens.access_token);
+    throw new Error('Koneksi YouTube gagal disimpan (' + apiErrorLabel(err) +
+      '); token baru dicabut. Coba hubungkan ulang.');
+  }
+
+  const existingRefreshUsable = !!(existing && existing.refresh_token
+    && decryptSecret(existing.refresh_token));
+  if (!tokens.refresh_token && !existingRefreshUsable) {
+    await revokeQuietly(oauth2, tokens.access_token);
+    throw new Error(
+      'Google tidak memberikan refresh token, jadi koneksi tidak bisa dipertahankan. ' +
+      'Putuskan akses AwanStream di myaccount.google.com/permissions lalu hubungkan ulang.'
+    );
+  }
+
+  const scope = Array.isArray(tokens.scope) ? tokens.scope.join(' ') : (tokens.scope || SCOPES.join(' '));
+  try {
+  if (existing) {
+    db.prepare(`UPDATE youtube_accounts SET
+      channel_title=?, access_token=?,
+      refresh_token=COALESCE(?, refresh_token),
+      token_type=?, scope=?, expiry_date=?, thumbnail_url=?, subscriber_count=?,
+      video_count=?, view_count=?, custom_url=?, hidden_subscriber_count=?,
+      validation_state='valid', last_validated_at=CURRENT_TIMESTAMP, validation_error=NULL,
+      updated_at=CURRENT_TIMESTAMP
+      WHERE id=?`).run(
+      f.channelTitle,
+      encryptSecret(tokens.access_token) || null,
+      encryptSecret(tokens.refresh_token) || null,
+      tokens.token_type || 'Bearer',
+      scope,
+      tokens.expiry_date || null,
+      f.thumbnailUrl,
+      f.subscriberCount,
+      f.videoCount,
+      f.viewCount,
+      f.customUrl,
+      f.hiddenSubscriberCount ? 1 : 0,
+      existing.id
+    );
+    return { accountId: existing.id, channelId: f.channelId, channelTitle: f.channelTitle };
+  }
+
+  const info = db.prepare(`INSERT INTO youtube_accounts
+    (channel_id, channel_title, access_token, refresh_token, token_type, scope, expiry_date,
+     thumbnail_url, subscriber_count, video_count, view_count, custom_url, hidden_subscriber_count,
+     validation_state, last_validated_at, validation_error)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', CURRENT_TIMESTAMP, NULL)`).run(
+    f.channelId,
+    f.channelTitle,
+    encryptSecret(tokens.access_token) || null,
+    encryptSecret(tokens.refresh_token) || null,
+    tokens.token_type || 'Bearer',
+    scope,
+    tokens.expiry_date || null,
+    f.thumbnailUrl,
+    f.subscriberCount,
+    f.videoCount,
+    f.viewCount,
+    f.customUrl,
+    f.hiddenSubscriberCount ? 1 : 0
+  );
+  return { accountId: Number(info.lastInsertRowid), channelId: f.channelId, channelTitle: f.channelTitle };
+  } catch (err) {
+    // The just-issued token must not live on outside the panel's
+    // control when persisting it failed.
+    await revokeQuietly(oauth2, tokens.refresh_token || tokens.access_token);
+    throw new Error('Koneksi YouTube gagal disimpan (' + apiErrorLabel(err) +
+      '); token baru dicabut. Coba hubungkan ulang.');
+  }
+}
+
+/** All connected-channel rows, safe fields only (never tokens). */
 function getAccounts() {
   try {
-    return db.prepare('SELECT id, channel_id, channel_title, token_type, scope, expiry_date, thumbnail_url, subscriber_count, video_count, view_count, custom_url, created_at, updated_at FROM youtube_accounts ORDER BY id DESC').all();
+    const rows = db.prepare(`SELECT id, channel_id, channel_title, token_type, scope, expiry_date,
+      thumbnail_url, subscriber_count, video_count, view_count, custom_url,
+      hidden_subscriber_count,
+      validation_state, last_validated_at, validation_error, created_at, updated_at,
+      refresh_token
+      FROM youtube_accounts ORDER BY id DESC`).all();
+    // `verified` is the single label/choice criterion everywhere
+    // (badge, dot, analytics, upload dropdown): valid AND fresh AND
+    // token still decryptable. The token itself is stripped here and
+    // never leaves the server; only the boolean does.
+    return rows.map((row) => {
+      const { refresh_token, ...safe } = row;
+      return { ...safe, verified: isValidated(row) };
+    });
   } catch (e) {
     return [];
   }
 }
 
 /**
- * Get account by id, or latest.
+ * Account by id. With no id, returns the most recent row (legacy
+ * summary callers only — upload/disconnect must pass an explicit id).
+ * An explicit id that does not exist returns null, never another row.
  */
 function getAccount(id) {
-  if (id) {
-    return db.prepare('SELECT * FROM youtube_accounts WHERE id=?').get(id) || null;
+  if (id !== undefined && id !== null && id !== '') {
+    const n = Number(id);
+    if (!Number.isInteger(n) || n <= 0) return null;
+    return db.prepare('SELECT * FROM youtube_accounts WHERE id=?').get(n) || null;
   }
   return db.prepare('SELECT * FROM youtube_accounts ORDER BY id DESC LIMIT 1').get() || null;
 }
 
+function isRowUsable(acc) {
+  return !!(acc && acc.channel_id && acc.refresh_token && decryptSecret(acc.refresh_token));
+}
+
+function isValidated(acc) {
+  // Valid AND fresh: a validation from long ago is not current proof.
+  return isRowUsable(acc) && acc.validation_state === 'valid' && !validationIsStale(acc);
+}
+
+function validationIsStale(acc) {
+  if (!acc) return false;
+  // TTL by last_validated_at for every state, not only 'valid'.
+  if (!acc.last_validated_at) return true;
+  const raw = String(acc.last_validated_at);
+  const t = Date.parse(raw.includes('T') ? raw : raw.replace(' ', 'T') + 'Z');
+  return !Number.isFinite(t) || (Date.now() - t) > VALIDATION_TTL_MS;
+}
+
 /**
- * Build authenticated client.
+ * Build an authenticated OAuth2 client for one specific account.
+ * Returns null when that account does not exist / has no usable token.
  */
 function getAuthedClient(id) {
   const acc = getAccount(id);
-  if (!acc || !acc.refresh_token) return null;
+  if (!isRowUsable(acc)) return null;
 
   const oauth2 = buildOAuthClient();
   oauth2.setCredentials({
-    access_token: decryptSecret(acc.access_token),
+    access_token: decryptSecret(acc.access_token) || undefined,
     refresh_token: decryptSecret(acc.refresh_token),
     token_type: acc.token_type || 'Bearer',
     scope: acc.scope,
     expiry_date: acc.expiry_date,
   });
 
-  oauth2.on('tokens', (newTokens) => {
-    try {
-      db.prepare(`UPDATE youtube_accounts SET
-        access_token = COALESCE(?, access_token),
-        refresh_token = COALESCE(?, refresh_token),
-        expiry_date = COALESCE(?, expiry_date),
-        scope = COALESCE(?, scope),
-        updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?`).run(
-        encryptSecret(newTokens.access_token) || null,
-        encryptSecret(newTokens.refresh_token) || null,
-        newTokens.expiry_date || null,
-        Array.isArray(newTokens.scope) ? newTokens.scope.join(' ') : (newTokens.scope || null),
-        acc.id
-      );
-    } catch (_) { /* non-critical */ }
-  });
+  if (typeof oauth2.on === 'function') {
+    oauth2.on('tokens', (newTokens) => {
+      try {
+        db.prepare(`UPDATE youtube_accounts SET
+          access_token=COALESCE(?, access_token),
+          refresh_token=COALESCE(?, refresh_token),
+          expiry_date = COALESCE(?, expiry_date),
+          scope = COALESCE(?, scope),
+          updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?`).run(
+          encryptSecret(newTokens.access_token) || null,
+          encryptSecret(newTokens.refresh_token) || null,
+          newTokens.expiry_date || null,
+          Array.isArray(newTokens.scope) ? newTokens.scope.join(' ') : (newTokens.scope || null),
+          acc.id
+        );
+      } catch (_) { /* non-critical */ }
+    });
+  }
 
   return oauth2;
 }
 
+const ACCESS_TOKEN_TIMEOUT_MS = 30 * 1000;
+let accessTokenTimeoutMsForTest = null;
+function _setAccessTokenTimeoutForTest(ms) {
+  accessTokenTimeoutMsForTest = ms || null;
+}
+// googleapis token calls have no timeout of their own here: a hung
+// refresh must not hang the upload job (or the cancel button) forever.
+async function raceTokenCall(work, { timeoutMs, signal } = {}) {
+  const limit = timeoutMs || accessTokenTimeoutMsForTest
+    || googleCallTimeoutMsForTest || ACCESS_TOKEN_TIMEOUT_MS;
+  if (signal && signal.aborted) {
+    const e = new Error('Upload cancelled'); e.name = 'AbortError'; throw e;
+  }
+  let rejectRace;
+  const racePromise = new Promise((_, reject) => { rejectRace = reject; });
+  racePromise.catch(() => {});
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; rejectRace(new Error('token timeout')); }, limit);
+  // No unref: cleared when the race settles; unref would let a
+  // process with no other handles exit before the timeout fires.
+  const onCancel = () => {
+    const e = new Error('Upload cancelled'); e.name = 'AbortError'; rejectRace(e);
+  };
+  if (signal) signal.addEventListener('abort', onCancel, { once: true });
+  try {
+    const promise = Promise.resolve(work);
+    promise.catch(() => { /* losing side of the race */ });
+    return await Promise.race([promise, racePromise]);
+  } catch (err) {
+    if (signal && signal.aborted) {
+      const e = new Error('Upload cancelled'); e.name = 'AbortError'; throw e;
+    }
+    if (timedOut) {
+      const e = new Error('Pengambilan access token YouTube timeout sesudah ' +
+        Math.round(limit / 1000) + ' detik; periksa koneksi lalu coba lagi atau lanjutkan dari panel.');
+      e.code = 'YOUTUBE_TOKEN_TIMEOUT';
+      e.retryable = true;
+      throw e;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onCancel);
+  }
+}
+
+/** Current access token for one account (refreshing if needed). Never log it. */
+async function getAccessToken(id, { forceRefresh = false, timeoutMs, signal } = {}) {
+  const auth = getAuthedClient(id);
+  if (!auth) throw new Error('Channel YouTube yang dipilih tidak terhubung.');
+  if (forceRefresh && typeof auth.refreshAccessToken === 'function') {
+    const refreshed = await raceTokenCall(auth.refreshAccessToken(), { timeoutMs, signal });
+    const creds = (refreshed && refreshed.credentials) || refreshed || {};
+    if (creds.access_token) {
+      try {
+        db.prepare(`UPDATE youtube_accounts SET access_token=?,
+          expiry_date=COALESCE(?, expiry_date), updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+          .run(encryptSecret(creds.access_token), creds.expiry_date || null, Number(id));
+      } catch (_) {}
+      return creds.access_token;
+    }
+  }
+  const result = await raceTokenCall(auth.getAccessToken(), { timeoutMs, signal });
+  const token = typeof result === 'string' ? result : (result && result.token);
+  if (!token) throw new Error('Gagal mendapatkan access token YouTube. Hubungkan ulang channel.');
+  return token;
+}
+
+function markValidation(id, state, errorLabel) {
+  try {
+    db.prepare(`UPDATE youtube_accounts SET validation_state=?, validation_error=?,
+      last_validated_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+      .run(state, errorLabel || null, id);
+  } catch (_) {}
+}
+
 /**
- * Quick status check.
+ * Validate one account against the real API: the token must resolve to
+ * exactly the stored channel_id. Refreshes the stored channel
+ * statistics (the only analytics numbers the panel may show) on success.
+ * Network/quota failures yield 'unknown' (not a false "connected", and
+ * not a false "revoked"); auth failures / channel mismatch yield
+ * 'invalid'.
+ */
+async function validateAccount(id, { ifStale = false } = {}) {
+  const acc = getAccount(id);
+  if (!acc) return { ok: false, state: 'missing', error: 'Channel tidak ditemukan' };
+  if (ifStale && !validationIsStale(acc)) {
+    // Fresh cached result (any state) — no API call. Only a fresh
+    // 'valid' counts as ok.
+    const ok = acc.validation_state === 'valid' && isRowUsable(acc);
+    return { ok, state: acc.validation_state || 'unknown', error: ok ? null : (acc.validation_error || null), account: acc, cached: true };
+  }
+  if (!isRowUsable(acc)) {
+    markValidation(acc.id, 'invalid', 'Koneksi tidak lengkap (channel/token hilang)');
+    return { ok: false, state: 'invalid', error: 'Koneksi tidak lengkap' };
+  }
+  if (!isConfigured()) {
+    return { ok: false, state: acc.validation_state || 'unknown', error: 'OAuth belum dikonfigurasi' };
+  }
+  let channel;
+  try {
+    const auth = getAuthedClient(acc.id);
+    channel = await fetchOwnChannel(auth);
+  } catch (err) {
+    const state = isTokenDeadError(err) ? 'invalid' : 'unknown';
+    markValidation(acc.id, state, apiErrorLabel(err));
+    return { ok: false, state, error: apiErrorLabel(err) };
+  }
+  if (!channel || !channel.id) {
+    markValidation(acc.id, 'invalid', 'Channel tidak ditemukan untuk token ini');
+    return { ok: false, state: 'invalid', error: 'Channel tidak ditemukan untuk token ini' };
+  }
+  if (channel.id !== acc.channel_id) {
+    markValidation(acc.id, 'invalid', 'Token milik channel lain');
+    return { ok: false, state: 'invalid', error: 'Token milik channel lain' };
+  }
+  const f = channelFields(channel);
+  try {
+    db.prepare(`UPDATE youtube_accounts SET channel_title=?, thumbnail_url=?,
+      subscriber_count=?, video_count=?, view_count=?, custom_url=?, hidden_subscriber_count=?,
+      validation_state='valid', validation_error=NULL,
+      last_validated_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(
+      f.channelTitle, f.thumbnailUrl, f.subscriberCount, f.videoCount, f.viewCount, f.customUrl, f.hiddenSubscriberCount ? 1 : 0, acc.id
+    );
+  } catch (_) {}
+  return { ok: true, state: 'valid', account: getAccount(acc.id) };
+}
+
+/**
+ * Re-validate accounts whose validation is stale (TTL, any state).
+ * { force: true } re-validates regardless of TTL — reserve that for
+ * explicit user action on the YouTube page, never for unrelated pages
+ * (assets/profile must not block on per-channel API timeouts).
+ * Parallel so N stale channels cost one timeout, not N.
+ */
+async function refreshValidationIfStale({ force = false } = {}) {
+  if (!isConfigured()) return;
+  const rows = db.prepare('SELECT * FROM youtube_accounts').all();
+  const targets = rows.filter((acc) => force || validationIsStale(acc));
+  await Promise.allSettled(targets.map((acc) => validateAccount(acc.id)));
+}
+
+/**
+ * Status summary. `connected` is true only when at least one account
+ * is validated against the API — never merely because a row exists.
  */
 function getStatus() {
   const accounts = getAccounts();
-  const acc = accounts[0] || null;
-  if (!acc) return { connected: false, configured: isConfigured(), accounts: [] };
+  // Full-row check: a fresh 'valid' whose token no longer decrypts
+  // (secret rotated) is not a live connection either.
+  const valid = accounts.find((a) => isValidated(getAccount(a.id))) || null;
+  if (!valid) {
+    return {
+      connected: false,
+      configured: isConfigured(),
+      needsValidation: accounts.length > 0,
+      accounts,
+    };
+  }
   return {
     connected: true,
     configured: true,
-    channelId: acc.channel_id,
-    channelTitle: acc.channel_title,
-    connectedAt: acc.created_at,
+    accountId: valid.id,
+    channelId: valid.channel_id,
+    channelTitle: valid.channel_title,
+    connectedAt: valid.created_at,
     accounts,
   };
 }
 
-/**
- * Disconnect an account (or all).
- */
-async function disconnect(id) {
-  const acc = getAccount(id);
-  if (!acc) return { ok: true, alreadyDisconnected: true };
-
-  let revokeError = null;
-  if (acc.refresh_token) {
-    try {
-      const oauth2 = buildOAuthClient();
-      oauth2.setCredentials({ refresh_token: decryptSecret(acc.refresh_token) });
-      await oauth2.revokeToken(decryptSecret(acc.refresh_token));
-    } catch (e) {
-      revokeError = e.message;
-    }
+async function tryRevoke(token) {
+  let oauth2;
+  try {
+    oauth2 = buildOAuthClient();
+  } catch (err) {
+    return { ok: false, error: apiErrorLabel(err), dead: false };
   }
-
-  if (id) {
-    db.prepare('DELETE FROM youtube_accounts WHERE id=?').run(id);
-  } else {
-    db.prepare('DELETE FROM youtube_accounts').run();
+  oauth2.setCredentials({ refresh_token: token });
+  try {
+    await withGoogleTimeout(oauth2.revokeToken(token), 'Pencabutan token YouTube');
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: apiErrorLabel(err), dead: isTokenDeadError(err) };
   }
-  return { ok: true, revokeError };
 }
 
-function reconcileOnBoot() {}
+async function disconnectOne(acc) {
+  const storedRefresh = acc.refresh_token || null;
+  const storedAccess = acc.access_token || null;
+  const refresh = storedRefresh ? decryptSecret(storedRefresh) : null;
+  const access = storedAccess ? decryptSecret(storedAccess) : null;
+  const undecryptable = [];
+  if (storedRefresh && !refresh) undecryptable.push('refresh token');
+  if (storedAccess && !access) undecryptable.push('access token');
+
+  if (refresh) {
+    const r = await tryRevoke(refresh);
+    if (!r.ok && !r.dead) {
+      // Keep the row: the refresh token may still be alive, and the
+      // panel must remain able to retry revoking exactly this token.
+      markValidation(acc.id, 'unknown', 'Revoke gagal: ' + r.error);
+      return { id: acc.id, ok: false, error: r.error };
+    }
+    db.prepare('DELETE FROM youtube_accounts WHERE id=?').run(acc.id);
+    return { id: acc.id, ok: true };
+  }
+
+  if (access) {
+    // Only an access token is usable (no refresh stored, or the stored
+    // refresh cannot be decrypted): revoke what we can.
+    const r = await tryRevoke(access);
+    if (storedRefresh) {
+      // A refresh token is stored but undecryptable — it may still be
+      // alive at Google, so this is NOT a successful disconnect.
+      const msg = 'Refresh token tersimpan tidak bisa didekripsi (SESSION_SECRET/ENCRYPTION_KEY berubah?)' +
+        '; access token ' + (r.ok || r.dead ? 'sudah dicabut' : 'juga gagal dicabut (' + r.error + ')') +
+        '. Baris dipertahankan; pulihkan secret lama atau cabut akses manual di myaccount.google.com/permissions.';
+      markValidation(acc.id, 'unknown', msg);
+      return { id: acc.id, ok: false, error: msg };
+    }
+    if (!r.ok && !r.dead) {
+      markValidation(acc.id, 'unknown', 'Revoke gagal: ' + r.error);
+      return { id: acc.id, ok: false, error: r.error };
+    }
+    db.prepare('DELETE FROM youtube_accounts WHERE id=?').run(acc.id);
+    return { id: acc.id, ok: true };
+  }
+
+  if (undecryptable.length) {
+    // Tokens are stored but none can be decrypted: deleting the row
+    // would silently abandon possibly-live tokens and falsely report
+    // success. Keep the row and say so.
+    const msg = 'Token tersimpan (' + undecryptable.join(' + ') + ') tidak bisa didekripsi ' +
+      '(SESSION_SECRET/ENCRYPTION_KEY berubah?); koneksi dipertahankan dan belum terputus. ' +
+      'Pulihkan secret lama atau cabut akses manual di myaccount.google.com/permissions.';
+    markValidation(acc.id, 'unknown', msg);
+    return { id: acc.id, ok: false, error: msg };
+  }
+
+  // No token stored at all — nothing to revoke, local removal is safe.
+  db.prepare('DELETE FROM youtube_accounts WHERE id=?').run(acc.id);
+  return { id: acc.id, ok: true };
+}
+
+/**
+ * Disconnect one channel by id, or — with no id — every channel,
+ * revoking each channel's own refresh token. A channel whose revoke
+ * fails (network/5xx) keeps its row so revocation can be retried from
+ * the panel; other channels are still disconnected.
+ */
+async function disconnect(id) {
+  if (id !== undefined && id !== null && id !== '') {
+    const acc = getAccount(id);
+    if (!acc) return { ok: true, alreadyDisconnected: true, disconnectedIds: [], failed: [] };
+    const r = await disconnectOne(acc);
+    return {
+      ok: r.ok,
+      disconnectedIds: r.ok ? [r.id] : [],
+      failed: r.ok ? [] : [{ id: r.id, error: r.error }],
+      revokeError: r.ok ? null : r.error,
+    };
+  }
+  const rows = db.prepare('SELECT * FROM youtube_accounts ORDER BY id ASC').all();
+  if (rows.length === 0) return { ok: true, alreadyDisconnected: true, disconnectedIds: [], failed: [] };
+  // Parallel + per-revoke timeout: one hung revoke can neither
+  // block the other channels nor hang disconnect-all forever.
+  const results = await Promise.all(rows.map((acc) => disconnectOne(acc)));
+  const disconnectedIds = [];
+  const failed = [];
+  for (const r of results) {
+    if (r.ok) disconnectedIds.push(r.id);
+    else failed.push({ id: r.id, error: r.error });
+  }
+  return {
+    ok: failed.length === 0,
+    disconnectedIds,
+    failed,
+    revokeError: failed.length ? failed.map((f) => '#' + f.id + ': ' + f.error).join('; ') : null,
+  };
+}
+
+function reconcileOnBoot() {
+  // Ghost rows from before this fix (no channel_id) are kept listed as
+  // invalid so the user can still revoke their token from the panel;
+  // they never count as connected (see getStatus/isValidated).
+  try {
+    db.prepare(`UPDATE youtube_accounts SET validation_state='invalid',
+      validation_error='Koneksi tidak lengkap (channel tidak teridentifikasi)'
+      WHERE channel_id IS NULL OR channel_id=''`).run();
+  } catch (_) {}
+}
 
 module.exports = {
   SCOPES,
+  VALIDATION_TTL_MS,
   isConfigured,
   getAuthUrl,
   exchangeCodeAndStore,
   getAccounts,
   getAccount,
   getAuthedClient,
+  getAccessToken,
+  validateAccount,
+  refreshValidationIfStale,
+  isValidated,
+  validationIsStale,
   getStatus,
   disconnect,
   reconcileOnBoot,
+  _setGoogleForTest,
+  _setAccessTokenTimeoutForTest,
+  _setGoogleCallTimeoutForTest,
+  _apiErrorLabel: apiErrorLabel,
 };

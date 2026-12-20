@@ -15,6 +15,9 @@ const { annotateUsage } = require('../usageCounts');
 const assetGuard = require('../assetGuard');
 
 const router = express.Router();
+// Express 4 does not catch async handler rejections: a DB throw
+// would hang the request instead of reaching the 500 error handler.
+const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const uploadDir = path.join(__dirname, '..', '..', 'public', 'uploads');
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
 
@@ -37,7 +40,11 @@ const upload = multer({
   },
 });
 
-router.get('/', (req, res) => {
+router.get('/', asyncHandler(async (req, res) => {
+  // No YouTube validation here: the assets page must never block on a
+  // per-channel API timeout. Modal shows last known validation state;
+  // the upload action itself re-validates the chosen channel, and the
+  // YouTube page / its explicit button refresh validation.
   const folderId = req.query.folder ? Number(req.query.folder) : null;
   const page = Math.max(1, Number(req.query.page) || 1);
   const perPage = 20;
@@ -86,23 +93,34 @@ router.get('/', (req, res) => {
       v.youtube_status = active.status;
       v.youtube_percent = active.percent;
       v.youtube_job_id = active.jobId;
+      v.youtube_upload_id = active.uploadId;
       v.youtube_video_id = null;
     } else {
       const last = youtubeUploader.getLatestUploadForVideo(v.id);
       if (last) {
         v.youtube_status = last.status;
         v.youtube_percent = last.percent;
+        v.youtube_upload_id = last.id;
         v.youtube_video_id = last.youtube_video_id;
-        v.youtube_last_error = last.last_error;
-        // Flag interrupted uploads so UI can show a Retry button.
-        v.youtube_interrupted = last.status === 'error' &&
-          last.last_error && /interrupted by server restart/i.test(last.last_error);
+        // last_error holds the failure for status='error' and the
+        // applied-privacy/channel warning for status='done'; surface
+        // both on the video row itself, not only in the modal.
+        v.youtube_last_error = last.status === 'error' ? last.last_error : null;
+        v.youtube_warning = last.status === 'done' ? last.last_error : null;
+        // Interrupted with a stored resumable session -> "Lanjutkan"
+        // resumes the same session instead of re-uploading from zero.
+        v.youtube_resumable = last.status === 'error' && !!last.has_resumable_session;
+        v.youtube_interrupted = last.status === 'error' && !v.youtube_resumable;
       }
     }
   });
 
   annotateUsage('video', videos);
-  const youtubeConnected = !!youtubeManager.getAccount();
+  const youtubeStatus = youtubeManager.getStatus();
+  const youtubeConnected = youtubeStatus.connected;
+  const youtubeAccounts = youtubeManager.getAccounts();
+  let youtubeTemplates = [];
+  try { youtubeTemplates = db.prepare('SELECT * FROM youtube_templates ORDER BY id DESC').all(); } catch (_) {}
 
   // Annotate each video with stream-readiness assessment for UI badges.
   videos.forEach((v) => {
@@ -127,10 +145,12 @@ router.get('/', (req, res) => {
     folderFilter: req.query.folder || '',
     page, perPage, totalPages, totalCount,
     youtubeConnected,
+    youtubeAccounts,
+    youtubeTemplates,
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
-});
+}));
 
 
 // Background content validation + probe + thumbnail for a freshly stored
@@ -543,7 +563,7 @@ router.post('/:id/edit', (req, res) => {
   res.redirect(back + (back.includes('?') ? '&' : '?') + 'notice=Video+updated');
 });
 
-router.post('/:id/regen-thumb', async (req, res) => {
+router.post('/:id/regen-thumb', asyncHandler(async (req, res) => {
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
   const wantsJson = req.xhr || req.headers.accept === 'application/json';
   if (!video) {
@@ -584,7 +604,7 @@ router.post('/:id/regen-thumb', async (req, res) => {
     return res.status(500).json({ ok: false, error: 'Failed to generate thumbnail' });
   }
   return res.redirect('/videos?error=Failed+to+generate+thumbnail');
-});
+}));
 
 // -- Media serving (auth-protected) ---------------------------------------
 
@@ -599,7 +619,7 @@ function safeDownloadName(title, fallbackExt = 'mp4') {
   return clean;
 }
 
-router.get('/:id/metadata', async (req, res) => {
+router.get('/:id/metadata', asyncHandler(async (req, res) => {
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
   if (!video) return res.status(404).json({ error: 'Video not found' });
   const filePath = path.join(uploadDir, video.filename);
@@ -645,7 +665,7 @@ router.get('/:id/metadata', async (req, res) => {
   }
 
   res.json({ video, probe: probeData, gopSeconds });
-});
+}));
 
 // Stream a video file inline (for HTML5 <video> preview). Supports HTTP Range.
 // res.sendFile handles 206 Partial Content automatically.
