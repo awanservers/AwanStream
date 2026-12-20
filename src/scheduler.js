@@ -14,6 +14,7 @@ const { parseExactId, isSafeId, formatIdForLog, normalizeRow } = require('./exac
 const { parseScheduleTime } = require('./scheduleTime');
 const {
   markedLiveConflict: markedLiveConflictRow,
+  STOP_FAILED_MARK, stopFailedMarkWhere,
 } = require('./stopFailedMark');
 
 const POLL_MS = 15 * 1000; // 15 seconds — good balance between accuracy and load
@@ -181,9 +182,11 @@ function scheduleUpdateTarget(activeDb, sch) {
 // every last_error write below preserves an existing mark
 // via this CASE, tick() clears it only once the stream is
 // proven stopped, and a scheduler stop that fails SETS it.
-const STOP_FAILED_MARK = 'Stream gagal dihentikan';
+// Round 28: same ASCII case-insensitive prefix definition
+// as the gate/UI/handlers (src/stopFailedMark.js), never a
+// bare LIKE whose case rules drift from JS startsWith.
 const preserveMark = (expr) =>
-  "CASE WHEN last_error LIKE '" + STOP_FAILED_MARK + "%' "
+  'CASE WHEN ' + stopFailedMarkWhere('last_error') + ' '
   + 'THEN last_error ELSE ' + expr + ' END';
 function markStopFailed(activeDb, sch) {
   try {
@@ -380,14 +383,15 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   // transition below preserves the mark (preserveMark).
   try {
     const markedRows = activeDb.prepare(
-      'SELECT ' + idSel + '* FROM schedules WHERE last_error LIKE ?')
-      .safeIntegers(true).all(STOP_FAILED_MARK + '%')
+      'SELECT ' + idSel + '* FROM schedules WHERE '
+      + stopFailedMarkWhere('last_error'))
+      .safeIntegers(true).all()
       .map(normalizeRow);
     for (const sch of markedRows) {
       if (!isSafeId(sch.stream_id)) continue;
       if (streamStillRunning(activeDb, sch, sm)) continue;
       updateScheduleRow(activeDb, sch, 'last_error=NULL', [],
-        " AND last_error LIKE 'Stream gagal dihentikan%'");
+        ' AND ' + stopFailedMarkWhere('last_error'));
     }
   } catch (err) {
     console.error('[scheduler] Pemeriksaan tanda gagal-stop gagal: '
@@ -1030,7 +1034,7 @@ function reconcileInner(customDb, customTz, customNow) {
   // 1. One-time schedules that were left 'started', 'stopping', or 'finishing' when server was down
   activeDb.prepare(`
     UPDATE schedules SET status = 'error',
-    last_error = CASE WHEN last_error LIKE 'Stream gagal dihentikan%'
+    last_error = CASE WHEN ${stopFailedMarkWhere('last_error')}
       THEN last_error
       ELSE 'server restart during scheduled run' END
     WHERE status IN ('started', 'stopping', 'finishing')

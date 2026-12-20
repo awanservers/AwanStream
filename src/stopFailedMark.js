@@ -27,9 +27,37 @@ const { parseExactId, normalizeRow } = require('./exactId');
 
 const STOP_FAILED_MARK = 'Stream gagal dihentikan';
 
+// Round 28 minor: ONE mark definition everywhere. SQL LIKE
+// is ASCII case-insensitive while JS startsWith is exact, so
+// a legacy lowercase mark ('stream gagal dihentikan...')
+// gated every candidate and listed as an orphan, but showed
+// no warning/retry button and slipped past the handler
+// checks. A case variant still means a stream may be live,
+// so the safe consistent definition is an ASCII
+// case-insensitive prefix — in the gate query, the orphan
+// list query, the scheduler preserve/clear queries, every
+// handler, and the UI annotation. ASCII-only folding (not
+// toLowerCase) so JS and SQLite NOCASE agree byte for byte:
+// a Unicode lookalike (e.g. Kelvin sign for 'k') is not a
+// mark in either. substr+NOCASE, never LIKE, so no wildcard
+// semantics can creep in if the mark text ever changes.
+function isStopFailedMarkText(text) {
+  if (typeof text !== 'string'
+    || text.length < STOP_FAILED_MARK.length) return false;
+  const head = text.slice(0, STOP_FAILED_MARK.length)
+    .replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+  return head === STOP_FAILED_MARK.toLowerCase();
+}
+
 function hasStopFailedMark(sch) {
-  return !!sch && typeof sch.last_error === 'string'
-    && sch.last_error.startsWith(STOP_FAILED_MARK);
+  return !!sch && isStopFailedMarkText(sch.last_error);
+}
+
+// SQL form of the same definition. `column` is an internal
+// literal ('sc.last_error', 'last_error'), never user input.
+function stopFailedMarkWhere(column) {
+  return 'substr(' + column + ', 1, ' + STOP_FAILED_MARK.length
+    + ") = '" + STOP_FAILED_MARK + "' COLLATE NOCASE";
 }
 
 // Round 26: canonical endpoint form (scheme/host case, host
@@ -99,8 +127,8 @@ function markedLiveConflict(db, streamManager, candidate, exclude) {
     + 'WHERE st2.id = sc.stream_id) AS _has_stream '
     + 'FROM schedules sc LEFT JOIN streams st '
     + 'ON st.id = sc.stream_id '
-    + 'WHERE sc.last_error LIKE ?')
-    .safeIntegers(true).all(STOP_FAILED_MARK + '%')
+    + 'WHERE ' + stopFailedMarkWhere('sc.last_error'))
+    .safeIntegers(true).all()
     .map(normalizeRow);
   const myStreamId = parseExactId(candidate && candidate.streamId);
   const myKey = candidate && candidate.plainKey
@@ -183,7 +211,9 @@ function markedLiveMessage(tail) {
 
 module.exports = {
   STOP_FAILED_MARK,
+  isStopFailedMarkText,
   hasStopFailedMark,
+  stopFailedMarkWhere,
   normUrl,
   streamLiveState,
   markedLiveConflict,

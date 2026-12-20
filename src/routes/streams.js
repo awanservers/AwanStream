@@ -389,8 +389,7 @@ function planScheduleEdit(streamId, body) {
   // stay untouched; explicit schedule changes go through
   // the Jadwal page retry-stop first.
   const markedLive = () => {
-    if (!pending || typeof pending.last_error !== 'string'
-      || !pending.last_error.startsWith('Stream gagal dihentikan')) {
+    if (!stopFailedMark.hasStopFailedMark(pending)) {
       return false;
     }
     const exact = parseExactId(pending.stream_id);

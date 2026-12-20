@@ -38,6 +38,25 @@ function secretPrefixSuffixLength(text, secret) {
   return 0;
 }
 
+// Round 28 audit: a credential-bearing RTMP URL split across
+// two ffmpeg chunks leaked both halves (neither half matches
+// the redaction pattern, and the URL password is not the
+// known stream-key secret). Hold back an unterminated RTMP
+// token at the end of the pending text — plus a partial
+// scheme prefix — until whitespace/a quote ends it or the
+// stream ends. Bounded: a token longer than the cap is
+// emitted redacted as-is rather than buffering unboundedly.
+const RTMP_TOKEN_HOLD_CAP = 16384;
+function rtmpTokenSuffixLength(text) {
+  const token = /rtmps?:\/\/[^\s"'<>]*$/i.exec(text);
+  if (token && token[0].length <= RTMP_TOKEN_HOLD_CAP) {
+    return token[0].length;
+  }
+  const scheme = /(?:^|[\s"'<>])(r|rt|rtm|rtmp|rtmps|rtmp:|rtmps:|rtmp:\/|rtmps:\/)$/i
+    .exec(text);
+  return scheme ? scheme[1].length : 0;
+}
+
 function makeRedactingStream(logStream, secret) {
   const decoder = new StringDecoder('utf8');
   let pending = '';
@@ -63,7 +82,9 @@ function makeRedactingStream(logStream, secret) {
       if (ended) return;
       const text = Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
       pending += text;
-      const hold = secretPrefixSuffixLength(pending, secret);
+      const hold = Math.max(
+        secretPrefixSuffixLength(pending, secret),
+        rtmpTokenSuffixLength(pending));
       const emit = hold > 0 ? pending.slice(0, -hold) : pending;
       pending = hold > 0 ? pending.slice(-hold) : '';
       writeRaw(redact(emit, secret));

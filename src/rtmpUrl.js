@@ -48,10 +48,48 @@ function sanitizeRtmpUrl(rtmpUrl) {
 
 // Redact RTMP credentials from free text (ffmpeg log lines echo the full
 // target URL, including any userinfo/query a legacy row may carry).
+// Round 28 minor: the old [^/@]+ stopped at the FIRST '@', so a raw
+// '@' inside the password (user:p@ssw0rd@host) leaked everything
+// after it. The userinfo delimiter is the LAST '@' before the path
+// slash (URL authority rules) — greedy within the authority, never
+// across the slash, so an '@' in the path/key segment survives.
+// A raw '/' inside the password (user:pa/ss@host, an unparseable
+// legacy fallback) puts the delimiter after a slash: an authority
+// carrying a non-port ':' (or any '@') is credential-bearing, and
+// its delimiter is the last '@' before the first slash that
+// follows an '@' — that still stops at the host, before the real
+// path. A healthy host:port authority (numeric port, no '@') is
+// never touched, percent-encoded credentials (%40/%2F) redact
+// like raw ones, and query/fragment credentials are blanked too.
 function redactRtmpCredentials(text) {
-  return String(text === undefined || text === null ? '' : text)
-    .replace(/(rtmps?:\/\/)[^/@\s"']+@/gi, '$1***@')
-    .replace(/(rtmps?:\/\/[^\s"']+?)\?[^\s"']*/gi, '$1?***');
+  const cleaned = String(text === undefined || text === null ? '' : text)
+    .replace(/(rtmps?:\/\/)([^\s"'<>]+)/gi, (whole, scheme, rest) => {
+      const cut = rest.search(/[?#]/);
+      const main = cut === -1 ? rest : rest.slice(0, cut);
+      const suffix = cut === -1 ? '' : rest.slice(cut);
+      const slash = main.indexOf('/');
+      const authority = slash === -1 ? main : main.slice(0, slash);
+      const hasAt = authority.includes('@');
+      // host:port (or [v6]:port) is the only healthy ':' form.
+      const hostPort = /^\[[^\]]*\](:\d*)?$/.test(authority)
+        || /^[^:@]+:\d*$/.test(authority);
+      if (!hasAt && (hostPort || !authority.includes(':'))) {
+        return whole;
+      }
+      const firstAt = main.indexOf('@');
+      if (firstAt === -1) {
+        // user:pass with no delimiter at all (garbage legacy):
+        // blank the whole authority, keep the path.
+        return scheme + '***'
+          + (slash === -1 ? '' : main.slice(slash)) + suffix;
+      }
+      const slashAfterAt = main.indexOf('/', firstAt);
+      const bound = slashAfterAt === -1 ? main.length : slashAfterAt;
+      const delim = main.slice(0, bound).lastIndexOf('@');
+      return scheme + '***@' + main.slice(delim + 1) + suffix;
+    });
+  return cleaned
+    .replace(/(rtmps?:\/\/[^\s"']+?)([?#])[^\s"']*/gi, '$1$2***');
 }
 
 // Round 26/27: ONE canonical form for "same RTMP endpoint"

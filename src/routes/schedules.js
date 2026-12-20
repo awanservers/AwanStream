@@ -321,7 +321,9 @@ function conflictMessage(row) {
 // resuming over a live stream. Only the schedule that owns
 // the live run stops it: another 'started' schedule for the
 // same stream (legacy overlap) owns the stream instead.
-const STOP_FAILED_MARK = 'Stream gagal dihentikan';
+// Round 28: one shared mark definition (ASCII
+// case-insensitive prefix) for query/UI/handler/gate.
+const STOP_FAILED_MARK = stopFailedMark.STOP_FAILED_MARK;
 function scheduleOwnsLiveRun(sch) {
   if (!sch || !['started', 'stopping', 'finishing'].includes(sch.status)) {
     return false;
@@ -399,8 +401,7 @@ function stopFailedMessage(actionPast) {
 // path below (edit/toggle/delete/duplicate/cancel, scheduler
 // in src/scheduler.js) honours that.
 function hasStopFailedMark(sch) {
-  return !!sch && typeof sch.last_error === 'string'
-    && sch.last_error.startsWith(STOP_FAILED_MARK);
+  return stopFailedMark.hasStopFailedMark(sch);
 }
 function streamLiveState(sch) {
   return stopFailedMark.streamLiveState(
@@ -492,10 +493,10 @@ router.get('/', (req, res) => {
   const orphanMarked = db.prepare(
     'SELECT ' + (rowIdentity ? rowIdentity.selectSql('sc.') + ', ' : '')
     + 'sc.* FROM schedules sc '
-    + 'WHERE sc.last_error LIKE ? '
-    + 'AND NOT EXISTS(SELECT 1 FROM streams s '
+    + 'WHERE ' + stopFailedMark.stopFailedMarkWhere('sc.last_error')
+    + ' AND NOT EXISTS(SELECT 1 FROM streams s '
     + 'WHERE s.id = sc.stream_id)')
-    .safeIntegers(true).all(STOP_FAILED_MARK + '%')
+    .safeIntegers(true).all()
     .map(normalizeRow)
     .map((sc) => toClientStream({
       ...sc,
@@ -531,6 +532,10 @@ router.get('/', (req, res) => {
   }
   // Prefill values for the edit modal, in app TZ (never server-local time).
   for (const sc of schedules) {
+    // UI warning/retry button use the same mark definition
+    // as the gate and handlers (round 28), never a view-side
+    // startsWith that disagrees on a lowercase legacy mark.
+    sc.stop_failed = hasStopFailedMark(sc) ? 1 : 0;
     sc.start_local = formatUTCToLocalInput(sc.start_at, tz);
     sc.stop_local = formatUTCToLocalInput(sc.stop_at, tz);
     // Honest garbage flags (round 23): a blank prefill for an

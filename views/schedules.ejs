@@ -139,7 +139,7 @@
           const isDays = sc.schedule_type === 'days';
           const pillText = sc.type_invalid ? 'TIPE TIDAK TERBACA' : (isDaily ? 'SETIAP HARI' : (isDays ? 'HARI TERTENTU' : 'SEKALI JALAN'));
           const isPaused = sc.paused === 1;
-          const stopFailed = typeof sc.last_error === 'string' && sc.last_error.startsWith('Stream gagal dihentikan');
+          const stopFailed = !!sc.stop_failed;
           const badgeText = isPaused ? 'JEDA'
             : (sc.status === 'started' ? 'LIVE'
             : (sc.status === 'done' ? 'SELESAI'
