@@ -31,6 +31,10 @@
 //      (crash between rename-to-discovered and the DB update)
 //  14. trailing-dot hosts and the official .io domain stay blocked,
 //      including on a real redirect hop from a local server
+//  15. two/three trailing dots stay blocked too (stripping one left
+//      the resolvable one-dot form), on the direct path and on a
+//      redirect hop; two-dot localhost is rejected and two-dot
+//      Drive still detects as gdrive
 // Exits non-zero on the first failure so CI actually gates on it.
 const assert = require('assert');
 const fs = require('fs');
@@ -210,6 +214,15 @@ async function runChecks() {
       'https://help.mega.io./file/abc123',
       'https://www.mediafire.com./file/abc123/song.mp3/file',
       'https://download1234.mediafire.com./abc/song.mp3',
+      // Two/three trailing dots: stripping a single dot left the
+      // one-dot form, which still resolves and downloads.
+      'https://mega.nz../file/abc123#key',
+      'https://mega.nz.../file/abc123#key',
+      'https://mega.co.nz../file/abc123',
+      'https://mega.io../file/abc123',
+      'https://help.mega.io.../file/abc123',
+      'https://www.mediafire.com../file/abc123/song.mp3/file',
+      'https://download1234.mediafire.com.../abc/song.mp3',
     ];
     for (const u of removed) {
       assert.throws(() => parseImportUrl(u), /tidak lagi didukung/, u);
@@ -241,9 +254,24 @@ async function runChecks() {
     assert.strictEqual(
       downloader.detectSource('https://mega.io.example.com/video.mp4'), 'direct');
     assert.strictEqual(
+      downloader.detectSource('https://notmega.nz../video.mp4'), 'direct');
+    assert.strictEqual(
+      downloader.detectSource('https://mega.nz.example.com.../video.mp4'), 'direct');
+    assert.strictEqual(
       downloader.detectSource('https://drive.google.com./file/d/abc/view'), 'gdrive');
     assert.strictEqual(
+      downloader.detectSource('https://drive.google.com../file/d/abc/view'), 'gdrive');
+    assert.strictEqual(
+      downloader.detectSource('https://drive.google.com.../file/d/abc/view'), 'gdrive');
+    assert.strictEqual(
       downloader.detectSource('https://drive.google.com/file/d/abc/view'), 'gdrive');
+    // Two/three-dot localhost and dot-only hosts are rejected, not
+    // treated as direct links.
+    for (const u of ['http://localhost../', 'http://localhost.../',
+      'https://../video.mp4', 'https://.../video.mp4']) {
+      assert.throws(() => parseImportUrl(u), /tidak diizinkan/, u);
+      assert.throws(() => downloader.detectSource(u), /tidak diizinkan/, u);
+    }
     assert.strictEqual(
       downloader.detectSource('https://example.com/video.mp4'), 'direct');
     // The removed downloader surface is gone, not just hidden.
@@ -263,6 +291,10 @@ async function runChecks() {
       '/to-removed-io': 'https://mega.io/file/abc123',
       '/to-removed-io-sub': 'https://help.mega.io/file/abc123',
       '/to-removed-io-dot': 'https://mega.io./file/abc123',
+      '/to-removed-two-dot': 'https://mega.nz../file/abc123',
+      '/to-removed-three-dot': 'https://download1234.mediafire.com.../abc/song.mp3',
+      '/to-removed-io-two-dot': 'https://mega.io../file/abc123',
+      '/to-localhost-two-dot': 'http://localhost../admin',
       '/to-final': '/final',
     };
     const forbidden = Object.keys(targets).filter((r) => r !== '/to-final');
@@ -300,8 +332,9 @@ async function runChecks() {
       // environment sets HTTP(S)_PROXY (axios would route via it).
       const opts = { httpAgent, httpsAgent, timeout: 5000, proxy: false };
       for (const route of forbidden) {
-        await assert.rejects(
-          safeGet(base + route, opts), /tidak lagi didukung/, route);
+        const expected = route.includes('localhost')
+          ? /tidak diizinkan/ : /tidak lagi didukung/;
+        await assert.rejects(safeGet(base + route, opts), expected, route);
       }
       // A redirect to an allowed direct file still works end to end.
       const res = await safeGet(base + '/to-final', opts);

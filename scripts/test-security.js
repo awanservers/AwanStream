@@ -42,8 +42,20 @@ ok('import URL validation rejects dangerous targets', () => {
     'http://[::1]/',
     'http://localhost:8080/',
     'http://localhost./',
+    // Two/three trailing dots canonicalise to the one-dot form,
+    // which still resolves - all of them must be stripped.
+    'http://localhost../',
+    'http://localhost.../',
     'http://foo.local./',
+    'http://foo.local../',
     'http://svc.internal./',
+    'http://svc.internal.../',
+    // Hosts that are only dots strip to empty; empty labels are
+    // invalid. Neither may slip through as a "direct" host.
+    'https://../video.mp4',
+    'https://.../video.mp4',
+    'https://.example.com/video.mp4',
+    'https://example..com/video.mp4',
     'file:///etc/passwd',
     'ftp://example.com/video.mp4',
     'https://user:pass@example.com/video.mp4',
@@ -51,15 +63,21 @@ ok('import URL validation rejects dangerous targets', () => {
   ];
   for (const u of bad) assert.throws(() => parseImportUrl(u), undefined, u);
   assert.ok(parseImportUrl('https://example.com/video.mp4'));
-  // Trailing dot on an allowed host is canonicalised away.
+  // Trailing dots on an allowed host are canonicalised away.
   assert.strictEqual(
     parseImportUrl('https://example.com./video.mp4').hostname, 'example.com');
+  assert.strictEqual(
+    parseImportUrl('https://example.com../video.mp4').hostname, 'example.com');
+  assert.strictEqual(
+    parseImportUrl('https://example.com.../video.mp4').hostname, 'example.com');
 });
 
 ok('source detection matches hostname, not substring', () => {
   const g = 'google' + '.com';
   assert.strictEqual(detectSource('https://drive.' + g + '/file/d/abc/view'), 'gdrive');
   assert.strictEqual(detectSource('https://drive.' + g + './file/d/abc/view'), 'gdrive');
+  assert.strictEqual(detectSource('https://drive.' + g + '../file/d/abc/view'), 'gdrive');
+  assert.strictEqual(detectSource('https://drive.' + g + '.../file/d/abc/view'), 'gdrive');
   assert.strictEqual(detectSource('https://example.com/drive.' + g + '/file/d/abc'), 'direct');
   assert.throws(() => detectSource('http://127.0.0.1/video.mp4'));
 });
@@ -79,6 +97,15 @@ ok('removed Mega/MediaFire import hosts are rejected, incl. subdomains', () => {
     'https://help.mega.io./file/abc',
     'https://www.mediafire.com./file/abc/x.mp4/file',
     'https://download1234.mediafire.com./abc/x.mp4',
+    // Two/three trailing dots must not slip it either: stripping a
+    // single dot left the one-dot form, which still downloads.
+    'https://mega.nz../file/abc',
+    'https://mega.nz.../file/abc',
+    'https://mega.co.nz../file/abc',
+    'https://mega.io../file/abc',
+    'https://help.mega.io.../file/abc',
+    'https://www.mediafire.com../file/abc/x.mp4/file',
+    'https://download1234.mediafire.com.../abc/x.mp4',
   ]) {
     assert.throws(() => parseImportUrl(u), /tidak lagi didukung/, u);
     assert.throws(() => detectSource(u), /tidak lagi didukung/, u);
@@ -86,6 +113,9 @@ ok('removed Mega/MediaFire import hosts are rejected, incl. subdomains', () => {
   assert.strictEqual(detectSource('https://example.com/video.mp4'), 'direct');
   assert.strictEqual(detectSource('https://example.com./video.mp4'), 'direct');
   assert.strictEqual(detectSource('https://notmega.io./video.mp4'), 'direct');
+  assert.strictEqual(detectSource('https://notmega.nz../video.mp4'), 'direct');
+  assert.strictEqual(detectSource('https://mega.nz.example.com../video.mp4'), 'direct');
+  assert.strictEqual(detectSource('https://example.com../video.mp4'), 'direct');
 });
 
 // --- 2. Chunk upload traversal ---------------------------------------------

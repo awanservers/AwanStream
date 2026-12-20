@@ -79,17 +79,22 @@ function parseImportUrl(raw) {
     throw new Error('URL dengan username/password tidak diizinkan.');
   }
   // URL keeps brackets around IPv6 hostnames: [::1] -> ::1
-  // A single trailing dot is the DNS root label (a dotted host is the
-  // same host as its undotted form), so strip it before EVERY check
-  // below - otherwise dotted localhost/local/removed hosts would
-  // slip past the exact and suffix matches. The returned URL is
+  // Trailing dots are the DNS root label (a dotted host is the same
+  // host as its undotted form), so strip ALL of them before EVERY
+  // check below - otherwise dotted localhost/local/removed hosts
+  // would slip past the exact and suffix matches. Stripping only one
+  // is not enough: a two-dot host would canonicalise to the one-dot
+  // form, which still resolves and downloads. A host that is only
+  // dots strips to empty, and an empty label anywhere else
+  // (".example.com", "example..com") is invalid too; both are
+  // rejected below instead of guessed at. The returned URL is
   // canonicalised to the stripped host so downstream hostname
   // matching (Drive detection) and the actual request see the same
   // host that was validated.
-  let host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  const hadTrailingDot = host.endsWith('.');
-  if (hadTrailingDot) host = host.slice(0, -1);
-  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')
+  const rawHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = rawHost.replace(/\.+$/, '');
+  if (!host || host.startsWith('.') || host.includes('..')
+      || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')
       || host === 'arpa' || host.endsWith('.arpa')) {
     throw new Error('Alamat tujuan tidak diizinkan.');
   }
@@ -109,7 +114,7 @@ function parseImportUrl(raw) {
       'Import dari Mega/MediaFire tidak lagi didukung. ' +
       'Gunakan link Google Drive atau direct link file.');
   }
-  if (hadTrailingDot) url.hostname = host;
+  if (host !== rawHost) url.hostname = host;
   return url;
 }
 
