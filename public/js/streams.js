@@ -396,6 +396,27 @@ function confirmStopStream(streamId, streamName) {
     videoSelect.addEventListener('change', syncVideoPreview);
   }
 
+
+  // Honest schedule-tab note (round 22): garbage start/stop
+  // prefill blank but are NOT "no schedule"; saving unrelated
+  // fields keeps them, changing times here replaces this one
+  // schedule with a one-time schedule.
+  window.__awanScheduleNote = function (btn) {
+    var parts = [];
+    if (btn.dataset.streamScheduleStartInvalid === '1') {
+      parts.push('Waktu mulai jadwal tersimpan tidak terbaca, jadi kolom Start kosong. Menyimpan perubahan lain tidak menghapus jadwal ini; isi Start baru hanya kalau memang mau mengganti waktunya.');
+    }
+    if (btn.dataset.streamScheduleStopInvalid === '1') {
+      parts.push('Waktu berhenti jadwal tersimpan tidak terbaca, jadi kolom Stop kosong. Menyimpan perubahan lain tidak mengubahnya jadi tanpa batas.');
+    }
+    var type = btn.dataset.streamScheduleType || '';
+    if (type && type !== 'once') {
+      parts.push('Jadwal ini berulang (' + type + '). Mengubah waktu di sini menggantinya jadi jadwal sekali jalan; pola berulang diubah di halaman Jadwal.');
+    } else if (btn.dataset.streamScheduled === '1') {
+      parts.push('Mengubah waktu di sini hanya mengubah jadwal yang ditampilkan ini.');
+    }
+    return parts.join(' ');
+  }
   const modal = document.getElementById('edit-stream');
   if (modal) {
     modal.querySelectorAll('.modal-tabs .tab').forEach((tab) => {
@@ -456,6 +477,8 @@ function confirmStopStream(streamId, streamName) {
     if (scheduleToggle) scheduleToggle.checked = isScheduled;
     document.getElementById('edit-stream-start-at').value = btn.dataset.streamStartAt || '';
     document.getElementById('edit-stream-stop-at').value = btn.dataset.streamStopAt || '';
+    document.getElementById('edit-stream-schedule-token').value = btn.dataset.streamScheduleToken || '';
+    document.getElementById('edit-stream-schedule-note').textContent = window.__awanScheduleNote(btn);
     if (scheduleToggle) syncScheduleFields();
 
     if (modal) {
@@ -572,6 +595,8 @@ function confirmStopStream(streamId, streamName) {
     if (plScheduleToggle) plScheduleToggle.checked = isScheduled;
     document.getElementById('edit-pl-stream-start-at').value = btn.dataset.streamStartAt || '';
     document.getElementById('edit-pl-stream-stop-at').value = btn.dataset.streamStopAt || '';
+    document.getElementById('edit-pl-stream-schedule-token').value = btn.dataset.streamScheduleToken || '';
+    document.getElementById('edit-pl-stream-schedule-note').textContent = window.__awanScheduleNote ? window.__awanScheduleNote(btn) : '';
     if (plScheduleToggle) syncPlScheduleFields();
 
     if (plModal) {

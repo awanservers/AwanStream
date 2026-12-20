@@ -295,7 +295,7 @@ function schHandlePlatformChange(val) {
 // instead of inline onclick strings, so names can never break out into JS.
 document.querySelectorAll('.js-delete-schedule').forEach(function (btn) {
   btn.addEventListener('click', function () {
-    confirmDeleteSchedule(btn.getAttribute('data-schedule-id'), btn.getAttribute('data-stream-name') || '', btn.getAttribute('data-status') || '');
+    confirmDeleteSchedule(btn.getAttribute('data-schedule-id'), btn.getAttribute('data-stream-name') || '', btn.getAttribute('data-status') || '', btn.getAttribute('data-schedule-token') || '');
   });
 });
 document.querySelectorAll('.js-channel-item').forEach(function (item) {
@@ -309,7 +309,7 @@ document.querySelectorAll('.js-channel-item').forEach(function (item) {
 });
 
 // Delete Confirmation
-function confirmDeleteSchedule(id, name, status) {
+function confirmDeleteSchedule(id, name, status, scheduleToken) {
   var liveNote = status === 'started'
     ? ' Jadwal ini sedang LIVE: stream akan dihentikan.'
     : '';
@@ -329,6 +329,11 @@ function confirmDeleteSchedule(id, name, status) {
       const f = document.createElement('form');
       f.method = 'POST';
       f.action = '/schedules/' + id + '/delete';
+      var tokenInput = document.createElement('input');
+      tokenInput.type = 'hidden';
+      tokenInput.name = 'schedule_token';
+      tokenInput.value = scheduleToken || '';
+      f.appendChild(tokenInput);
       document.body.appendChild(f);
       f.submit();
     }
@@ -439,6 +444,7 @@ function openScheduleEditModal(btn) {
   var form = document.getElementById('form-schedule-edit');
   if (!modal || !form || !btn) return;
   form.action = '/schedules/' + btn.getAttribute('data-schedule-id') + '/edit';
+  document.getElementById('edit-schedule-token').value = btn.getAttribute('data-schedule-token') || '';
   document.getElementById('edit-schedule-name').textContent = btn.getAttribute('data-stream-name') || '';
   document.getElementById('edit-schedule-type').value = btn.getAttribute('data-schedule-type') || 'daily';
   document.getElementById('edit-daily-start').value = btn.getAttribute('data-daily-time-start') || '';

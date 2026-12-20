@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('crypto');
 // Round 18: boot/reconcile UPDATEs and DELETEs must address ONE
 // physical row. WHERE id=? overwrites/deletes every row sharing
 // a duplicate id, never matches a NULL id, and a lossy Number
@@ -191,4 +192,83 @@ function resolveRowIdentity(db, table) {
   return identity;
 }
 
-module.exports = { resolveRowIdentity, quoteIdent, unusedIdentityKey };
+
+// Round 22: opaque prefill token pinning ONE physical row plus
+// a fingerprint of its snapshot at GET time. Edit forms carry
+// it back so save/uncheck/delete act on the row the user saw —
+// duplicate ids, NULL ids and int64 ids included — and fail
+// honestly when that row changed/vanished between GET and
+// POST instead of silently hitting a different row. Values are
+// type-tagged (id 1 vs '1' vs blob never alias). The token is
+// not a credential: it only names a row the admin already saw.
+function tagValue(v) {
+  if (v === null || v === undefined) return ['null', ''];
+  if (Buffer.isBuffer(v)) return ['blob', v.toString('hex')];
+  if (typeof v === 'bigint') {
+    // Safe-range BigInt and Number are the same stored value
+    // (safeIntegers vs normalizeRow callers must agree).
+    return v >= BigInt(Number.MIN_SAFE_INTEGER)
+      && v <= BigInt(Number.MAX_SAFE_INTEGER)
+      ? ['number', v.toString()] : ['bigint', v.toString()];
+  }
+  if (typeof v === 'number') return ['number', String(v)];
+  return [typeof v, String(v)];
+}
+function rowFingerprint(identity, row) {
+  const skip = new Set(identity ? identity.cols.map((c) => c.key) : []);
+  const parts = Object.keys(row || {}).filter((k) => !skip.has(k))
+    .sort().map((k) => [k, tagValue(row[k])]);
+  return crypto.createHash('sha256')
+    .update(JSON.stringify(parts)).digest('hex');
+}
+function encodeRowToken(identity, row) {
+  if (!identity || !identity.hasValues(row)) return '';
+  const payload = {
+    k: identity.kind,
+    v: identity.values(row).map(tagValue),
+    f: rowFingerprint(identity, row),
+  };
+  return 'v1.' + Buffer.from(JSON.stringify(payload), 'utf8')
+    .toString('base64url');
+}
+function decodeRowToken(token) {
+  if (typeof token !== 'string' || !token.startsWith('v1.')
+    || token.length > 4096) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(
+      token.slice(3), 'base64url').toString('utf8'));
+    if (!payload || typeof payload.k !== 'string'
+      || !Array.isArray(payload.v) || typeof payload.f !== 'string'
+      || !payload.v.every((t) => Array.isArray(t) && t.length === 2
+        && typeof t[0] === 'string' && typeof t[1] === 'string')) {
+      return null;
+    }
+    return payload;
+  } catch (_) {
+    return null;
+  }
+}
+// The candidate row a token names, or null when it names none
+// of them / the row's snapshot changed since the token was
+// issued (fingerprint mismatch). `changed` distinguishes the
+// two for an honest error message.
+function matchRowToken(identity, rows, token) {
+  const payload = decodeRowToken(token);
+  if (!identity || !payload || payload.k !== identity.kind
+    || payload.v.length !== identity.cols.length) {
+    return { row: null, changed: false, invalid: true };
+  }
+  const wanted = JSON.stringify(payload.v);
+  const row = (rows || []).find((r) => identity.hasValues(r)
+    && JSON.stringify(identity.values(r).map(tagValue)) === wanted);
+  if (!row) return { row: null, changed: true, invalid: false };
+  if (rowFingerprint(identity, row) !== payload.f) {
+    return { row: null, changed: true, invalid: false };
+  }
+  return { row, changed: false, invalid: false };
+}
+
+module.exports = {
+  resolveRowIdentity, quoteIdent, unusedIdentityKey,
+  encodeRowToken, decodeRowToken, matchRowToken, rowFingerprint,
+};

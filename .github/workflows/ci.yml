@@ -105,6 +105,9 @@ jobs:
       - name: Round 21 regression tests (per-decision schedule gates, next-schedule epoch)
         run: node scripts/test-round21-schedule-gates-next.js
 
+      - name: Round 22 regression tests (edit-stream prefill unchanged, physical schedule identity)
+        run: node scripts/test-round22-edit-schedule-identity.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

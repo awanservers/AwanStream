@@ -6,7 +6,7 @@ const streamManager = require('../streamManager');
 const videoProbe = require('../videoProbe');
 const mediaProbe = require('../mediaProbe');
 const audioManager = require('../audioManager');
-const { parseLocalToUTC } = require('../timezone');
+const { parseLocalToUTC, formatUTCToLocalInput } = require('../timezone');
 const {
   scalar, parseOptionalId, parseBooleanField, refererPath, guardNumericParams,
 } = require('../inputUtils');
@@ -17,9 +17,11 @@ const { assertValidRtmpUrl, redactRtmpCredentials } = require('../rtmpUrl');
 const { parsePlaylistMode, playlistModeName } = require('../playlistMode');
 const { playlistRefError, postedPlaylistRefs } = require('../playlistTypes');
 const {
-  parseScheduleTime, scheduleTimeIso, pickNextSchedule,
-  sortByScheduleStart,
+  parseScheduleTime, scheduleTimeIso, compareScheduleRows,
 } = require('../scheduleTime');
+const {
+  resolveRowIdentity, encodeRowToken, matchRowToken,
+} = require('../rowIdentity');
 const { parseExactId, normalizeRow } = require('../exactId');
 
 // Round 21: "next schedule" per stream is chosen by parsed
@@ -35,11 +37,15 @@ const { parseExactId, normalizeRow } = require('../exactId');
 // and prefill say so instead of pretending unscheduled
 // (which would delete the row on an unrelated stream edit).
 function scheduleCandidatesByStream(statuses) {
+  const identity = resolveRowIdentity(db, 'schedules');
   const marks = statuses.map(() => '?').join(',');
+  // Round 22: every candidate carries its PHYSICAL identity
+  // (rowid/PK/id-unique) and all columns, so prefill, save and
+  // uncheck can pin the exact row shown even when ids repeat,
+  // are NULL, or exceed 2^53 — WHERE id IS ? hit every twin.
   const rows = db.prepare(
-    'SELECT id, stream_id, start_at, stop_at, status, '
-    + 'schedule_type, daily_time_start FROM schedules '
-    + 'WHERE status IN (' + marks + ')')
+    'SELECT ' + (identity ? identity.selectSql() + ', ' : '')
+    + '* FROM schedules WHERE status IN (' + marks + ')')
     .safeIntegers(true).all(...statuses).map(normalizeRow);
   const byStream = new Map();
   for (const row of rows) {
@@ -49,10 +55,21 @@ function scheduleCandidatesByStream(statuses) {
     if (!byStream.has(k)) byStream.set(k, []);
     byStream.get(k).push(row);
   }
-  return byStream;
+  return { byStream, identity };
+}
+// Deterministic target among candidates: epoch order, then
+// physical row key, so duplicate-id twins with identical
+// times never swap between GET prefill and POST save.
+function pickScheduleTarget(candidates, identity) {
+  if (!candidates.length) return null;
+  const sorted = [...candidates].sort((a, b) => compareScheduleRows(a, b)
+    || String(identity ? identity.rowKey(a) : '')
+      .localeCompare(String(identity ? identity.rowKey(b) : '')));
+  return sorted.find(
+    (r) => parseScheduleTime(r.start_at) !== null) || sorted[0];
 }
 function attachNextSchedules(streams, statuses) {
-  const byStream = scheduleCandidatesByStream(statuses);
+  const { byStream, identity } = scheduleCandidatesByStream(statuses);
   for (const stream of streams) {
     // Canonical instants for labels/timers: legacy space/
     // offset started_at must not be re-parsed server-local
@@ -66,13 +83,24 @@ function attachNextSchedules(streams, statuses) {
     const key = parseExactId(stream.id);
     const candidates = key === null
       ? [] : (byStream.get(key.toString()) || []);
-    const next = pickNextSchedule(candidates);
+    const target = pickScheduleTarget(candidates, identity);
+    const next = target
+      && parseScheduleTime(target.start_at) !== null ? target : null;
     stream.next_start_at = next ? scheduleTimeIso(next.start_at) : null;
     stream.next_stop_at = next ? scheduleTimeIso(next.stop_at) : null;
-    stream.next_stop_invalid = Boolean(next && next.stop_at != null
-      && parseScheduleTime(next.stop_at) === null);
+    // Honest prefill flags for the exact target row: garbage
+    // start/stop render blank in the form, never as "no
+    // schedule" (which would delete/convert it on save).
+    stream.next_start_invalid = Boolean(target
+      && parseScheduleTime(target.start_at) === null);
+    stream.next_stop_invalid = Boolean(target && target.stop_at != null
+      && parseScheduleTime(target.stop_at) === null);
     stream.next_schedule_invalid = !next && candidates.length > 0;
     stream.next_schedule_id = next ? next.id : null;
+    stream.next_schedule_type = target
+      ? (target.schedule_type || 'once') : null;
+    stream.next_schedule_token = target
+      ? encodeRowToken(identity, target) : '';
   }
   return streams;
 }
@@ -92,14 +120,11 @@ function sortStreamsByCreatedDesc(streams) {
 // unreadable rows) the deterministic first unreadable row so
 // entering valid times repairs it and unchecking deletes
 // exactly it — never an arbitrary .get() row, never all rows.
-function pendingScheduleTarget(streamId) {
+function pendingScheduleCandidates(streamId) {
   const key = parseExactId(streamId);
-  if (key === null) return null;
-  const candidates = scheduleCandidatesByStream(['pending'])
-    .get(key.toString()) || [];
-  if (!candidates.length) return null;
-  return pickNextSchedule(candidates)
-    || sortByScheduleStart(candidates)[0];
+  if (key === null) return { candidates: [], identity: null };
+  const { byStream, identity } = scheduleCandidatesByStream(['pending']);
+  return { candidates: byStream.get(key.toString()) || [], identity };
 }
 
 const youtubeManager = require('../youtubeManager');
@@ -271,6 +296,92 @@ function startValidatedStream(stream, video) {
   const audioPath = stream.audio_id
     ? audioManager.getFilePath(stream.audio_id) : null;
   streamManager.startStream(stream, path.join(uploadDir, video.filename), audioPath);
+}
+
+
+// Round 22: decide what an Edit Stream save does to the
+// pending schedule BEFORE any write, comparing the posted
+// fields against the PREFILL representation (minute precision
+// in app TZ; garbage start/stop and NULL stop all prefill
+// blank). An unrelated edit reposting that prefill is
+// "unchanged": the row is not touched at all, so a recurring
+// schedule stays recurring, legacy seconds/fraction/offset
+// shapes keep their exact epoch, and a garbage stop is never
+// silently rewritten to NULL/unbounded. Only a field the user
+// actually changed (or an exact-epoch repost) counts as an
+// explicit new once-schedule, as the form note states.
+// Returns { action: 'none'|'unchanged'|'insert'|'update'|
+// 'delete', pending, identity, schedule } or { error }.
+function planScheduleEdit(streamId, body) {
+  const enabledField = parseBooleanField(
+    body ? body.schedule_enabled : undefined);
+  if (enabledField.error) {
+    return { error: 'Pilihan jadwal tidak valid: harus 1/true '
+      + 'atau 0/false. Tidak ada yang disimpan.' };
+  }
+  const tokenRaw = body ? body.schedule_token : undefined;
+  if (tokenRaw !== undefined && tokenRaw !== null
+    && typeof tokenRaw !== 'string') {
+    return { error: 'Penanda jadwal tidak valid. Muat ulang '
+      + 'halaman lalu coba lagi. Tidak ada yang disimpan.' };
+  }
+  const token = typeof tokenRaw === 'string' ? tokenRaw.trim() : '';
+  const { candidates, identity } = pendingScheduleCandidates(streamId);
+  let pending = null;
+  if (token) {
+    // The form saw a specific physical row; act on that row
+    // only, and only if it is still pending and unchanged.
+    const matched = matchRowToken(identity, candidates, token);
+    if (!matched.row) {
+      return { error: 'Jadwal yang ditampilkan sudah berubah '
+        + 'atau tidak ada lagi. Muat ulang halaman untuk melihat '
+        + 'jadwal terbaru. Tidak ada yang disimpan.' };
+    }
+    pending = matched.row;
+  } else {
+    pending = pickScheduleTarget(candidates, identity);
+  }
+  const ambiguous = () => ({ error: 'Jadwal ini tidak bisa '
+    + 'diidentifikasi sebagai satu baris pasti (id ganda/tidak '
+    + 'ada), jadi tidak diubah/dihapus agar jadwal lain tidak '
+    + 'ikut kena. Perbaiki lewat halaman Jadwal. '
+    + 'Tidak ada yang disimpan.' });
+  const canMutate = () => Boolean(identity && pending
+    && identity.hasValues(pending) && identity.isUnique(db, pending));
+
+  if (enabledField.value !== 1) {
+    if (!pending) return { action: 'none' };
+    if (!canMutate()) return ambiguous();
+    return { action: 'delete', pending, identity };
+  }
+  const postedStart = scalar(body.start_at).trim();
+  const postedStop = scalar(body.stop_at).trim();
+  if (pending) {
+    const tz = process.env.TZ || 'Asia/Jakarta';
+    const prefill = (v) => (parseScheduleTime(v) === null
+      ? '' : formatUTCToLocalInput(v, tz));
+    const sameField = (posted, stored) => {
+      if (posted === prefill(stored)) return true;
+      // Exact-epoch repost (seconds/fraction typed via API)
+      // is also unchanged, never a rewrite.
+      const postedMs = posted
+        ? parseScheduleTime(parseLocalToUTC(posted, tz)) : null;
+      return postedMs !== null
+        && postedMs === parseScheduleTime(stored);
+    };
+    if (sameField(postedStart, pending.start_at)
+      && sameField(postedStop, pending.stop_at)) {
+      return { action: 'unchanged', pending, identity };
+    }
+  }
+  const schedule = parseScheduleInput(body);
+  if (schedule.error) {
+    return { error: decodeURIComponent(
+      schedule.error.replace(/\+/g, ' ')) };
+  }
+  if (!pending) return { action: 'insert', schedule };
+  if (!canMutate()) return ambiguous();
+  return { action: 'update', pending, identity, schedule };
 }
 
 function parseScheduleInput(body) {
@@ -779,11 +890,15 @@ router.post('/:id/edit', (req, res) => {
   } catch (err) {
     return res.redirect(back + '?error=' + encodeURIComponent(err.message));
   }
-  // Validate everything (including the schedule) before any DB write, so
-  // a rejected edit never leaves a half-updated stream behind.
-  const schedule = parseScheduleInput(req.body);
-  if (schedule.error) {
-    return res.redirect(back + '?error=' + schedule.error);
+  // Validate everything (including the schedule plan) before
+  // any DB write, so a rejected edit never leaves a
+  // half-updated stream behind. Round 22: the plan compares
+  // against the prefill representation, so an unrelated edit
+  // never converts/deletes/shifts the pending schedule.
+  const schedulePlan = planScheduleEdit(id, req.body);
+  if (schedulePlan.error) {
+    return res.redirect(back + '?error='
+      + encodeURIComponent(schedulePlan.error));
   }
   const mode = parsePlaylistMode(posted.enums.playlist_mode);
   if (mode === undefined) {
@@ -833,66 +948,69 @@ router.post('/:id/edit', (req, res) => {
   // stream's stored mode, and dropping the playlist clears it.
   const nextShuffle = !plid ? null : (mode ? mode.shuffle : stream.playlist_shuffle);
   const nextLoop = !plid ? null : (mode ? mode.loop : stream.playlist_loop);
-  const updated = db.prepare(`UPDATE streams SET
-    name=?, video_id=?, playlist_id=?, title_playlist_id=?, thumbnail_playlist_id=?, platform=?, rtmp_url=?, stream_key=?,
-    loop_video=?, re_encode=?, video_bitrate=?, keyframe_interval=?, preset=?,
-    audio_id=?, audio_volume=?, audio_mode=?, playlist_shuffle=?, playlist_loop=?
-    WHERE id=?`).run(
-    nameS.trim(),
-    effectiveVideoId,
-    plid,
-    titlePlid,
-    thumbPlid,
-    (platformS || 'custom').trim(),
-    rtmpUrlS.trim(),
-    encryptSecret(nextStreamKey),
-    // Never store loop_video=1 on a playlist stream (see create): it
-    // locks ffmpeg onto the first video and blocks playlist advance.
-    plid ? 0 : (loopField.value === 1 ? 1 : 0),
-    reEncodeField.value === 1 ? 1 : 0,
-    posted.numbers.video_bitrate || '4500k',
-    Math.max(1, Math.min(10, Number(keyframe_interval) || 2)),
-    posted.enums.preset || 'veryfast',
-    audioId,
-    safeVol,
-    safeMode,
-    nextShuffle === undefined ? null : nextShuffle,
-    nextLoop === undefined ? null : nextLoop,
-    id,
-  );
-  if (updated.changes === 0) {
-    return res.redirect(back + '?error=' + encodeURIComponent('Stream tidak ditemukan'));
-  }
-
-  // Round 21: act on the same epoch-next pending row the
-  // prefill showed. The old .get() updated an arbitrary row
-  // and unchecking deleted EVERY pending schedule of the
-  // stream, including ones made on the Schedules page.
-  const pending = pendingScheduleTarget(id);
-  if (schedule.enabled) {
-    if (pending) {
-      const unchanged = parseScheduleTime(pending.start_at) !== null
-        && parseScheduleTime(pending.start_at)
-          === parseScheduleTime(schedule.startIso)
-        && ((pending.stop_at == null && schedule.stopIso == null)
-          || (parseScheduleTime(pending.stop_at) !== null
-            && parseScheduleTime(pending.stop_at)
-              === parseScheduleTime(schedule.stopIso)));
-      // Saving an unrelated stream edit with the prefilled
-      // occurrence untouched must not convert a recurring
-      // schedule to once (or rewrite its legacy time shape).
-      if (!unchanged) {
-        db.prepare("UPDATE schedules SET start_at=?, stop_at=?, schedule_type='once' WHERE id IS ? AND status='pending'")
-          .run(schedule.startIso, schedule.stopIso,
-            parseExactId(pending.id));
-      }
-    } else {
+  // Stream update + schedule action are one transaction: a
+  // schedule row that vanished/changed under us rolls the
+  // whole edit back instead of half-applying.
+  const applyEdit = db.transaction(() => {
+    const updated = db.prepare(`UPDATE streams SET
+      name=?, video_id=?, playlist_id=?, title_playlist_id=?, thumbnail_playlist_id=?, platform=?, rtmp_url=?, stream_key=?,
+      loop_video=?, re_encode=?, video_bitrate=?, keyframe_interval=?, preset=?,
+      audio_id=?, audio_volume=?, audio_mode=?, playlist_shuffle=?, playlist_loop=?
+      WHERE id=?`).run(
+      nameS.trim(),
+      effectiveVideoId,
+      plid,
+      titlePlid,
+      thumbPlid,
+      (platformS || 'custom').trim(),
+      rtmpUrlS.trim(),
+      encryptSecret(nextStreamKey),
+      // Never store loop_video=1 on a playlist stream (see create): it
+      // locks ffmpeg onto the first video and blocks playlist advance.
+      plid ? 0 : (loopField.value === 1 ? 1 : 0),
+      reEncodeField.value === 1 ? 1 : 0,
+      posted.numbers.video_bitrate || '4500k',
+      Math.max(1, Math.min(10, Number(keyframe_interval) || 2)),
+      posted.enums.preset || 'veryfast',
+      audioId,
+      safeVol,
+      safeMode,
+      nextShuffle === undefined ? null : nextShuffle,
+      nextLoop === undefined ? null : nextLoop,
+      id,
+    );
+    if (updated.changes === 0) {
+      throw new Error('Stream tidak ditemukan');
+    }
+    const { action, pending, identity, schedule } = schedulePlan;
+    if (action === 'insert') {
       db.prepare("INSERT INTO schedules (stream_id, start_at, stop_at, status, schedule_type) VALUES (?, ?, ?, 'pending', 'once')")
         .run(id, schedule.startIso, schedule.stopIso);
+    } else if (action === 'update' || action === 'delete') {
+      // Physical identity only (round 22): duplicate/NULL/
+      // int64 ids can never hit a twin row, and a row that
+      // stopped being pending since the plan aborts the edit.
+      const where = identity.whereSql() + " AND status='pending'";
+      const result = action === 'update'
+        ? db.prepare("UPDATE schedules SET start_at=?, stop_at=?, "
+          + "schedule_type='once' WHERE " + where)
+          .run(schedule.startIso, schedule.stopIso,
+            ...identity.values(pending))
+        : db.prepare('DELETE FROM schedules WHERE ' + where)
+          .run(...identity.values(pending));
+      if (result.changes !== 1) {
+        throw new Error('Jadwal yang ditampilkan sudah berubah '
+          + 'atau tidak ada lagi. Muat ulang halaman lalu coba lagi.');
+      }
     }
-  } else if (pending) {
-    db.prepare("DELETE FROM schedules WHERE id IS ? AND status='pending'")
-      .run(parseExactId(pending.id));
+    // 'unchanged' / 'none': schedule row deliberately untouched.
+  });
+  try {
+    applyEdit();
+  } catch (err) {
+    return res.redirect(back + '?error='
+      + encodeURIComponent(err.message
+        + ' Tidak ada yang disimpan.'));
   }
   res.redirect(back + '?notice=Stream+updated');
 });
