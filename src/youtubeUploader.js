@@ -307,9 +307,17 @@ function mapApiError(status, bodyText) {
   err.code = code;
   err.status = status;
   err.reason = reason;
-  // Quota/auth/forbidden are never retried automatically: retrying a
-  // quota error only burns more quota, retrying auth cannot succeed.
-  err.retryable = status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+  // Retry policy (docs must say exactly this): a bare 429 (and 5xx)
+  // is transient and retries with bounded backoff; quota reasons are
+  // NEVER retried whatever the status (retrying only burns quota),
+  // and rateLimitExceeded/userRateLimitExceeded on 403 is not
+  // retried either — only a 429 rate-limit response is. Auth /
+  // forbidden / upload-limit likewise fail immediately (401 is
+  // handled once by the caller's forced refresh).
+  const neverRetryReason = reason === 'quotaExceeded' || reason === 'dailyLimitExceeded'
+    || reason === 'uploadLimitExceeded' || reason === 'authError' || reason === 'unauthorized';
+  err.retryable = !neverRetryReason
+    && (status === 429 || status === 500 || status === 502 || status === 503 || status === 504);
   return err;
 }
 
@@ -716,6 +724,13 @@ async function performUpload(entry) {
   } catch (_) {}
 
   let failures = 0;
+  // High-water mark: the furthest offset YouTube has ever confirmed
+  // in this session. The failure counter resets ONLY when a newly
+  // confirmed offset exceeds it. An offset that regresses and later
+  // climbs back to the same peak is zero net progress; resetting
+  // there let an oscillating offset (8 -> 4 -> 8 -> 4 ...) loop
+  // forever with hundreds of PUTs and no net progress.
+  let highWaterOffset = 0;
   let refreshedOnce = false;
   try {
     entry.accessToken = await youtubeManager.getAccessToken(jobState.accountId, tokenOpts(entry));
@@ -742,6 +757,7 @@ async function performUpload(entry) {
       const state = await initialStep(() => querySession(entry));
       if (state.done) { finishDone(entry, state.video); return; }
       offset = state.offset;
+      highWaterOffset = offset;
       setConfirmedOffset(entry, offset);
       safeLog(entry.logStream, `=== resumed session at confirmed offset ${offset}/${jobState.totalBytes}\n`);
     }
@@ -751,13 +767,16 @@ async function performUpload(entry) {
       try {
         const result = await putChunk(entry, offset);
         if (result.done) { finishDone(entry, result.video); return; }
-        if (result.offset > offset) {
+        if (result.offset > highWaterOffset) {
+          highWaterOffset = result.offset;
           failures = 0;
         } else {
-          // 308 without progress must not loop forever.
+          // 308 at/below the high-water mark (stall OR regression
+          // that merely climbs back to the old peak) is a failure:
+          // it must not reset the counter or loop forever.
           failures += 1;
           if (failures > maxConsecutiveFailures()) {
-            throw new Error('Upload tidak maju: YouTube tidak mengonfirmasi byte baru. Sesi tersimpan; coba lanjutkan nanti.');
+            throw new Error('Upload tidak maju: YouTube tidak mengonfirmasi byte baru melewati offset tertinggi sebelumnya. Sesi tersimpan; coba lanjutkan nanti.');
           }
           await sleep(Math.min(1000 * 2 ** (failures - 1), 30000), entry.abortController.signal);
         }
@@ -774,10 +793,12 @@ async function performUpload(entry) {
         }
         // Do not decide death yet: a slow-but-legit chunk can time
         // out after YouTube already kept its bytes. Query the
-        // authoritative offset first; if it advanced past the offset
-        // before this chunk, the upload is making progress and the
+        // authoritative offset first; only if it exceeds the
+        // session high-water mark is that net progress and the
         // consecutive-failure counter resets — otherwise repeated
-        // timeouts with steady progress would kill a healthy upload.
+        // timeouts with steady progress would kill a healthy upload,
+        // while an offset oscillating back to its old peak (zero
+        // net progress) must keep counting toward the limit.
         const offsetBeforeChunk = offset;
         failures += 1;
         await sleep(Math.min(1000 * 2 ** (Math.min(failures, maxConsecutiveFailures() + 1) - 1), 30000),
@@ -791,12 +812,15 @@ async function performUpload(entry) {
         if (state.done) { finishDone(entry, state.video); return; }
         offset = state.offset;
         setConfirmedOffset(entry, offset);
-        if (offset > offsetBeforeChunk) failures = 0;
+        if (offset > highWaterOffset) {
+          highWaterOffset = offset;
+          failures = 0;
+        }
         safeLog(entry.logStream,
           `=== chunk at offset ${offsetBeforeChunk} interrupted (${err && err.message}); ` +
           `resume confirmed offset ${offset}/${jobState.totalBytes}` +
           (failures === 0
-            ? ' (offset maju, counter kegagalan direset)\n'
+            ? ' (offset melewati puncak sebelumnya, counter kegagalan direset)\n'
             : `; retry ${failures}/${maxConsecutiveFailures()}\n`));
         if (failures > maxConsecutiveFailures()) throw err;
       }

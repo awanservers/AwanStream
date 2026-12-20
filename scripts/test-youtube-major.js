@@ -78,12 +78,17 @@ function channel(id, title, stats = {}) {
   };
 }
 let hangAccessToken = false;
+let hangGetToken = false;
+const hangRevokeTokens = new Set();
 class FakeOAuth2 {
   constructor() { this.creds = {}; }
   setCredentials(c) { this.creds = { ...this.creds, ...c }; }
   on() {}
   generateAuthUrl(opts) { return 'https://example.invalid/auth?state=' + opts.state; }
-  async getToken(code) { return { tokens: tokensByCode[code] }; }
+  async getToken(code) {
+    if (hangGetToken) return new Promise(() => {}); // hung googleapis call
+    return { tokens: tokensByCode[code] };
+  }
   async getAccessToken() {
     if (hangAccessToken) return new Promise(() => {}); // hung googleapis call
     return { token: accessByRefresh[this.creds.refresh_token] || ('access-for-' + this.creds.refresh_token) };
@@ -94,6 +99,7 @@ class FakeOAuth2 {
   }
   async revokeToken(token) {
     revoked.push(token);
+    if (hangRevokeTokens.has(token)) return new Promise(() => {}); // hung revoke
     if (revokeFailures.has(token)) {
       const e = new Error('network down'); e.code = 503; throw e;
     }
@@ -192,6 +198,33 @@ async function main() {
       && revoked.includes('refresh-nochan'));
 
     // ---------- validated status ----------
+    // googleapis outside upload: getToken exchange + revokeQuietly
+    // cleanup must time out, never hang the callback/exchange.
+    console.log('[ronde3] getToken/revokeQuietly hang timeout');
+    manager._setGoogleCallTimeoutForTest(30);
+    hangGetToken = true;
+    let getTokenErr = null;
+    const tGetToken = Date.now();
+    try { await manager.exchangeCodeAndStore('code-hang'); } catch (e) { getTokenErr = e; }
+    hangGetToken = false;
+    check('getToken hang timeout, tidak menggantung, tanpa baris hantu',
+      !!getTokenErr && /timeout/.test(getTokenErr.message) && Date.now() - tGetToken < 5000
+      && db.prepare('SELECT COUNT(*) c FROM youtube_accounts').get().c === 1,
+      getTokenErr && getTokenErr.message);
+    tokensByCode['code-hangrevoke'] = { access_token: 'access-hr', refresh_token: 'refresh-hr', token_type: 'Bearer' };
+    channelByRefresh['refresh-hr'] = new Error('channel fetch boom');
+    hangRevokeTokens.add('refresh-hr');
+    let revokeQuietErr = null;
+    const tRevokeQuiet = Date.now();
+    try { await manager.exchangeCodeAndStore('code-hangrevoke'); } catch (e) { revokeQuietErr = e; }
+    hangRevokeTokens.delete('refresh-hr');
+    manager._setGoogleCallTimeoutForTest(null);
+    check('revokeQuietly hang timeout saat cleanup exchange gagal',
+      !!revokeQuietErr && /channel/i.test(revokeQuietErr.message)
+      && Date.now() - tRevokeQuiet < 5000
+      && db.prepare("SELECT COUNT(*) c FROM youtube_accounts WHERE channel_id IS NULL").get().c === 0,
+      revokeQuietErr && revokeQuietErr.message);
+
     console.log('[status] connected is validated, not a bare row');
     db.prepare("UPDATE youtube_accounts SET validation_state='unknown', last_validated_at=NULL").run();
     check('unknown row is not "connected"', manager.getStatus().connected === false);
@@ -234,6 +267,24 @@ async function main() {
     revokeFailures.delete('refresh-B');
     const dRetry = await manager.disconnect(accB);
     check('retry disconnect succeeds', dRetry.ok && !manager.getAccount(accB));
+
+    // One hung revoke must not block disconnect-all forever (or the
+    // other channel): per-revoke timeout + parallel disconnect.
+    const accHang = seedAccount('UC_HANG', 'Channel Hang', 'refresh-hang', 'access-hang');
+    const accOk2 = seedAccount('UC_OK2', 'Channel OK2', 'refresh-ok2', 'access-ok2');
+    hangRevokeTokens.add('refresh-hang');
+    manager._setGoogleCallTimeoutForTest(30);
+    const tDisconnectAll = Date.now();
+    const dHang = await manager.disconnect();
+    manager._setGoogleCallTimeoutForTest(null);
+    hangRevokeTokens.delete('refresh-hang');
+    check('disconnect semua: revoke macet timeout, channel lain tetap terputus, baris macet dipertahankan',
+      Date.now() - tDisconnectAll < 5000 && !dHang.ok
+      && !!manager.getAccount(accHang) && !manager.getAccount(accOk2)
+      && dHang.failed.some((f) => f.id === accHang && /timeout/.test(f.error)),
+      JSON.stringify(dHang));
+    const dHangRetry = await manager.disconnect(accHang);
+    check('retry disconnect sesudah revoke pulih berhasil', dHangRetry.ok && !manager.getAccount(accHang));
 
     // ---------- upload: selected channel, template, exact privacy ----------
     console.log('[upload] selected channel + template + privacy persis');
@@ -367,6 +418,17 @@ async function main() {
       /batas jumlah upload/i.test(uploader._mapApiError(403, JSON.stringify({ error: { errors: [{ reason: 'uploadLimitExceeded' }] } })).message));
     check('rateLimitExceeded mapped',
       /rate limit/i.test(uploader._mapApiError(403, JSON.stringify({ error: { errors: [{ reason: 'rateLimitExceeded' }] } })).message));
+    const apiErr = (status, reason) => uploader._mapApiError(status,
+      JSON.stringify({ error: { errors: [{ reason }] } }));
+    check('retry policy: 429 retry terbatas, rateLimitExceeded 403 + kuota (status apa pun) tidak',
+      apiErr(429, 'rateLimitExceeded').retryable === true
+      && apiErr(429, undefined).retryable === true
+      && apiErr(403, 'rateLimitExceeded').retryable === false
+      && apiErr(403, 'userRateLimitExceeded').retryable === false
+      && apiErr(429, 'quotaExceeded').retryable === false
+      && apiErr(403, 'quotaExceeded').retryable === false
+      && apiErr(429, 'uploadLimitExceeded').retryable === false
+      && apiErr(503, 'backendError').retryable === true);
 
     // 308 without progress must terminate, not loop forever.
     const capStall = {};
@@ -765,6 +827,71 @@ async function main() {
       (tokenTimeoutErr && tokenTimeoutErr.message) + ' / ' + (refreshTimeoutErr && refreshTimeoutErr.message));
     uploader._setDepsForTest({ fetchImpl: fakeFetch, chunkSize: 4, sleepImpl: async () => {} });
 
+    // ---------- ronde 3 mayor: osilasi offset, high-water mark ----------
+    console.log('[ronde3 mayor] osilasi offset tidak reset counter');
+    uploader._setDepsForTest({ fetchImpl: fakeFetch, chunkSize: 4, sleepImpl: async () => {} });
+    // 308 sukses: 8 -> 4 -> 8 -> 4 ... progres neto nol. Dulu tiap
+    // naik ke 8 mereset counter (ratusan PUT); kini hanya melewati
+    // puncak lama yang mereset, jadi harus mati terbatas.
+    const capOsc308 = {};
+    let osc308Puts = 0;
+    fetchHandler = (call) => {
+      const s = sessionOk(capOsc308)(call);
+      if (s) return s;
+      osc308Puts++;
+      const next = osc308Puts % 2 === 1 ? 8 : 4;
+      return fakeResponse(308, { headers: { Range: 'bytes=0-' + (next - 1) } });
+    };
+    const jobOsc308 = uploader.start(videoId, { accountId: accA, title: 'Osilasi308', privacy: 'private' });
+    const doneOsc308 = await waitJob(uploader, jobOsc308.jobId);
+    check('osilasi 308 8<->4 mati terbatas (high-water mark), sesi dipertahankan',
+      doneOsc308.status === 'error' && /tidak maju/.test(doneOsc308.error || '')
+      && osc308Puts <= 10
+      && !!db.prepare('SELECT resumable_session_enc FROM youtube_uploads WHERE id=?').get(jobOsc308.uploadId).resumable_session_enc,
+      'puts=' + osc308Puts + ' ' + doneOsc308.error);
+    db.prepare('DELETE FROM youtube_uploads WHERE id=?').run(jobOsc308.uploadId);
+
+    // Jalur error-query: chunk selalu putus, query offset osilasi
+    // 8 -> 4 -> 8 ... juga progres neto nol, harus mati terbatas.
+    const capOscErr = {};
+    let oscErrChunks = 0;
+    let oscErrQueries = 0;
+    fetchHandler = (call) => {
+      const s = sessionOk(capOscErr)(call);
+      if (s) return s;
+      if (call.headers['Content-Range'] === 'bytes */10') {
+        oscErrQueries++;
+        const next = oscErrQueries % 2 === 1 ? 8 : 4;
+        return fakeResponse(308, { headers: { Range: 'bytes=0-' + (next - 1) } });
+      }
+      oscErrChunks++;
+      throw new Error('socket reset (simulasi)');
+    };
+    const jobOscErr = uploader.start(videoId, { accountId: accA, title: 'OsilasiError', privacy: 'private' });
+    const doneOscErr = await waitJob(uploader, jobOscErr.jobId);
+    check('osilasi error-query 8<->4 mati terbatas (high-water mark)',
+      doneOscErr.status === 'error' && oscErrChunks <= 10 && oscErrQueries <= 10,
+      'chunks=' + oscErrChunks + ' queries=' + oscErrQueries + ' ' + doneOscErr.error);
+    db.prepare('DELETE FROM youtube_uploads WHERE id=?').run(jobOscErr.uploadId);
+
+    // Regresi lalu MELEWATI puncak lama tetap sah: 8 -> 4 -> 8 -> done.
+    const capOscOk = {};
+    let oscOkPuts = 0;
+    fetchHandler = (call) => {
+      const s = sessionOk(capOscOk)(call);
+      if (s) return s;
+      oscOkPuts++;
+      if (oscOkPuts === 1) return fakeResponse(308, { headers: { Range: 'bytes=0-7' } });
+      if (oscOkPuts === 2) return fakeResponse(308, { headers: { Range: 'bytes=0-3' } });
+      if (oscOkPuts === 3) return fakeResponse(308, { headers: { Range: 'bytes=0-7' } });
+      return fakeResponse(201, { body: { id: 'ytoscok', snippet: { channelId: 'UC_A' }, status: { privacyStatus: 'private' } } });
+    };
+    const jobOscOk = uploader.start(videoId, { accountId: accA, title: 'OsilasiLaluMaju', privacy: 'private' });
+    const doneOscOk = await waitJob(uploader, jobOscOk.jobId);
+    check('regresi lalu melewati puncak lama tetap selesai',
+      doneOscOk.status === 'done' && oscOkPuts === 4, JSON.stringify(doneOscOk));
+    db.prepare('DELETE FROM youtube_uploads WHERE id=?').run(jobOscOk.uploadId);
+
     // ---------- ronde 2 minor: redirect session URI ditolak ----------
     console.log('[ronde2 minor] redirect tidak diikuti keluar allowlist');
     fetchCalls = [];
@@ -939,6 +1066,23 @@ async function main() {
     const setCookie = loginResp.headers.get('set-cookie');
     if (setCookie) cookie = setCookie.split(';')[0];
     check('login works', [200, 302, 303].includes(loginResp.status), String(loginResp.status));
+
+    // OAuth callback: multibyte state, same char count (64) as the
+    // expected hex state but more bytes — must be rejected safely
+    // (redirect with error), never throw in timingSafeEqual / 500.
+    const connectResp = await fetch(base + '/youtube/connect', {
+      headers: { Cookie: cookie }, redirect: 'manual',
+    });
+    const connectCookie = connectResp.headers.get('set-cookie');
+    if (connectCookie) cookie = connectCookie.split(';')[0];
+    const mbState = 'é'.repeat(64);
+    const callbackResp = await fetch(
+      base + '/youtube/callback?code=x&state=' + encodeURIComponent(mbState),
+      { headers: { Cookie: cookie }, redirect: 'manual' });
+    const callbackLoc = decodeURIComponent(callbackResp.headers.get('location') || '');
+    check('callback state multibyte 64 char ditolak aman tanpa crash',
+      [302, 303].includes(callbackResp.status) && callbackLoc.includes('state tidak cocok'),
+      callbackResp.status + ' ' + callbackLoc);
 
     const videosResp = await fetch(base + '/videos', { headers: { Cookie: cookie } });
     const videosHtml = await videosResp.text();

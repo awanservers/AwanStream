@@ -570,10 +570,10 @@ Match regex `\.(mp3|m4a|aac|wav|ogg|opus|flac|wma)$`.
 **Purpose:** YouTube OAuth multi-channel + validasi koneksi ke API.
 
 - Tabel `youtube_accounts`: satu baris per channel, token terenkripsi at-rest, `validation_state` (`valid`/`invalid`/`unknown`) + `last_validated_at` + statistik channel nyata.
-- `exchangeCodeAndStore(code)`: exchange → fetch channel (`channels.list mine=true`) → baru simpan. Gagal fetch/tidak ada channel = tidak ada baris hantu dan token baru dicabut.
+- `exchangeCodeAndStore(code)`: exchange (`getToken`, timeout terbatas) → fetch channel (`channels.list mine=true`, timeout) → baru simpan. Gagal fetch/tidak ada channel = tidak ada baris hantu dan token baru dicabut (`revokeQuietly`, timeout terbatas).
 - `validateAccount(id, {ifStale})` / `refreshValidationIfStale()`: token harus milik `channel_id` tersimpan; sukses memperbarui statistik. `getStatus().connected` hanya true untuk validasi segar — baris DB saja bukan bukti.
 - `getAccount(id)` / `getAuthedClient(id)` / `getAccessToken(id)`: selalu channel eksplisit; id tidak ada = null, bukan channel terakhir.
-- `disconnect(id?)`: dengan id mencabut token channel itu saja; tanpa id mencabut token tiap channel. Revoke gagal (jaringan/5xx) mempertahankan baris agar token tetap bisa dicabut dari panel.
+- `disconnect(id?)`: dengan id mencabut token channel itu saja; tanpa id mencabut token tiap channel secara paralel. Setiap revoke (`tryRevoke`) punya timeout terbatas, jadi satu revoke macet tidak memblokir disconnect semua selamanya. Revoke gagal/timeout mempertahankan baris agar token tetap bisa dicabut dari panel.
 - Test seam `_setGoogleForTest(fake)` untuk stub API di `scripts/test-youtube-major.js`.
 
 ---
@@ -584,7 +584,7 @@ Match regex `\.(mp3|m4a|aac|wav|ogg|opus|flac|wma)$`.
 
 - `start(videoId, {accountId, templateId, title, description, tags, privacy, categoryId, isAiContent})`: field `undefined` jatuh ke template lalu default; privasi eksplisit harus valid dan dikirim persis; beberapa channel tanpa pilihan = error. Metadata + deklarasi Konten AI (`containsSyntheticMedia`) masuk body session.
 - Protokol: POST session URI (`uploadType=resumable`, metadata JSON) → PUT chunk 8 MiB `Content-Range` → 308/`Range` = offset terkonfirmasi (progress jujur per chunk). Putus/5xx → backoff → query `bytes */total` → lanjut dari offset server. Sesi tersimpan terenkripsi di `youtube_uploads.resumable_session_enc` (tidak pernah di-log/dikirim ke client); `reconcileOnBoot()` dan `resume(uploadId)` melanjutkan sesi yang sama, 404 sesi = error kedaluwarsa jujur.
-- `cancel(jobId)`: abort + `DELETE` sesi di YouTube. Error kuota/batas/rate-limit dipetakan (`_mapApiError`) dan tidak di-retry otomatis; 401 dicoba sekali dengan refresh token paksa. Log stream punya error handler — gagal log tidak menjatuhkan proses.
+- `cancel(jobId)`: abort + `DELETE` sesi di YouTube. Error kuota/batas/rate-limit dipetakan (`_mapApiError`); retry: 429 (termasuk rate-limit berstatus 429) dan 5xx/network/timeout di-retry backoff terbatas; `rateLimitExceeded`/`userRateLimitExceeded` berstatus 403, kuota (`quotaExceeded`/`dailyLimitExceeded`, status apa pun), batas upload, dan auth/forbidden tidak di-retry otomatis (401 refresh token sekali). Counter kegagalan chunk hanya direset bila offset terkonfirmasi melewati high-water mark sesi (regresi/osilasi offset dihitung kegagalan). Log stream punya error handler — gagal log tidak menjatuhkan proses.
 - `getProgress`/`listJobs` tidak pernah memuat token/session URI. Test seam `_setDepsForTest({fetchImpl, chunkSize, sleepImpl, logStreamFactory})`.
 
 ---

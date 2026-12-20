@@ -68,16 +68,22 @@ router.get('/connect', (req, res) => {
 });
 
 // Step 2 of OAuth: callback from Google with the auth code.
-router.get('/callback', async (req, res) => {
+router.get('/callback', asyncHandler(async (req, res) => {
   const { code, error: oauthError, error_description, state } = req.query;
 
   // Verify OAuth state (anti account-linking CSRF). One-time use:
   // clear it whatever happens next.
   const expectedState = req.session ? req.session.youtubeOauthState : null;
   if (req.session) delete req.session.youtubeOauthState;
-  const stateOk = !!expectedState && !!state
-    && String(state).length === String(expectedState).length
-    && crypto.timingSafeEqual(Buffer.from(String(state)), Buffer.from(String(expectedState)));
+  // Compare BYTE lengths: a multibyte state with the same character
+  // count as the expected hex state has more bytes, and
+  // timingSafeEqual throws on unequal buffer lengths (crashing the
+  // callback instead of rejecting the state).
+  const stateBuf = state ? Buffer.from(String(state)) : null;
+  const expectedBuf = expectedState ? Buffer.from(String(expectedState)) : null;
+  const stateOk = !!stateBuf && !!expectedBuf
+    && stateBuf.length === expectedBuf.length
+    && crypto.timingSafeEqual(stateBuf, expectedBuf);
   if (!stateOk) {
     return res.redirect('/youtube?error=' + encodeURIComponent(
       'OAuth state tidak cocok. Mulai ulang koneksi YouTube dari halaman ini.'
@@ -102,7 +108,7 @@ router.get('/callback', async (req, res) => {
       'OAuth exchange gagal: ' + (e.message || 'unknown error')
     ));
   }
-});
+}));
 
 // Explicit forced re-validation (ignores TTL) for one channel.
 router.post('/validate/:id', async (req, res) => {

@@ -91,6 +91,40 @@ function isTokenDeadError(err) {
     || status === 401;
 }
 
+// Every googleapis call outside the upload path gets a bounded
+// timeout: googleapis has none of its own here, so a hung revoke /
+// token exchange would otherwise hang disconnect (all channels!),
+// the OAuth callback, or exchange cleanup forever.
+const GOOGLE_CALL_TIMEOUT_MS = 30 * 1000;
+let googleCallTimeoutMsForTest = null;
+function _setGoogleCallTimeoutForTest(ms) {
+  googleCallTimeoutMsForTest = ms || null;
+}
+async function withGoogleTimeout(work, label) {
+  const limit = googleCallTimeoutMsForTest || GOOGLE_CALL_TIMEOUT_MS;
+  let rejectRace;
+  const racePromise = new Promise((_, reject) => { rejectRace = reject; });
+  racePromise.catch(() => {});
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; rejectRace(new Error(label + ' timeout')); }, limit);
+  // No unref: cleared when the race settles.
+  try {
+    const promise = Promise.resolve(work);
+    promise.catch(() => { /* losing side of the race */ });
+    return await Promise.race([promise, racePromise]);
+  } catch (err) {
+    if (timedOut) {
+      const e = new Error(label + ' timeout sesudah ' + Math.round(limit / 1000) +
+        ' detik; periksa koneksi lalu coba lagi.');
+      e.code = 'YOUTUBE_GOOGLE_TIMEOUT';
+      throw e;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchOwnChannel(oauth2) {
   const youtube = googleImpl.youtube({ version: 'v3', auth: oauth2 });
   const call = youtube.channels.list({
@@ -101,8 +135,7 @@ async function fetchOwnChannel(oauth2) {
   const resp = await Promise.race([
     call,
     new Promise((_, reject) => {
-      const t = setTimeout(() => reject(new Error('validasi YouTube timeout')), 8000);
-      if (t.unref) t.unref();
+      setTimeout(() => reject(new Error('validasi YouTube timeout')), 8000);
     }),
   ]);
   const channel = resp && resp.data && resp.data.items && resp.data.items[0];
@@ -136,7 +169,9 @@ function channelFields(channel) {
 
 async function revokeQuietly(oauth2, token) {
   if (!token) return;
-  try { await oauth2.revokeToken(token); } catch (_) { /* best effort */ }
+  try {
+    await withGoogleTimeout(oauth2.revokeToken(token), 'Pencabutan token YouTube');
+  } catch (_) { /* best effort, but never unbounded */ }
 }
 
 /**
@@ -147,7 +182,8 @@ async function revokeQuietly(oauth2, token) {
  */
 async function exchangeCodeAndStore(code) {
   const oauth2 = buildOAuthClient();
-  const { tokens } = await oauth2.getToken(code);
+  const { tokens } = await withGoogleTimeout(
+    oauth2.getToken(code), 'Penukaran kode OAuth YouTube');
   if (!tokens || !tokens.access_token) {
     throw new Error('Google tidak mengembalikan access token. Coba hubungkan ulang.');
   }
@@ -350,7 +386,8 @@ function _setAccessTokenTimeoutForTest(ms) {
 // googleapis token calls have no timeout of their own here: a hung
 // refresh must not hang the upload job (or the cancel button) forever.
 async function raceTokenCall(work, { timeoutMs, signal } = {}) {
-  const limit = timeoutMs || accessTokenTimeoutMsForTest || ACCESS_TOKEN_TIMEOUT_MS;
+  const limit = timeoutMs || accessTokenTimeoutMsForTest
+    || googleCallTimeoutMsForTest || ACCESS_TOKEN_TIMEOUT_MS;
   if (signal && signal.aborted) {
     const e = new Error('Upload cancelled'); e.name = 'AbortError'; throw e;
   }
@@ -521,7 +558,7 @@ async function tryRevoke(token) {
   }
   oauth2.setCredentials({ refresh_token: token });
   try {
-    await oauth2.revokeToken(token);
+    await withGoogleTimeout(oauth2.revokeToken(token), 'Pencabutan token YouTube');
     return { ok: true };
   } catch (err) {
     return { ok: false, error: apiErrorLabel(err), dead: isTokenDeadError(err) };
@@ -606,10 +643,12 @@ async function disconnect(id) {
   }
   const rows = db.prepare('SELECT * FROM youtube_accounts ORDER BY id ASC').all();
   if (rows.length === 0) return { ok: true, alreadyDisconnected: true, disconnectedIds: [], failed: [] };
+  // Parallel + per-revoke timeout: one hung revoke can neither
+  // block the other channels nor hang disconnect-all forever.
+  const results = await Promise.all(rows.map((acc) => disconnectOne(acc)));
   const disconnectedIds = [];
   const failed = [];
-  for (const acc of rows) {
-    const r = await disconnectOne(acc);
+  for (const r of results) {
     if (r.ok) disconnectedIds.push(r.id);
     else failed.push({ id: r.id, error: r.error });
   }
@@ -651,5 +690,6 @@ module.exports = {
   reconcileOnBoot,
   _setGoogleForTest,
   _setAccessTokenTimeoutForTest,
+  _setGoogleCallTimeoutForTest,
   _apiErrorLabel: apiErrorLabel,
 };
