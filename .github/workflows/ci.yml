@@ -90,6 +90,9 @@ jobs:
       - name: Round 16 regression tests (namespace collisions, negative orphans, RAISE(IGNORE) verification)
         run: node scripts/test-round16-namespace-orphan-negative.js
 
+      - name: Round 17 regression tests (STRICT tables, partial unique index, secret migration verification)
+        run: node scripts/test-round17-strict-partial-secret.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

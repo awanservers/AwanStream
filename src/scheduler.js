@@ -364,6 +364,21 @@ function reconcileInner(customDb, customTz, customNow) {
   const now = customNow || new Date();
   const nowIso = now.toISOString();
 
+  // Round 17: verify boot UPDATEs landed (RAISE(IGNORE) trigger
+  // = silent no-op; the schedule would look started/pending in a
+  // window that already passed, with no log explaining it).
+  const verifyReconcile = (label, countSql, params) => {
+    try {
+      const left = activeDb.prepare(countSql).get(...(params || [])).c;
+      if (left > 0) {
+        console.error('[scheduler] Rekonsiliasi jadwal saat boot ('
+          + label + ') tidak tuntas: ' + left + ' jadwal masih dalam '
+          + 'keadaan lama sesudah UPDATE (mungkin diabaikan trigger '
+          + 'RAISE(IGNORE)) dan bisa salah jalan/terlihat aktif.');
+      }
+    } catch (_) { /* schema problems surface in the UPDATE itself */ }
+  };
+
   // 1. One-time schedules that were left 'started', 'stopping', or 'finishing' when server was down
   activeDb.prepare(`
     UPDATE schedules SET status = 'error',
@@ -371,6 +386,10 @@ function reconcileInner(customDb, customTz, customNow) {
     WHERE status IN ('started', 'stopping', 'finishing')
       AND (schedule_type = 'once' OR daily_time_start IS NULL)
   `).run();
+  verifyReconcile('sekali jalan terputus restart',
+    `SELECT COUNT(*) AS c FROM schedules
+     WHERE status IN ('started', 'stopping', 'finishing')
+       AND (schedule_type = 'once' OR daily_time_start IS NULL)`);
 
   // 2. Pending one-time schedules whose entire execution window passed while server was down (Layer A)
   activeDb.prepare(`
@@ -381,6 +400,11 @@ function reconcileInner(customDb, customTz, customNow) {
       AND stop_at IS NOT NULL
       AND stop_at <= ?
   `).run(nowIso);
+  verifyReconcile('jendela sekali jalan terlewat',
+    `SELECT COUNT(*) AS c FROM schedules
+     WHERE status = 'pending'
+       AND (schedule_type = 'once' OR daily_time_start IS NULL)
+       AND stop_at IS NOT NULL AND stop_at <= ?`, [nowIso]);
 
   // 3. Active recurring schedules that were 'started', 'stopping', or 'finishing' when server restarted -> reschedule.
   // Paused ones land in 'cancelled' via handleScheduleCompletion.
@@ -393,6 +417,13 @@ function reconcileInner(customDb, customTz, customNow) {
 
   for (const sch of activeRecurring) {
     handleScheduleCompletion(sch, activeDb, tz, now);
+  }
+  if (activeRecurring.length) {
+    verifyReconcile('berulang terputus restart',
+      `SELECT COUNT(*) AS c FROM schedules
+       WHERE status IN ('started', 'stopping', 'finishing')
+         AND (schedule_type = 'daily' OR schedule_type = 'days')
+         AND daily_time_start IS NOT NULL`);
   }
 
   // 4. Pending recurring schedules with missed start_at in the past -> advance without executing late
@@ -407,6 +438,15 @@ function reconcileInner(customDb, customTz, customNow) {
 
   for (const sch of missedPending) {
     handleScheduleCompletion(sch, activeDb, tz, now);
+  }
+  if (missedPending.length) {
+    verifyReconcile('berulang terlewat',
+      `SELECT COUNT(*) AS c FROM schedules
+       WHERE status = 'pending'
+         AND (schedule_type = 'daily' OR schedule_type = 'days')
+         AND daily_time_start IS NOT NULL
+         AND (paused = 0 OR paused IS NULL)
+         AND start_at <= ?`, [nowIso]);
   }
 }
 

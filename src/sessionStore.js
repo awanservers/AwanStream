@@ -101,16 +101,44 @@ function createSessionStore(session, options = {}) {
             + 'akan gagal sampai skema sessions dibangun ulang manual.');
         }
       }
-      // ON CONFLICT(sid) needs sid to be a unique key. A bare
-      // table has none, and duplicate sids make CREATE UNIQUE
-      // INDEX fail — the old code then crashed preparing the
-      // upsert. Detect duplicates (never delete them silently),
-      // try the unique index, verify it really is unique on
-      // sessions(sid) (IF NOT EXISTS is a no-op when the name is
-      // taken by an index elsewhere), and fall back to a manual
-      // UPDATE-then-INSERT upsert when no unique key exists.
+      // ON CONFLICT(sid) needs sid to be a FULL unique key.
+      // Round 17: a PARTIAL unique index on sid (or an expression
+      // index) passed the old unique+column check, the upsert
+      // prepare then failed, and the store was broken even though
+      // a manual UPDATE/INSERT upsert works fine. A valid key is
+      // unique=1, partial=0, exactly one key column, and that
+      // column is sid itself (cid>=0; collation/DESC are fine for
+      // ON CONFLICT). Search every index, try to create a full
+      // unique index under the expected or a deterministic
+      // alternate name (a partial/wrong-form index holding the
+      // expected name is never dropped), and fall back to the
+      // manual upsert when duplicates prevent it. Duplicate sids
+      // are logged, never deleted silently.
       this.hasUniqueSid = false;
       if (!this.broken) {
+        const findFullUniqueSid = () => {
+          try {
+            const xinfo = this.db.prepare(
+              'PRAGMA table_xinfo(sessions)').all();
+            const pkCols = xinfo.filter((c) => c.pk > 0);
+            if (pkCols.length === 1
+              && String(pkCols[0].name).toLowerCase() === 'sid') {
+              return true;
+            }
+            for (const idx of this.db.prepare(
+              'PRAGMA index_list(sessions)').all()) {
+              if (!idx.unique || idx.partial) continue;
+              const keyCols = this.db.prepare('PRAGMA index_xinfo('
+                + '"' + String(idx.name).replace(/"/g, '""') + '")').all()
+                .filter((c) => c.key === 1);
+              if (keyCols.length === 1 && keyCols[0].cid >= 0
+                && String(keyCols[0].name).toLowerCase() === 'sid') {
+                return true;
+              }
+            }
+          } catch (_) { /* fall through to manual upsert */ }
+          return false;
+        };
         try {
           const dup = this.db.prepare(
             'SELECT COUNT(*) AS sids, COALESCE(SUM(c), 0) AS rows FROM ('
@@ -125,50 +153,52 @@ function createSessionStore(session, options = {}) {
               + 'agar unique index sid bisa dipasang.');
           }
         } catch (_) { /* sid column problems surface below */ }
-        try {
-          this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS '
-            + 'idx_sessions_sid_unique ON sessions (sid)');
-        } catch (err) {
-          console.error('[session] Unique index sid sessions tidak '
-            + 'bisa dibuat (' + (err && err.message
-              ? err.message : String(err)) + '); upsert sesi memakai '
-            + 'jalur manual UPDATE/INSERT sampai skema diperbaiki.');
-        }
-        try {
-          const xinfo = this.db.prepare('PRAGMA table_xinfo(sessions)').all();
-          const pkCols = xinfo.filter((c) => c.pk > 0);
-          if (pkCols.length === 1
-            && String(pkCols[0].name).toLowerCase() === 'sid') {
-            this.hasUniqueSid = true;
-          } else {
-            for (const idx of this.db.prepare(
-              'PRAGMA index_list(sessions)').all()) {
-              if (!idx.unique) continue;
-              const idxCols = this.db.prepare(
-                'PRAGMA index_info('
-                + '"' + String(idx.name).replace(/"/g, '""') + '")').all()
-                .map((c) => String(c.name).toLowerCase());
-              if (idxCols.length === 1 && idxCols[0] === 'sid') {
-                this.hasUniqueSid = true;
-                break;
-              }
+        this.hasUniqueSid = findFullUniqueSid();
+        if (!this.hasUniqueSid) {
+          let lastErr = null;
+          for (const candidate of ['idx_sessions_sid_unique',
+            'idx_sessions_sid_unique_awanstream',
+            'idx_sessions_sid_unique_awanstream_2']) {
+            const taken = this.db.prepare(
+              'SELECT 1 FROM sqlite_master WHERE name=? COLLATE NOCASE')
+              .get(candidate);
+            if (taken) continue;
+            try {
+              this.db.exec('CREATE UNIQUE INDEX "' + candidate
+                + '" ON sessions (sid)');
+            } catch (err) {
+              lastErr = err; // duplicate sids: alternates fail too
+              break;
             }
+            if (findFullUniqueSid()) break;
           }
-        } catch (_) { /* fall through to manual upsert */ }
+          this.hasUniqueSid = findFullUniqueSid();
+          if (!this.hasUniqueSid) {
+            console.error('[session] Unique index penuh sid sessions '
+              + 'tidak terpasang'
+              + (lastErr ? ' (' + (lastErr.message
+                ? lastErr.message : String(lastErr)) + ')' : '')
+              + '; upsert sesi memakai jalur manual UPDATE/INSERT '
+              + 'yang tetap bekerja sampai skema diperbaiki. Index '
+              + 'yang sudah ada tidak dihapus/diubah otomatis.');
+          }
+        }
       }
       // Prepare each statement guarded: a schema that still does
       // not fit (missing/generated columns, ...) must fail
       // through callbacks with a clear error, not crash boot.
-      const prepare = (label, sql) => {
+      const prepare = (label, sql, silent) => {
         if (this.broken) return null;
         try {
           return this.db.prepare(sql);
         } catch (err) {
-          this.broken = 'query sesi ' + label + ' tidak bisa '
-            + 'disiapkan (' + (err && err.message
-              ? err.message : String(err)) + ')';
-          console.error('[session] ' + this.broken + '; sesi login '
-            + 'akan gagal sampai skema sessions dibangun ulang manual.');
+          if (!silent) {
+            this.broken = 'query sesi ' + label + ' tidak bisa '
+              + 'disiapkan (' + (err && err.message
+                ? err.message : String(err)) + ')';
+            console.error('[session] ' + this.broken + '; sesi login '
+              + 'akan gagal sampai skema sessions dibangun ulang manual.');
+          }
           return null;
         }
       };
@@ -177,8 +207,17 @@ function createSessionStore(session, options = {}) {
       this.stmtSet = this.hasUniqueSid
         ? prepare('set',
           'INSERT INTO sessions (sid, expired, sess) VALUES (?, ?, ?) ' +
-            'ON CONFLICT(sid) DO UPDATE SET expired = excluded.expired, sess = excluded.sess')
+            'ON CONFLICT(sid) DO UPDATE SET expired = excluded.expired, sess = excluded.sess',
+          true)
         : null;
+      if (this.hasUniqueSid && !this.stmtSet && !this.broken) {
+        // Unique key looked valid but the upsert cannot prepare:
+        // fall back to manual instead of a broken store.
+        console.error('[session] Upsert ON CONFLICT(sid) tidak bisa '
+          + 'disiapkan; upsert sesi memakai jalur manual '
+          + 'UPDATE/INSERT yang tetap bekerja.');
+        this.hasUniqueSid = false;
+      }
       this.stmtSetUpdate = this.hasUniqueSid ? null : prepare('set-update',
         'UPDATE sessions SET expired = ?, sess = ? WHERE sid = ?');
       this.stmtSetInsert = this.hasUniqueSid ? null : prepare('set-insert',
@@ -202,7 +241,19 @@ function createSessionStore(session, options = {}) {
 
     cleanup() {
       try {
-        if (this.stmtCleanup) this.stmtCleanup.run(Date.now());
+        if (!this.stmtCleanup) return;
+        const now = Date.now();
+        this.stmtCleanup.run(now);
+        // Round 17: a RAISE(IGNORE) trigger makes the DELETE a
+        // silent no-op; expired sessions would survive forever.
+        const left = this.db.prepare(
+          'SELECT COUNT(*) AS c FROM sessions WHERE expired <= ?')
+          .get(now).c;
+        if (left > 0) {
+          console.error('[session] Pembersihan sesi kedaluwarsa tidak '
+            + 'tuntas: ' + left + ' sesi kedaluwarsa masih ada sesudah '
+            + 'DELETE (mungkin diabaikan trigger RAISE(IGNORE)).');
+        }
       } catch (_) {
         // Pembersihan berkala tidak boleh menjatuhkan app.
       }
@@ -243,18 +294,29 @@ function createSessionStore(session, options = {}) {
       try {
         const expired = this.expiryOf(sess);
         const json = JSON.stringify(sess);
+        let changes = 0;
         if (this.hasUniqueSid) {
-          this.stmtSet.run(sid, expired, json);
+          changes = this.stmtSet.run(sid, expired, json).changes;
         } else {
           // Manual upsert (no unique key on sid, e.g. duplicates
           // exist): update every copy, insert only when none.
           const run = this.db.transaction(() => {
             const updated = this.stmtSetUpdate.run(expired, json, sid);
+            changes = updated.changes;
             if (!updated.changes) {
-              this.stmtSetInsert.run(sid, expired, json);
+              changes = this.stmtSetInsert.run(sid, expired, json).changes;
             }
           });
           run();
+        }
+        // Round 17: RAISE(IGNORE) reports success with changes=0;
+        // a login session that was never stored must error, not
+        // silently vanish.
+        if (!changes) {
+          return done(new Error('Sesi tidak tersimpan: UPDATE/INSERT '
+            + 'sessions tidak mengubah baris apa pun (mungkin '
+            + 'diabaikan trigger RAISE(IGNORE)). Perbaiki skema '
+            + 'sessions manual.'));
         }
         return done(null);
       } catch (err) {
@@ -267,6 +329,13 @@ function createSessionStore(session, options = {}) {
       if (!this.stmtDestroy) return done(this.brokenError());
       try {
         this.stmtDestroy.run(sid);
+        const left = this.db.prepare(
+          'SELECT COUNT(*) AS c FROM sessions WHERE sid = ?').get(sid).c;
+        if (left > 0) {
+          return done(new Error('Sesi tidak terhapus: ' + left
+            + ' baris sid itu masih ada sesudah DELETE (mungkin '
+            + 'diabaikan trigger RAISE(IGNORE)).'));
+        }
         return done(null);
       } catch (err) {
         return done(err);
@@ -277,7 +346,15 @@ function createSessionStore(session, options = {}) {
       const done = callback || (() => {});
       if (!this.stmtTouch) return done(this.brokenError());
       try {
-        this.stmtTouch.run(this.expiryOf(sess), sid);
+        const expired = this.expiryOf(sess);
+        this.stmtTouch.run(expired, sid);
+        const row = this.db.prepare(
+          'SELECT expired FROM sessions WHERE sid = ?').get(sid);
+        if (row && row.expired !== expired) {
+          return done(new Error('Perpanjangan sesi tidak tersimpan: '
+            + 'expired tidak berubah sesudah UPDATE (mungkin '
+            + 'diabaikan trigger RAISE(IGNORE)).'));
+        }
         return done(null);
       } catch (err) {
         return done(err);

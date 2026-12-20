@@ -1012,11 +1012,34 @@ function reconcileOnBoot(options = {}) {
     rows = dbHandle.prepare(
       "SELECT id, filename, thumbnail FROM videos WHERE status IN ('downloading', 'error')"
     ).all();
-  } catch (_) { rows = []; }
+  } catch (err) {
+    rows = [];
+    console.error('[downloader] Pemeriksaan import yatim saat boot '
+      + 'gagal: ' + (err && err.message ? err.message : String(err))
+      + '. Baris import terputus bisa tetap ada di library.');
+  }
   for (const row of rows) {
     if (row.filename) unlinkQuiet(path.join(videoDir, path.basename(row.filename)));
     if (row.thumbnail) unlinkQuiet(path.join(videoDir, 'thumbs', path.basename(row.thumbnail)));
-    try { dbHandle.prepare('DELETE FROM videos WHERE id=?').run(row.id); } catch (_) {}
+    try {
+      dbHandle.prepare('DELETE FROM videos WHERE id=?').run(row.id);
+      // Round 17: verify (RAISE(IGNORE) = silent no-op). The
+      // partial file is already removed, so a surviving row
+      // points at a missing file and must be said out loud.
+      const left = dbHandle.prepare(
+        'SELECT COUNT(*) AS c FROM videos WHERE id=?').get(row.id).c;
+      if (left > 0) {
+        console.error('[downloader] Baris import yatim videos id='
+          + String(row.id) + ' tidak terhapus sesudah DELETE '
+          + '(mungkin diabaikan trigger RAISE(IGNORE)); file parsialnya '
+          + 'sudah dibuang, jadi baris itu menunjuk file yang hilang '
+          + 'sampai dihapus manual.');
+      }
+    } catch (err) {
+      console.error('[downloader] Penghapusan baris import yatim videos '
+        + 'id=' + String(row.id) + ' gagal: '
+        + (err && err.message ? err.message : String(err)));
+    }
   }
   // After the orphan rows above are gone, every remaining root file
   // must be referenced by a surviving videos row.

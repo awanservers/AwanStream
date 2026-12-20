@@ -58,8 +58,23 @@ function createHealthMonitor({ db, logsDir, state, cleanupStreamEntry, noteStabl
 
   function reconcileOnBoot() {
     // Any stream marked running from a previous process is no longer actually running.
-    db.prepare(`UPDATE streams SET status='idle', stopped_at=CURRENT_TIMESTAMP
-      WHERE status='running'`).run();
+    try {
+      db.prepare(`UPDATE streams SET status='idle', stopped_at=CURRENT_TIMESTAMP
+        WHERE status='running'`).run();
+      // Round 17: RAISE(IGNORE) trigger = silent no-op; a stream
+      // still marked running would look live while nothing runs.
+      const left = db.prepare(
+        "SELECT COUNT(*) AS c FROM streams WHERE status='running'").get().c;
+      if (left > 0) {
+        console.error('[stream] Reset status running saat boot tidak '
+          + 'tuntas: ' + left + ' stream masih berstatus running '
+          + 'sesudah UPDATE (mungkin diabaikan trigger '
+          + 'RAISE(IGNORE)) padahal tidak ada proses yang jalan.');
+      }
+    } catch (err) {
+      console.error('[stream] Reset status running saat boot gagal: '
+        + (err && err.message ? err.message : String(err)));
+    }
     // Start health check timer.
     startHealthCheck();
   }

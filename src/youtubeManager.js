@@ -756,7 +756,20 @@ function reconcileOnBoot() {
     db.prepare(`UPDATE youtube_accounts SET validation_state='invalid',
       validation_error='Koneksi tidak lengkap (channel tidak teridentifikasi)'
       WHERE channel_id IS NULL OR channel_id=''`).run();
-  } catch (_) {}
+    // Round 17: verify (RAISE(IGNORE) = silent no-op).
+    const left = db.prepare(`SELECT COUNT(*) AS c FROM youtube_accounts
+      WHERE (channel_id IS NULL OR channel_id='')
+        AND (validation_state IS NULL OR validation_state<>'invalid')`).get().c;
+    if (left > 0) {
+      console.error('[youtube] Penandaan akun hantu invalid saat boot '
+        + 'tidak tuntas: ' + left + ' akun tanpa channel_id masih '
+        + 'belum invalid sesudah UPDATE (mungkin diabaikan trigger '
+        + 'RAISE(IGNORE)).');
+    }
+  } catch (err) {
+    console.error('[youtube] Penandaan akun hantu invalid saat boot '
+      + 'gagal: ' + (err && err.message ? err.message : String(err)));
+  }
 }
 
 module.exports = {

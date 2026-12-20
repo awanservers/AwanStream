@@ -66,21 +66,90 @@ function decryptSecret(stored) {
 
 // One-time transparent migration: encrypt legacy plaintext rows.
 // Idempotent; safe to run on every boot.
+// Round 17: every UPDATE is verified by re-reading the column
+// afterwards. A BEFORE UPDATE trigger RAISE(IGNORE) made the
+// UPDATE a silent no-op and the plaintext secret survived at
+// rest with no log at all. Failures are logged with table,
+// column, count and row ids only — never the secret value.
 function migrateSecrets(db) {
-  if (!deriveKey()) return;
   const jobs = [
     ['streams', 'id', 'stream_key'],
     ['youtube_accounts', 'id', 'access_token'],
     ['youtube_accounts', 'id', 'refresh_token'],
   ];
+  const hasKey = !!deriveKey();
   for (const [table, idCol, col] of jobs) {
+    let rows;
     try {
-      const rows = db.prepare(`SELECT ${idCol} AS id, ${col} AS v FROM ${table}`).all();
-      const upd = db.prepare(`UPDATE ${table} SET ${col}=? WHERE ${idCol}=?`);
-      for (const row of rows) {
-        if (row.v && !isEncrypted(row.v)) upd.run(encryptSecret(row.v), row.id);
+      rows = db.prepare(`SELECT ${idCol} AS id, ${col} AS v FROM ${table}`).all();
+    } catch (err) {
+      // Table/column missing or not a plain table: say so instead
+      // of silently assuming there is nothing to encrypt.
+      console.error('[secretBox] Migrasi enkripsi ' + table + '.' + col
+        + ' tidak bisa memeriksa baris (' + (err && err.message
+          ? err.message : String(err)) + '); bila tabel itu menyimpan '
+        + 'secret plaintext, secret itu tetap plaintext sampai skema '
+        + 'diperbaiki manual.');
+      continue;
+    }
+    const plaintext = rows.filter((r) => r.v && !isEncrypted(r.v));
+    if (!plaintext.length) continue;
+    if (!hasKey) {
+      console.error('[secretBox] ' + plaintext.length + ' secret di '
+        + table + '.' + col + ' masih plaintext dan tidak bisa '
+        + 'dienkripsi karena SESSION_SECRET/ENCRYPTION_KEY kosong. '
+        + 'Set secret itu lalu restart agar migrasi berjalan; selama '
+        + 'itu secret tersimpan plaintext di database.');
+      continue;
+    }
+    let failed = 0;
+    const upd = (() => {
+      try {
+        return db.prepare(`UPDATE ${table} SET ${col}=? WHERE ${idCol}=?`);
+      } catch (err) {
+        console.error('[secretBox] Migrasi enkripsi ' + table + '.' + col
+          + ' tidak bisa menyiapkan UPDATE (' + (err && err.message
+            ? err.message : String(err)) + '); ' + plaintext.length
+          + ' secret tetap plaintext sampai skema diperbaiki manual.');
+        return null;
       }
-    } catch (_) { /* table may not exist on very old DBs */ }
+    })();
+    if (!upd) continue;
+    for (const row of plaintext) {
+      try {
+        upd.run(encryptSecret(row.v), row.id);
+      } catch (err) {
+        failed++;
+        console.error('[secretBox] Enkripsi secret ' + table + '.' + col
+          + ' baris id=' + String(row.id) + ' gagal: '
+          + (err && err.message ? err.message : String(err))
+          + '. Secret baris itu tetap plaintext.');
+      }
+    }
+    // Verify the final state, not the absence of an error:
+    // RAISE(IGNORE) reports success with changes=0.
+    try {
+      const left = db.prepare(`SELECT ${idCol} AS id, ${col} AS v FROM ${table}`)
+        .all().filter((r) => r.v && !isEncrypted(r.v));
+      if (left.length) {
+        const ids = left.slice(0, 10).map((r) => String(r.id)).join(', ');
+        console.error('[secretBox] Migrasi enkripsi ' + table + '.' + col
+          + ' TIDAK tuntas: ' + left.length + ' dari ' + plaintext.length
+          + ' secret masih plaintext sesudah UPDATE (id: ' + ids
+          + (left.length > 10 ? ', ...' : '')
+          + '; UPDATE mungkin diabaikan trigger RAISE(IGNORE)'
+          + (failed ? ' atau gagal di atas' : '')
+          + '). Secret itu tersimpan plaintext di database (risiko '
+          + 'plaintext at-rest) sampai trigger/skema diperbaiki manual '
+          + 'lalu app direstart, atau secret dimasukkan ulang lewat '
+          + 'panel.');
+      }
+    } catch (err) {
+      console.error('[secretBox] Verifikasi migrasi enkripsi ' + table
+        + '.' + col + ' gagal (' + (err && err.message
+          ? err.message : String(err)) + '); tidak bisa dipastikan '
+        + 'apakah secret di kolom itu sudah terenkripsi.');
+    }
   }
 }
 

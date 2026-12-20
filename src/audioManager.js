@@ -807,7 +807,20 @@ function reconcileOnBoot() {
       prior_status=NULL,
       last_error=COALESCE(last_error, 'Proses terputus karena server restart. Coba lagi.')
       WHERE status IN ('normalizing', 'analyzing')`).run();
-  } catch (_) {}
+    // Round 17: verify (RAISE(IGNORE) = silent no-op); a track
+    // stuck in normalizing/analyzing looks busy forever.
+    const left = db.prepare(`SELECT COUNT(*) AS c FROM audio_tracks
+      WHERE status IN ('normalizing', 'analyzing')`).get().c;
+    if (left > 0) {
+      console.error('[audio] Pemulihan status audio saat boot tidak '
+        + 'tuntas: ' + left + ' track masih berstatus '
+        + 'normalizing/analyzing sesudah UPDATE (mungkin diabaikan '
+        + 'trigger RAISE(IGNORE)) padahal tidak ada proses yang jalan.');
+    }
+  } catch (err) {
+    console.error('[audio] Pemulihan status audio saat boot gagal: '
+      + (err && err.message ? err.message : String(err)));
+  }
   // Tracks left unverified by a restart (queue-full / crash mid-probe)
   // get re-probed instead of sitting outside the picker forever.
   try {

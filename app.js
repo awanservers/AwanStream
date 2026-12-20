@@ -33,11 +33,11 @@ const youtubeRoutes = require('./src/routes/youtube');
 const profileRoutes = require('./src/routes/profile');
 const userRoutes = require('./src/routes/users');
 
-ensureSchema();
-// Round 16: a legacy schema object that is not a plain table
-// (view/virtual/index named like a known table) must not crash
-// boot in a reconcile step. Each step is isolated and logged;
-// the related feature fails honestly until the schema is fixed.
+// Round 16/17: a legacy schema object that is not a plain table
+// (view/virtual/index named like a known table) or an odd legacy
+// table (STRICT, aborting trigger) must not crash boot in
+// ensureSchema or a reconcile step. Each step is isolated and
+// logged; the related feature fails honestly until fixed.
 const bootStep = (label, fn) => {
   try { fn(); } catch (err) {
     console.error('[boot] ' + label + ' gagal: '
@@ -45,6 +45,7 @@ const bootStep = (label, fn) => {
       + '. Fitur terkait bisa gagal sampai skema diperbaiki manual.');
   }
 };
+bootStep('ensureSchema', () => ensureSchema());
 bootStep('migrateSecrets', () => migrateSecrets(db)); // encrypt legacy plaintext stream keys/tokens/API key at rest
 bootStep('streamManager.reconcileOnBoot', () => streamManager.reconcileOnBoot());
 bootStep('downloader.reconcileOnBoot', () => downloader.reconcileOnBoot());

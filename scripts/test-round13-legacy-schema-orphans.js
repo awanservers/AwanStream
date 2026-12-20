@@ -3,9 +3,10 @@
 //     identifiers are not — a legacy schema declaring Type/TYPE/
 //     Shuffle made boot crash with "duplicate column name". Every
 //     PRAGMA column list is now lowercased before includes(), and
-//     ALTER / type-marking failures log the table.column before
-//     being rethrown (a BEFORE UPDATE RAISE(ABORT) trigger on a
-//     type-less table crashed boot with no migration log at all).
+//     ALTER / type-marking failures log the table.column (a
+//     BEFORE UPDATE RAISE(ABORT) trigger on a type-less table
+//     crashed boot with no migration log at all; since round 17
+//     boot continues with the failure logged, never silently).
 //   Minor: CREATE TABLE IF NOT EXISTS adds no columns to existing
 //     tables — playlist_items without position (or playlists
 //     without name/loop_playlist/created_at) inferred fine, then
@@ -541,9 +542,13 @@ async function scenarioTrigger(table) {
   } finally {
     console.error = orig;
   }
-  check('boot fails loudly on trigger abort (' + table + ')', !!bootError,
-    'no error thrown');
-  check('migration log names the table before rethrow (' + table + ')',
+  // Round 17 policy change: one odd legacy table must not kill
+  // boot. The migration failure is logged with its consequence
+  // and the panel still starts; the type-less table's handlers
+  // fail honestly until the schema is fixed manually.
+  check('boot continues despite trigger abort (' + table + ')', !bootError,
+    bootError && bootError.message);
+  check('migration log names the table and failure (' + table + ')',
     logs.some((l) => l.includes('Migrasi kolom type tabel ' + table)
       && /r13 trigger boom/.test(l)), logs.join(' | '));
   const { db } = require(path.join(ROOT, 'src', 'db'));

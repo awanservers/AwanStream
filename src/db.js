@@ -12,7 +12,7 @@ db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 db.pragma('busy_timeout = 5000');
 
-function ensureSchema() {
+function ensureSchemaInner() {
   const CREATE_TABLES = [
     ['users', `CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -291,22 +291,78 @@ function ensureSchema() {
     }
     return out;
   };
-  // WITHOUT ROWID is only syntax in the tail after the column
-  // list's closing paren; a column named `without` of type ROWID
-  // inside the list must not fake it either.
-  const sqlIsWithoutRowid = (sql) => {
+  // WITHOUT ROWID / STRICT are only syntax in the tail after the
+  // column list's closing paren; a column named `without` of type
+  // ROWID, a column named `strict`, a literal DEFAULT 'STRICT',
+  // or a /* STRICT */ comment inside the list must not fake them
+  // (comments stripped, literals/quoted identifiers blanked).
+  const tableOptionsTail = (sql) => {
     const bare = blankSqlQuoted(stripSqlComments(sql || ''));
     const open = bare.indexOf('(');
-    if (open < 0) return false;
+    if (open < 0) return '';
     let depth = 0;
     for (let i = open; i < bare.length; i++) {
       if (bare[i] === '(') depth++;
       else if (bare[i] === ')') {
         depth--;
-        if (depth === 0) return /\bWITHOUT\s+ROWID\b/i.test(bare.slice(i + 1));
+        if (depth === 0) return bare.slice(i + 1);
       }
     }
-    return false;
+    return '';
+  };
+  const sqlIsWithoutRowid = (sql) =>
+    /\bWITHOUT\s+ROWID\b/i.test(tableOptionsTail(sql));
+  // Round 17: a real STRICT table rejects ADD COLUMN with a
+  // non-STRICT type (DATETIME/BOOLEAN/VARCHAR/...): boot crashed
+  // in addColumn before any log explained it. Detect STRICT from
+  // the tail only, and map added column types to STRICT-legal
+  // ones with the same semantics (DATETIME values are ISO text,
+  // BOOLEAN is 0/1 integer, ...).
+  const sqlIsStrict = (sql) => /\bSTRICT\b/i.test(tableOptionsTail(sql));
+  // Top-level column/constraint segments of a CREATE TABLE body,
+  // literals preserved (callers blank them before keyword checks).
+  const columnSegments = (rawSql) => {
+    const sql = stripSqlComments(rawSql || '');
+    const open = sql.indexOf('(');
+    const blanked = blankSqlQuoted(sql);
+    let close = -1;
+    let depth0 = 0;
+    for (let i = open; i >= 0 && i < blanked.length; i++) {
+      if (blanked[i] === '(') depth0++;
+      else if (blanked[i] === ')') { depth0--; if (depth0 === 0) { close = i; break; } }
+    }
+    if (open < 0 || close <= open) return [];
+    const body = sql.slice(open + 1, close);
+    const segments = [];
+    let depth = 0;
+    let quote = null;
+    let current = '';
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      if (quote) {
+        current += ch;
+        if (ch === quote) {
+          if (body[i + 1] === quote) { current += body[++i]; }
+          else quote = null;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') { quote = ch; current += ch; continue; }
+      if (ch === '[') { quote = ']'; current += ch; continue; }
+      if (ch === '(') depth++;
+      if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) { segments.push(current); current = ''; continue; }
+      current += ch;
+    }
+    if (current.trim()) segments.push(current);
+    return segments;
+  };
+  const segmentColumnName = (segment) => {
+    const m = /^\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s/.exec(segment)
+      || /^\s*\[([^\]]+)\]\s/.exec(segment)
+      || /^\s*`([^`]+)`\s/.exec(segment)
+      || /^\s*"([^"]+)"\s/.exec(segment);
+    return m ? m[1].toLowerCase() : null;
   };
   const knownObjects = new Map(); // lower name -> {name, kind, withoutRowid}
   try {
@@ -324,7 +380,9 @@ function ensureSchema() {
       knownObjects.set(lower, {
         name: row.name,
         kind,
+        sql: row.sql || '',
         withoutRowid: kind === 'table' && sqlIsWithoutRowid(row.sql || ''),
+        strict: kind === 'table' && sqlIsStrict(row.sql || ''),
       });
     }
   } catch (err) {
@@ -335,6 +393,8 @@ function ensureSchema() {
     .filter(([, o]) => o.kind !== 'table').map(([name]) => name));
   const withoutRowidTables = new Set([...knownObjects.entries()]
     .filter(([, o]) => o.withoutRowid).map(([name]) => name));
+  const strictTables = new Set([...knownObjects.entries()]
+    .filter(([, o]) => o.strict).map(([name]) => name));
   for (const name of nonTableTables) {
     const obj = knownObjects.get(name);
     console.error('[db] ' + name + ' adalah '
@@ -468,8 +528,8 @@ function ensureSchema() {
   // a case-sensitive includes() then tried to ADD COLUMN type again
   // and boot crashed with "duplicate column name". Every migration
   // column list below is normalized to lowercase before includes(),
-  // and every ALTER failure is logged with its table.column before
-  // being rethrown (boot still fails loudly, never silently).
+  // and every ALTER failure is logged with its table.column
+  // (round 17: boot continues, never silently).
   // Round 14: table_xinfo, not table_info — generated columns
   // (hidden 2/3) must count as existing or ADD COLUMN crashes boot
   // with "duplicate column name".
@@ -483,6 +543,28 @@ function ensureSchema() {
     return !!col && col.hidden >= 2;
   };
   const nonTableAddLogged = new Set();
+  // Round 17: STRICT tables only accept INT/INTEGER/REAL/TEXT/
+  // BLOB/ANY column types. Map the declared migration type to
+  // the STRICT-legal type with the same value semantics so the
+  // column (and the feature reading it) keeps working instead of
+  // crashing boot: DATETIME/DATE/TIME/VARCHAR/CHAR/CLOB hold
+  // text, BOOLEAN holds 0/1, NUMERIC/DECIMAL/FLOAT/DOUBLE hold
+  // numbers (REAL), anything unknown becomes ANY.
+  const strictTypeFor = (type) => {
+    const m = /^\s*([A-Za-z]+)(?:\s*\([^)]*\))?\s*(.*)$/.exec(String(type));
+    if (!m) return 'ANY';
+    const base = m[1].toUpperCase();
+    const rest = (m[2] || '').trim();
+    let mapped = 'ANY';
+    if (['INT', 'INTEGER', 'BIGINT', 'SMALLINT', 'TINYINT',
+      'BOOLEAN', 'BOOL'].includes(base)) mapped = 'INTEGER';
+    else if (['TEXT', 'VARCHAR', 'CHAR', 'CLOB', 'DATETIME', 'DATE',
+      'TIME', 'TIMESTAMP', 'UUID'].includes(base)) mapped = 'TEXT';
+    else if (['REAL', 'FLOAT', 'DOUBLE', 'NUMERIC',
+      'DECIMAL'].includes(base)) mapped = 'REAL';
+    else if (base === 'BLOB') mapped = 'BLOB';
+    return mapped + (rest ? ' ' + rest : '');
+  };
   const addColumn = (table, cols, name, type, def) => {
     if (cols.includes(name)) return false;
     if (nonTableTables.has(table)) {
@@ -495,12 +577,22 @@ function ensureSchema() {
       }
       return false;
     }
+    const effectiveType = strictTables.has(table)
+      ? strictTypeFor(type) : type;
     try {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type} DEFAULT ${def}`);
+      db.exec('ALTER TABLE ' + quoteIdent(table) + ' ADD COLUMN '
+        + quoteIdent(name) + ' ' + effectiveType + ' DEFAULT ' + def);
     } catch (err) {
+      // Round 17: one legacy table must not kill boot. Log the
+      // exact column and the consequence; other tables/columns
+      // still migrate, and handlers reading this column fail
+      // honestly until the schema is fixed manually.
       console.error('[db] Migrasi kolom ' + table + '.' + name + ' gagal: '
-        + (err && err.message ? err.message : String(err)));
-      throw err;
+        + (err && err.message ? err.message : String(err))
+        + '. Boot dilanjutkan dan migrasi lain tetap jalan; query '
+        + 'handler yang membaca kolom ' + name + ' bisa gagal sampai '
+        + 'skema ' + table + ' diperbaiki manual.');
+      return false;
     }
     cols.push(name);
     return true;
@@ -543,33 +635,80 @@ function ensureSchema() {
     const idCol = tableXinfo(table)
       .find((c) => String(c.name).toLowerCase() === 'id');
     if (idCol && !idCol.pk) {
-      const idxName = 'idx_' + table + '_id_unique';
-      try {
-        db.exec('CREATE UNIQUE INDEX IF NOT EXISTS '
-          + quoteIdent(idxName)
-          + ' ON ' + quoteIdent(table) + ' (id)');
-        // Round 16: IF NOT EXISTS is a silent no-op when the name
-        // is already taken by an index on another table/column;
-        // verify the index that exists is really unique on this
-        // table's id before assuming FK parentage works.
-        const idx = db.prepare('PRAGMA index_list('
-          + quoteIdent(table) + ')').all()
-          .find((r) => String(r.name).toLowerCase() === idxName);
-        const idxCols = idx ? db.prepare('PRAGMA index_info('
-          + quoteIdent(idx.name) + ')').all()
-          .map((r) => String(r.name).toLowerCase()) : [];
-        if (!idx || !idx.unique || idxCols.length !== 1
-          || idxCols[0] !== 'id') {
-          console.error('[db] Unique index id tabel ' + table
-            + ' tidak terpasang (nama ' + idxName + ' mungkin sudah '
-            + 'dipakai index lain); id duplikat bisa masuk dan '
-            + 'referensi FK ke tabel ini bisa gagal "foreign key '
-            + 'mismatch" sampai skema diperbaiki manual.');
+      // Round 17: a PARTIAL unique index (WHERE id>0), an
+      // expression index, or a collation-mismatched index named
+      // idx_<table>_id_unique passed the old unique+column check
+      // while duplicate ids outside the predicate still entered
+      // and FK child inserts failed "foreign key mismatch" with
+      // no log. A valid FK parent key is a FULL unique index:
+      // unique=1, partial=0, exactly one key column, that column
+      // is id itself (cid>=0, not an expression), and its
+      // collation matches the id column's collation (DESC order
+      // is fine). Search every index on the table first — a
+      // differently named full unique index is just as valid.
+      const idCollation = (() => {
+        const obj = knownObjects.get(table);
+        const sql = obj && obj.sql ? obj.sql : '';
+        for (const segment of columnSegments(sql)) {
+          if (segmentColumnName(segment) !== 'id') continue;
+          const m = /\bCOLLATE\s+([A-Za-z_][A-Za-z0-9_]*)/i
+            .exec(blankSqlQuoted(segment));
+          return m ? m[1].toUpperCase() : 'BINARY';
         }
-      } catch (err) {
-        console.error('[db] Gagal membuat unique index id tabel ' + table
-          + ' (id duplikat?): ' + (err && err.message ? err.message : String(err))
-          + '. Referensi FK ke tabel ini bisa gagal "foreign key mismatch".');
+        return 'BINARY';
+      })();
+      const findFullUniqueIdIndex = () => {
+        for (const idx of db.prepare('PRAGMA index_list('
+          + quoteIdent(table) + ')').all()) {
+          if (!idx.unique || idx.partial) continue;
+          const keyCols = db.prepare('PRAGMA index_xinfo('
+            + quoteIdent(idx.name) + ')').all()
+            .filter((c) => c.key === 1);
+          if (keyCols.length === 1 && keyCols[0].cid >= 0
+            && String(keyCols[0].name).toLowerCase() === 'id'
+            && String(keyCols[0].coll || 'BINARY').toUpperCase()
+              === idCollation) {
+            return idx;
+          }
+        }
+        return null;
+      };
+      const idxName = 'idx_' + table + '_id_unique';
+      if (!findFullUniqueIdIndex()) {
+        // The expected name may be taken by a partial/wrong-form
+        // index (never dropped or altered silently); try the
+        // expected name, then deterministic alternates, so a
+        // table without duplicate ids still gets real protection.
+        let lastErr = null;
+        for (const candidate of [idxName, idxName + '_awanstream',
+          idxName + '_awanstream_2', idxName + '_awanstream_3']) {
+          const taken = db.prepare(
+            'SELECT 1 FROM sqlite_master WHERE name=? COLLATE NOCASE')
+            .get(candidate);
+          if (taken) continue;
+          try {
+            db.exec('CREATE UNIQUE INDEX ' + quoteIdent(candidate)
+              + ' ON ' + quoteIdent(table) + ' (id)');
+          } catch (err) {
+            lastErr = err; // e.g. duplicate ids: alternates fail too
+            break;
+          }
+          if (findFullUniqueIdIndex()) break;
+        }
+        if (!findFullUniqueIdIndex()) {
+          console.error('[db] Unique index penuh id tabel ' + table
+            + ' TIDAK terpasang (nama ' + idxName + ' mungkin sudah '
+            + 'dipakai index partial/salah bentuk/index lain'
+            + (lastErr ? ', atau pembuatan index gagal: '
+              + (lastErr.message ? lastErr.message : String(lastErr))
+              : '')
+            + '); id duplikat bisa masuk dan referensi FK ke tabel '
+            + 'ini bisa gagal "foreign key mismatch" sampai skema '
+            + 'diperbaiki manual (bersihkan id duplikat lalu buat '
+            + 'unique index penuh pada id, atau bangun ulang tabel). '
+            + 'Index/objek yang sudah ada tidak dihapus/diubah '
+            + 'otomatis.');
+        }
       }
     }
     if (addedId && withoutRowidTables.has(table)) {
@@ -772,15 +911,19 @@ function ensureSchema() {
           + 'type-nya diperbaiki manual.');
       }
     } catch (err) {
-      // e.g. a BEFORE UPDATE trigger RAISE(ABORT) on a type-less
-      // table: boot still fails (the '' marking must not be skipped
-      // silently), but the log names the table/column first.
+      // Round 17: e.g. a BEFORE UPDATE trigger RAISE(ABORT) on a
+      // type-less table rolls the transaction back. Boot must not
+      // die on one legacy table: log exactly what is missing and
+      // continue; inference below logs its own failure and the
+      // playlist handlers fail honestly until fixed manually.
       console.error('[db] Migrasi kolom type tabel playlists '
         + '(ALTER + penandaan baris lama) gagal: '
-        + (err && err.message ? err.message : String(err)));
-      throw err;
+        + (err && err.message ? err.message : String(err))
+        + '. Boot dilanjutkan; kolom type/inferensi playlist bisa '
+        + 'tidak tersedia sampai skema playlists diperbaiki manual.');
     }
-    pcols.push('type');
+    if (tableCols('playlists').includes('type')
+      && !pcols.includes('type')) pcols.push('type');
   }
   addp('user_id', 'INTEGER', 'NULL');
 
@@ -816,12 +959,15 @@ function ensureSchema() {
           + 'type-nya diperbaiki manual.');
       }
     } catch (err) {
+      // Round 17: same boot isolation as playlists type above.
       console.error('[db] Migrasi kolom type tabel folders '
         + '(ALTER + penandaan baris lama) gagal: '
-        + (err && err.message ? err.message : String(err)));
-      throw err;
+        + (err && err.message ? err.message : String(err))
+        + '. Boot dilanjutkan; kolom type/inferensi folder bisa '
+        + 'tidak tersedia sampai skema folders diperbaiki manual.');
     }
-    fcols.push('type');
+    if (tableCols('folders').includes('type')
+      && !fcols.includes('type')) fcols.push('type');
   }
 
   // Round 13: content-table column guards. An existing
@@ -896,6 +1042,13 @@ function ensureSchema() {
   if (acols.includes('ai_analysis') && !nonTableTables.has('audio_tracks')) {
     try {
       db.exec('ALTER TABLE audio_tracks DROP COLUMN ai_analysis');
+      // Round 17: verify the column is really gone before
+      // treating the cleanup as done.
+      if (tableCols('audio_tracks').includes('ai_analysis')) {
+        console.error('[db] Kolom lama audio_tracks.ai_analysis masih '
+          + 'ada sesudah DROP COLUMN; kolom yatim itu dibiarkan dan '
+          + 'tidak ada kode yang membacanya.');
+      }
     } catch (err) {
       console.error('[db] Kolom lama audio_tracks.ai_analysis tidak '
         + 'bisa dibuang: ' + (err && err.message ? err.message : String(err))
@@ -1332,46 +1485,8 @@ function ensureSchema() {
       .get(target);
     // Round 15: comments are stripped first — a /*AUTOINCREMENT*/
     // or -- AUTOINCREMENT comment is not AUTOINCREMENT.
-    const sql = stripSqlComments((row && row.sql) || '');
-    const open = sql.indexOf('(');
-    // Matching close paren, ignoring parens inside literals.
-    const blanked = blankSqlQuoted(sql);
-    let close = -1;
-    let depth0 = 0;
-    for (let i = open; i >= 0 && i < blanked.length; i++) {
-      if (blanked[i] === '(') depth0++;
-      else if (blanked[i] === ')') { depth0--; if (depth0 === 0) { close = i; break; } }
-    }
-    if (open < 0 || close <= open) return false;
-    const body = sql.slice(open + 1, close);
-    // Split into top-level column/constraint segments.
-    const segments = [];
-    let depth = 0;
-    let quote = null;
-    let current = '';
-    for (let i = 0; i < body.length; i++) {
-      const ch = body[i];
-      if (quote) {
-        current += ch;
-        if (ch === quote) {
-          if (body[i + 1] === quote) { current += body[++i]; }
-          else quote = null;
-        }
-        continue;
-      }
-      if (ch === "'" || ch === '"' || ch === '`') { quote = ch; current += ch; continue; }
-      if (ch === '[') { quote = ']'; current += ch; continue; }
-      if (ch === '(') depth++;
-      if (ch === ')') depth--;
-      if (ch === ',' && depth === 0) { segments.push(current); current = ''; continue; }
-      current += ch;
-    }
-    if (current.trim()) segments.push(current);
-    for (const segment of segments) {
-      const m = /^\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s/.exec(segment)
-        || /^\s*\[([^\]]+)\]\s/.exec(segment)
-        || /^\s*`([^`]+)`\s/.exec(segment);
-      if (!m || m[1].toLowerCase() !== 'id') continue;
+    for (const segment of columnSegments((row && row.sql) || '')) {
+      if (segmentColumnName(segment) !== 'id') continue;
       // Blank string literals and quoted identifiers so
       // DEFAULT 'AUTOINCREMENT' or a column named "autoincrement"
       // cannot match (round 16).
@@ -1411,7 +1526,7 @@ function ensureSchema() {
       + "WHEN typeof(seq)='text' AND seq = CAST(seq AS REAL) "
       + 'THEN CAST(seq AS REAL) END AS num '
       + 'FROM sqlite_sequence WHERE name=? COLLATE NOCASE ORDER BY rowid')
-      .all(target);
+      .safeIntegers(true).all(target);
     if (!rows.length) {
       // Round 16: no sequence row + only negative real ids means
       // the next AUTOINCREMENT insert allocates max(id)+1, still
@@ -1458,7 +1573,7 @@ function ensureSchema() {
     // never claim success on absence of an error alone).
     const verify = db.prepare(
       'SELECT name, seq, typeof(seq) AS ty FROM sqlite_sequence WHERE name=? COLLATE NOCASE')
-      .all(target);
+      .safeIntegers(true).all(target);
     if (verify.length !== 1 || verify[0].name !== actual
       || verify[0].ty !== 'integer' || Number(verify[0].seq) !== repaired) {
       console.error('[db] Perbaikan sqlite_sequence ' + target
@@ -1536,11 +1651,19 @@ function ensureSchema() {
         rows += agg.c;
         if (Number(agg.m) > max) max = Number(agg.m);
         if (samples.length < 10) {
-          const sampleRows = db.prepare('SELECT DISTINCT '
-            + refValue(column) + ' AS ref FROM ' + quoteIdent(table)
+          // Round 17: CAST integer-valued refs to INTEGER and
+          // read them as BigInt so an int64-max orphan is logged
+          // as 9223372036854775807, not the float-rounded
+          // 9223372036854776000. Fractional refs stay fractional.
+          const sampleRows = db.prepare('SELECT DISTINCT CASE WHEN '
+            + refValue(column) + ' = CAST(' + refValue(column)
+            + ' AS INTEGER) THEN CAST(' + refValue(column)
+            + ' AS INTEGER) ELSE ' + refValue(column)
+            + ' END AS ref FROM ' + quoteIdent(table)
             + ' WHERE ' + orphanWhere(table, column) + ' ORDER BY '
-            + refValue(column) + ' LIMIT ' + (10 - samples.length)).all();
-          for (const r of sampleRows) samples.push(r.ref);
+            + refValue(column) + ' LIMIT ' + (10 - samples.length))
+            .safeIntegers(true).all();
+          for (const r of sampleRows) samples.push(String(r.ref));
         }
       }
       return { rows, max, sources, samples };
@@ -1679,8 +1802,8 @@ function ensureSchema() {
               + quoteIdent(table) + ' WHERE ' + unsafeWhere(table, column)
               + ' ORDER BY CAST(' + refValue(column)
               + ' AS INTEGER) LIMIT ' + (10 - samples.length))
-              .all(...unsafeParams);
-            for (const r of sampleRows) samples.push(r.ref);
+              .safeIntegers(true).all(...unsafeParams);
+            for (const r of sampleRows) samples.push(String(r.ref));
           }
         }
         const safe = db.prepare('SELECT MIN(CAST(' + refValue(column)
@@ -1816,11 +1939,16 @@ function ensureSchema() {
         // subset whose negation/shift still lands safely, and
         // log the rest as an explicit inheritance risk instead
         // of claiming safety.
-        console.error('[db] Ruang karantina di bawah id terkecil '
-          + target + ' tidak cukup untuk seluruh rentang referensi '
-          + 'yatim (id nyata sudah mendekati batas int64); hanya '
-          + 'sebagian yang bisa dikarantina aman dan sisanya '
-          + 'dinyatakan berisiko di bawah. Data tidak dihapus.');
+        console.error('[db] Id terkecil tabel ' + target + ' sudah '
+          + 'sangat dekat dengan batas bawah id yang bisa disimpan '
+          + 'SQLite, jadi tidak ada cukup ruang id negatif aman di '
+          + 'bawahnya untuk mengarantina seluruh referensi yatim '
+          + 'tanpa menghapus atau mengubah data pengguna. Hanya '
+          + 'sebagian yang bisa dikarantina aman; sisanya tetap '
+          + 'berisiko terwarisi baris ' + target + ' baru dan '
+          + 'dinyatakan eksplisit di bawah. Data tidak dihapus — '
+          + 'bangun ulang skema ' + target + ' manual untuk '
+          + 'menghilangkan risiko ini.');
       }
       let moved = 0;
       let pending = 0;
@@ -1837,12 +1965,22 @@ function ensureSchema() {
             if (st.minPos !== null) {
               // When the full positive range does not fit, only
               // refs whose plain negation is already at/below
-              // the ceiling can move safely.
-              const extra = posFits ? '' : ' AND ' + refValue(column)
-                + ' >= ?';
-              // Placeholder order: SET shift, unsafeWhere, extra.
-              const params = [kPos, ...unsafeParams];
-              if (!posFits) params.push(-ceiling);
+              // the ceiling can move safely — with NO extra shift
+              // (round 17: binding the full-range shift here
+              // overflowed int64 and the log blamed a BigInt
+              // binding error instead of explaining the risk).
+              // If even the ceiling is below int64 min, no
+              // positive ref qualifies at all.
+              let extra = '';
+              const params = [posFits ? kPos : 0n, ...unsafeParams];
+              if (!posFits) {
+                if (-ceiling > 9223372036854775807n) {
+                  extra = ' AND 1=0';
+                } else {
+                  extra = ' AND ' + refValue(column) + ' >= ?';
+                  params.push(-ceiling);
+                }
+              }
               db.prepare('UPDATE ' + quoteIdent(table)
                 + ' SET ' + column + ' = -CAST(' + refValue(column)
                 + ' AS INTEGER) - ? WHERE ' + unsafeWhere(table, column)
@@ -1860,7 +1998,8 @@ function ensureSchema() {
         moved += r.moved;
         pending += r.pending;
       }
-      return { moved, pending, kPos, shiftNon, ceiling };
+      return { moved, pending, kPos: posFits ? kPos : 0n,
+        shiftNon: nonFits ? shiftNon : 0n, ceiling };
     };
     const describe = (st) => 'Referensi yatim ' + st.sources.join(', ')
       + ' (' + st.rows + ' baris, contoh id: ' + st.samples.join(', ')
@@ -1876,8 +2015,11 @@ function ensureSchema() {
       console.error('[db] ' + describeUnsafe(ust)
         + ' (tanpa AUTOINCREMENT); ' + result.moved
         + ' referensi yatim dikarantina ke id negatif di bawah id '
-        + 'terkecil ' + target + ' (' + result.ceiling
-        + ' ke bawah) agar alokasi id baru yang selalu naik dari '
+        + 'terkecil ' + target
+        + (result.ceiling >= INT64_MIN
+          ? ' (' + result.ceiling + ' ke bawah)'
+          : ' (tidak ada ruang aman di bawah id terkecil itu)')
+        + ' agar alokasi id baru yang selalu naik dari '
         + 'max(id)+1 tidak pernah mencapainya'
         + (result.kPos > 0n
           ? ' (positif: nilai asal = -nilai karantina - '
@@ -2038,6 +2180,23 @@ function ensureSchema() {
       console.error('[db] Sanitasi sqlite_sequence ' + table + ' gagal: '
         + (err && err.message ? err.message : String(err)));
     }
+  }
+}
+
+// Round 17: boot must not die because one legacy table is odd
+// (STRICT with a missing column, a trigger aborting a migration,
+// ...). Individual steps above already isolate and log their own
+// failures; this wrapper is the last line so an unexpected
+// migration error is logged with its consequence instead of
+// crashing the process before the panel can start.
+function ensureSchema() {
+  try {
+    ensureSchemaInner();
+  } catch (err) {
+    console.error('[db] Migrasi skema berhenti di tengah: '
+      + (err && err.message ? err.message : String(err))
+      + '. Boot dilanjutkan; fitur yang bergantung pada migrasi '
+      + 'yang belum jalan bisa gagal sampai skema diperbaiki manual.');
   }
 }
 

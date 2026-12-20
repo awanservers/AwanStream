@@ -934,22 +934,42 @@ function reconcileOnBoot({ autoResume = true } = {}) {
     rows = db.prepare(
       `SELECT * FROM youtube_uploads WHERE status IN ('pending', 'uploading')`
     ).all();
-  } catch (_) { return; }
+  } catch (err) {
+    console.error('[youtubeUploader] Pemeriksaan upload terputus saat '
+      + 'boot gagal: ' + (err && err.message ? err.message : String(err))
+      + '. Upload yang terputus bisa tetap terlihat berjalan.');
+    return;
+  }
+  // Round 17: verify each status UPDATE landed (RAISE(IGNORE)
+  // trigger = silent no-op, upload looks running forever).
+  const markError = (id, message) => {
+    try {
+      db.prepare(`UPDATE youtube_uploads SET status='error', last_error=? WHERE id=?`)
+        .run(message, id);
+      const left = db.prepare(`SELECT COUNT(*) AS c FROM youtube_uploads
+        WHERE id=? AND status IN ('pending', 'uploading')`).get(id).c;
+      if (left > 0) {
+        console.error('[youtubeUploader] Penandaan error upload id='
+          + String(id) + ' tidak tuntas: statusnya masih '
+          + 'pending/uploading sesudah UPDATE (mungkin diabaikan '
+          + 'trigger RAISE(IGNORE)) padahal tidak ada upload berjalan.');
+      }
+    } catch (err) {
+      console.error('[youtubeUploader] Penandaan error upload id='
+        + String(id) + ' gagal: '
+        + (err && err.message ? err.message : String(err)));
+    }
+  };
   for (const row of rows) {
     if (autoResume && row.resumable_session_enc) {
       resume(row.id).catch((err) => {
-        try {
-          db.prepare(`UPDATE youtube_uploads SET status='error', last_error=? WHERE id=?`)
-            .run('Upload terputus restart dan gagal dilanjutkan: ' + err.message, row.id);
-        } catch (_) {}
+        markError(row.id,
+          'Upload terputus restart dan gagal dilanjutkan: ' + err.message);
       });
       continue;
     }
-    try {
-      db.prepare(`UPDATE youtube_uploads SET status='error',
-        last_error='Upload terputus restart server sebelum sesi resumable terbentuk. Mulai upload baru.'
-        WHERE id=?`).run(row.id);
-    } catch (_) {}
+    markError(row.id,
+      'Upload terputus restart server sebelum sesi resumable terbentuk. Mulai upload baru.');
   }
 }
 
