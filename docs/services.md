@@ -356,7 +356,7 @@ UPDATE `status='started'` → `status='error'` dengan `last_error='server restar
 
 ## `src/downloader.js`
 
-**Purpose:** import video dari URL (Google Drive, Mega, MediaFire, direct link).
+**Purpose:** import video dari URL (Google Drive, direct link).
 
 ### State
 
@@ -392,9 +392,9 @@ const downloader = require('./downloader');
 
 #### `isRunning(jobId)` → `boolean`
 
-#### `detectSource(url)` → `'gdrive' | 'mega' | 'mediafire' | 'direct' | null`
+#### `detectSource(url)` → `'gdrive' | 'direct'`
 
-Match regex: `drive.google.com` / `mega.nz` / `mediafire.com` / `^https?://`. Return source key atau `null`.
+Match hostname: `drive.google.com` / `docs.google.com` → `'gdrive'`, selain itu `'direct'` (URL tidak valid / host import yang sudah dihapus ditolak `parseImportUrl`).
 
 #### `reconcileOnBoot()` → `void`
 
@@ -403,8 +403,6 @@ UPDATE `status='downloading'` → `status='error'` dengan `last_error='download 
 ### Behavior per source
 
 - **Google Drive** — extract file ID dari `/file/d/<ID>/` atau `?id=<ID>`. Fetch og:title untuk filename default. Multi-URL fallback: `drive.usercontent.google.com/download` → `drive.google.com/uc?export=download`. Handle cookie warning page untuk file besar (virus scan bypass).
-- **Mega.nz** — `megajs.File.fromURL(url)` → `loadAttributes()` → `download({ stream: true })` → pipe ke disk.
-- **MediaFire** — fetch halaman, extract download button `href` via regex, follow ke URL final.
 - **Direct URL** — axios GET stream, pipe langsung ke disk.
 
 Setelah sukses: update `size_bytes`, `probeVideoInfo()` cache width/height/fps/duration, set `status='uploaded'`, generate thumbnail async.

@@ -11,7 +11,7 @@ Fitur utama:
 ### Library
 - **Video Library** dengan pagination (20/page), folder organizer, thumbnail 1280×720 auto-generate, edit title + folder via modal
 - **Audio Library** terpisah (MP3/M4A/AAC/WAV/OGG/OPUS/FLAC/WMA) — upload XHR dengan progress bar, max 500 MB
-- Upload video dari PC (XHR progress bar) atau **import dari URL** (Google Drive, Mega, MediaFire, direct link)
+- Upload video dari PC (XHR progress bar) atau **import dari URL** (Google Drive, direct link)
 - Auto-suffix duplicate titles (`Video (2)`, `Video (3)`, ...)
 - **Tombol Download** di video library + audio library (filename dari title, RFC 6266 compliant)
 - **Thumbnail tools** untuk YouTube — capture frame at custom time via preview modal, download thumbnail JPEG
@@ -67,8 +67,7 @@ Fitur utama:
 - `multer` untuk upload (video + audio dengan limit & filter terpisah)
 - `morgan` untuk HTTP request logging (NestJS-style custom format)
 - `bcryptjs` untuk password hash
-- `axios` untuk HTTP download (Google Drive, MediaFire, direct URL)
-- `megajs` untuk Mega.nz download
+- `axios` untuk HTTP download (Google Drive, direct URL)
 - **`googleapis`** untuk YouTube OAuth + upload (resumable)
 - **FFmpeg + ffprobe** (dari system `$PATH`) untuk transcode, RTMP push, codec validation, media probe, loop, audio mix
 - Child process spawn per stream / per transcode job — **bukan** queue terpusat
@@ -93,7 +92,7 @@ src/streamManager.js   FFmpeg manager untuk live streaming (Map streamId → pro
                        auto-advance, auto-retry exp backoff, health check.
 src/transcoder.js      FFmpeg manager untuk "Prepare" + codec validation +
                        media probe + thumbnail generation (atSecond opsional).
-src/downloader.js      URL import (Google Drive, Mega, MediaFire, direct).
+src/downloader.js      URL import (Google Drive, direct).
 src/scheduler.js       setInterval(tick, 15s) auto-start / auto-stop streams.
 src/looper.js          Video loop tool (smooth crossfade + fast mode) dengan
                        audio overlay opsional (mix/replace). Pattern mirrors

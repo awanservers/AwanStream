@@ -4,7 +4,7 @@ Self-hosted web app untuk live streaming video pre-recorded ke platform RTMP (Yo
 
 ## Fitur
 
-- **Library** — Video & audio library, folder organizer, thumbnail auto-generate, capture frame custom, chunked upload dengan resume (cocok untuk koneksi lambat), import dari Google Drive / Mega / MediaFire
+- **Library** — Video & audio library, folder organizer, thumbnail auto-generate, capture frame custom, chunked upload dengan resume (cocok untuk koneksi lambat), import dari Google Drive / direct link
 - **Prepare** — transcode video sekali jadi stream-ready (H.264 + AAC + GOP 2s), 6 preset (720p30 → 1080p60 + low-bandwidth variants), bitrate sesuai rekomendasi YouTube, progress + ETA real-time. Video yang sudah H.264 + AAC + GOP ≤ 2s otomatis `ready` tanpa Prepare
 - **Loop tool** — perpanjang clip pendek (8 detik) jadi panjang (sampai 24 jam) untuk 24/7 stream / YouTube upload, smooth crossfade atau fast copy mode, audio overlay opsional
 - **Streaming** — single video atau playlist (sequential / shuffle), audio overlay live mix, auto-retry exponential backoff, health check stale stream, scheduled streaming, stream history

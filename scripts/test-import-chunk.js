@@ -2,7 +2,8 @@
 //   1. audio/image URL import capped like direct upload, with overall +
 //      idle timeout and cancel — a slow/oversized source can no longer
 //      hang the request or fill the disk
-//   2. Mega/MediaFire imports keep the original filename + extension
+//   2. removed Mega/MediaFire imports are rejected clearly; direct/
+//      Content-Disposition imports keep the original filename + ext
 //   3. chunked upload validates exact chunk sizes; a complete session
 //      whose finalize fails stays resumable (chunks kept, partial
 //      merged file removed)
@@ -44,6 +45,7 @@ const downloader = require('../src/downloader');
 const diskCheck = require('../src/diskCheck');
 diskCheck.getStats = () => ({ total: 1e12, free: 9e11, used: 1e11, percentUsed: 10 });
 const chunkUpload = require('../src/chunkUpload');
+const { parseImportUrl, safeGet } = require('../src/urlGuard');
 
 let passed = 0;
 async function ok(name, fn) {
@@ -173,7 +175,7 @@ async function runChecks() {
     assert.strictEqual(downloader.cancel('dl_nope'), false);
   });
 
-  // ── 3. Original filename (Mega/MediaFire/Content-Disposition) ───────
+  // ── 3. Original filename (Content-Disposition) + removed sources ───
   await ok('Content-Disposition filename parsing (quoted + RFC 5987)', () => {
     assert.strictEqual(
       downloader.parseContentDispositionFilename('attachment; filename="Lagu Saya.flac"'),
@@ -186,20 +188,47 @@ async function runChecks() {
     assert.strictEqual(downloader.parseContentDispositionFilename('inline'), null);
   });
 
-  await ok('MediaFire page filename parsing keeps name + extension', () => {
+  await ok('removed Mega/MediaFire import URLs are rejected, never direct-downloaded', async () => {
+    const removed = [
+      'https://mega.nz/file/abc123#key',
+      'https://mega.co.nz/file/abc123',
+      'https://www.mediafire.com/file/abc123/song.mp3/file',
+      'https://mediafire.com/file/abc123',
+      // Download subdomains (the old direct-download hosts) too.
+      'https://download1234.mediafire.com/abc/song.mp3',
+      'https://g.api.mega.co.nz/cs',
+    ];
+    for (const u of removed) {
+      assert.throws(() => parseImportUrl(u), /tidak lagi didukung/, u);
+      assert.throws(() => downloader.detectSource(u), /tidak lagi didukung/, u);
+      // safeGet validates before any request, and revalidates every
+      // redirect hop through parseImportUrl, so a direct link that
+      // redirects to a removed host is rejected at that hop too.
+      await assert.rejects(safeGet(u), /tidak lagi didukung/, u);
+      const dir = path.join(tmpDir, 'removed-source');
+      await assert.rejects(
+        downloader.downloadFileToDir(u, dir, '.mp3', { maxBytes: 1024 }),
+        /tidak lagi didukung/, u);
+      assert.throws(
+        () => downloader.startFileImport({
+          url: u, targetDir: dir, defaultExt: '.mp3', maxBytes: 1024,
+        }),
+        /tidak lagi didukung/, u);
+      await assert.rejects(downloader.start(u, 'x', null),
+        /tidak lagi didukung/, u);
+    }
+    // Lookalike hosts are not the removed services and stay direct;
+    // Drive detection is untouched.
     assert.strictEqual(
-      downloader.parseMediaFireFilename(
-        '<div class="filename">track-final.flac</div>'),
-      'track-final.flac');
+      downloader.detectSource('https://notmega.nz/video.mp4'), 'direct');
     assert.strictEqual(
-      downloader.parseMediaFireFilename(
-        '<title>cover art.png - MediaFire</title>'),
-      'cover art.png');
+      downloader.detectSource('https://mega.nz.example.com/video.mp4'), 'direct');
     assert.strictEqual(
-      downloader.parseMediaFireFilename(
-        '<meta property="og:title" content="song &amp; dance.mp3">'),
-      'song & dance.mp3');
-    assert.strictEqual(downloader.parseMediaFireFilename('<title>MediaFire</title>'), null);
+      downloader.detectSource('https://drive.google.com/file/d/abc/view'), 'gdrive');
+    assert.strictEqual(
+      downloader.detectSource('https://example.com/video.mp4'), 'direct');
+    // The removed downloader surface is gone, not just hidden.
+    assert.strictEqual(downloader.parseMediaFireFilename, undefined);
   });
 
   await ok('unsupported extension is rejected before any download', async () => {
@@ -867,21 +896,13 @@ async function runChecks() {
 
   // ── 10. Idle pre-stream, ENOSPC, chunk init validation ──────────────
   await ok('idle timeout covers the pre-stream phase', async () => {
-    await assert.rejects(
-      downloader.withIdleTimeout(new Promise(() => {}), null, 30), /timeout/i);
-    assert.strictEqual(
-      await downloader.withIdleTimeout(Promise.resolve('ok'), null, 1000), 'ok');
-    const controller = new AbortController();
-    const pending = downloader.withIdleTimeout(
-      new Promise(() => {}), controller.signal, 5000);
-    controller.abort(new Error('Import dibatalkan oleh pengguna.'));
-    await assert.rejects(pending, /dibatalkan/);
-    // Every pre-stream HTTP request carries the idle timeout.
+    // Every pre-stream HTTP request (Drive pre-flight, Drive download,
+    // direct download) carries the idle timeout as its socket timeout.
     const dl = fs.readFileSync(path.join(__dirname, '..', 'src/downloader.js'), 'utf8');
     const wired = dl.split('timeout: resolveIdleTimeoutMs(opts)').length - 1;
-    assert.ok(wired >= 4, 'only ' + wired + ' pre-stream requests idle-bounded');
-    assert.ok(dl.includes('withIdleTimeout(file.loadAttributes()'),
-      'Mega loadAttributes not idle-bounded');
+    assert.ok(wired >= 3, 'only ' + wired + ' pre-stream requests idle-bounded');
+    assert.strictEqual(downloader.resolveIdleTimeoutMs({ idleTimeoutMs: 42 }), 42);
+    assert.ok(downloader.resolveIdleTimeoutMs({}) > 0);
   });
 
   await ok('ENOSPC stops the Google Drive retry loop', () => {

@@ -4,7 +4,7 @@
 
 AwanStream adalah server-rendered web app (Express + EJS) dengan SQLite sebagai single source of truth dan **FFmpeg child process** sebagai eksekutor kerja berat (transcode & RTMP push).
 
-Tidak ada message queue, tidak ada worker terpisah. Setiap stream aktif = 1 `ffmpeg` process yang di-spawn Node. Setiap Prepare = 1 `ffmpeg` process juga. Setiap URL import = 1 async download (axios/megajs).
+Tidak ada message queue, tidak ada worker terpisah. Setiap stream aktif = 1 `ffmpeg` process yang di-spawn Node. Setiap Prepare = 1 `ffmpeg` process juga. Setiap URL import = 1 async download (axios).
 
 ## Request flow
 
@@ -16,7 +16,7 @@ Express route (src/routes/*.js)
 SQLite (better-sqlite3, sync)
   ↓ kalau perlu background work
 streamManager / transcoder / downloader
-  ↓ spawn('ffmpeg', args, ...) atau axios/megajs stream
+  ↓ spawn('ffmpeg', args, ...) atau axios stream
 FFmpeg child process / HTTP download
   ↓ stdout/stderr → logs/<kind>-<id>.log (stream key di-redact)
   ↓ .on('exit') → update DB status row
@@ -88,11 +88,11 @@ JSON endpoints untuk polling:
 
 ### `src/downloader.js` (URL import)
 - State: `jobs: Map<jobId, { progress, cancel }>`
-- Source detection: `detectSource(url)` → `'gdrive'` | `'mega'` | `'mediafire'` | `'direct'`
+- Source detection: `detectSource(url)` → `'gdrive'` | `'direct'`
 - `start(url, title)`:
   1. Detect source, extract file ID / key
   2. INSERT video row dengan `status='downloading'`
-  3. Download async (Google Drive: multi-URL fallback + cookie handling, Mega: megajs stream, MediaFire: scrape download link, Direct: axios stream)
+  3. Download async (Google Drive: multi-URL fallback + cookie handling, Direct: axios stream)
   4. On success: update `size_bytes`, `status='uploaded'`, probe video info
   5. On failure: set `status='error'`, cleanup partial file
   6. Job stays in Map 30 detik setelah selesai (supaya client bisa baca final status)
@@ -378,7 +378,7 @@ Yang sengaja TIDAK ada:
 - FFmpeg CPU: `-c:v copy` ~0%, re-encode `veryfast` ~1 core per 1080p30 stream.
 - Prepare adalah trade-off: CPU sekali di awal, lalu streaming 0% CPU. Cocok untuk VPS 1-2 core.
 - File upload streaming langsung ke disk lewat multer (`diskStorage`), tidak buffer ke memory.
-- URL import: axios/megajs stream langsung ke disk, progress tracking via `data` event counting.
+- URL import: axios stream langsung ke disk, progress tracking via `data` event counting.
 - Scheduler poll 15 detik — cost DB query sangat kecil (tabel `schedules` jarang besar, query index by `status` + `start_at`). Bisa diturunkan ke 5 detik kalau butuh akurasi lebih tinggi.
 - System monitor poll 3 detik — `os.cpus()` + `os.loadavg()` + `os.totalmem()/freemem()` sangat ringan.
 - Progress polling UI 2 detik — query cepat (`SELECT id, status FROM videos WHERE id=?` + memory lookup). Job detail modal poll `/videos/:id/status` yang include log tail.

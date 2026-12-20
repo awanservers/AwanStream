@@ -1,4 +1,4 @@
-// Unified URL downloader. Detects source (Google Drive, Mega, MediaFire, direct)
+// Unified URL downloader. Detects source (Google Drive, direct)
 // and downloads to public/uploads/. In-memory jobs Map with progress polling.
 //
 // Every import is bounded three ways so a request/job can never hang or
@@ -54,7 +54,7 @@ function maxDownloadBytes() {
 // reservation. Bytes already written are excluded from "remaining"
 // because they already reduced the free space maxDownloadBytes() sees —
 // counting them again would double-charge running imports. When the
-// real total becomes known (Content-Length / Mega size) the reservation
+// real total becomes known (Content-Length) the reservation
 // shrinks to it, freeing the rest for other imports.
 const reservations = new Map(); // token -> { cap, downloaded }
 
@@ -129,42 +129,13 @@ function throwIfAborted(signal) {
   if (signal && signal.aborted) throw abortReason(signal);
 }
 
-// Race a promise that has no AbortSignal support (megajs loadAttributes)
-// against the signal so the job still ends on timeout/cancel.
-function withAbort(promise, signal) {
-  if (!signal) return promise;
-  throwIfAborted(signal);
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      signal.addEventListener('abort', () => reject(abortReason(signal)), { once: true });
-    }),
-  ]);
-}
-
+// Idle bound for the pre-stream phase (connect, headers): passed as
+// the axios timeout, a socket-inactivity timeout, so a source that
+// goes silent before any byte moves fails on the idle timeout while
+// a steadily streaming body is not cut off by it.
 function resolveIdleTimeoutMs(opts = {}) {
   return Number.isFinite(opts.idleTimeoutMs) && opts.idleTimeoutMs > 0
     ? opts.idleTimeoutMs : DEFAULT_IDLE_TIMEOUT_MS;
-}
-
-// Idle bound for the pre-stream phase (connect, headers, Mega
-// loadAttributes, MediaFire page): a source that goes silent before
-// any byte moves must fail on the idle timeout, not only on the
-// overall timeout hours later. For HTTP requests this is passed as
-// the axios timeout, which is a socket-inactivity timeout, so a
-// steadily streaming body is not cut off by it.
-function withIdleTimeout(promise, signal, idleTimeoutMs) {
-  const ms = Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0
-    ? idleTimeoutMs : DEFAULT_IDLE_TIMEOUT_MS;
-  let timer = null;
-  const idle = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(
-      'Import timeout: tidak ada data diterima selama ' +
-      Math.round(ms / 1000) + ' detik. File parsial dihapus.')), ms);
-    if (timer.unref) timer.unref();
-  });
-  return Promise.race([withAbort(promise, signal), idle])
-    .finally(() => { if (timer) clearTimeout(timer); });
 }
 
 // Errors after which trying another URL for the same file is pointless
@@ -275,29 +246,8 @@ function parseContentDispositionFilename(header) {
   return null;
 }
 
-// Original filename from a MediaFire file page. The download response's
-// Content-Disposition wins when both exist (see downloadMediaFire).
-function parseMediaFireFilename(html) {
-  const text = String(html || '');
-  const patterns = [
-    /class="[^"]*\bfilename\b[^"]*"[^>]*>([^<]+)</i,
-    /data-filename="([^"]+)"/i,
-    /<meta\s+property="og:title"\s+content="([^"]+)"/i,
-    /<title>([^<]+)<\/title>/i,
-  ];
-  for (const re of patterns) {
-    const m = text.match(re);
-    if (!m) continue;
-    let name = decodeHtmlEntities(m[1]).trim();
-    // Page titles look like "song.flac" or "song.flac - MediaFire".
-    name = name.replace(/\s*[-|]\s*MediaFire\s*$/i, '').trim();
-    if (name && /\.[a-z0-9]{2,5}$/i.test(name)) return name;
-  }
-  return null;
-}
-
 // Truncate a filename to at most maxChars, preserving the extension.
-// Original names from Mega/MediaFire/Content-Disposition can exceed
+// Original names from Content-Disposition can exceed
 // the 255-byte filesystem limit once the unique prefix is added;
 // without this the rename after a full download dies ENAMETOOLONG.
 function truncateFilename(filename, maxChars = 200) {
@@ -334,7 +284,7 @@ function unlinkQuiet(filePath) {
 }
 
 // Rename a downloaded placeholder file to the original filename the
-// source reported (Mega/MediaFire/Content-Disposition), keeping the
+// source reported (Content-Disposition), keeping the
 // unique prefix. Returns the new dest filename/path.
 function renameToDiscovered(targetDir, destPath, discoveredFilename, defaultExt) {
   let filename = path.basename(String(discoveredFilename).trim().replace(/\\/g, '/'));
@@ -357,8 +307,6 @@ function detectSource(rawUrl) {
   // Match on the parsed hostname, not a substring of the URL.
   const host = parseImportUrl(rawUrl).hostname.toLowerCase();
   if (host === 'drive.google.com' || host === 'docs.google.com') return 'gdrive';
-  if (host === 'mega.nz' || host === 'mega.co.nz') return 'mega';
-  if (host === 'mediafire.com' || host === 'www.mediafire.com') return 'mediafire';
   return 'direct';
 }
 
@@ -367,9 +315,6 @@ function detectSource(rawUrl) {
 function validateImportTarget(url, source, allowedExts) {
   if (source === 'gdrive' && !extractGDriveFileId(url)) {
     throw new Error('Invalid Google Drive URL');
-  }
-  if (source === 'mediafire' && !extractMediaFireKey(url)) {
-    throw new Error('Invalid MediaFire URL');
   }
   if (source === 'direct' && allowedExts && allowedExts.length) {
     const base = path.basename(decodeURIComponent(new URL(url).pathname));
@@ -475,58 +420,6 @@ async function downloadGDrive(fileId, destPath, onProgress, opts = {}) {
   throw new Error('Google Drive download failed. File mungkin private atau terlalu besar.');
 }
 
-// ─── Mega ───────────────────────────────────────────────────────────────────
-
-async function downloadMega(url, destPath, onProgress, opts = {}) {
-  const { File } = await import('megajs');
-  const file = File.fromURL(url);
-  await withIdleTimeout(file.loadAttributes(), opts.signal, resolveIdleTimeoutMs(opts));
-  throwIfAborted(opts.signal);
-  const total = file.size || 0;
-  const cap = opts.reservation ? opts.reservation.cap : effectiveCap(opts.maxBytes);
-  if (total > cap) throw capError(total, cap);
-  const stream = file.download();
-  await streamToFile(stream, destPath, total, onProgress, opts);
-  // file.name is the original name (with its real extension) — the
-  // caller renames the placeholder dest file to match.
-  return { filename: file.name || null };
-}
-
-// ─── MediaFire ──────────────────────────────────────────────────────────────
-
-function extractMediaFireKey(url) {
-  const m = url.match(/mediafire\.com\/(?:file|download|\?)\/([a-zA-Z0-9]+)/);
-  return m ? m[1] : null;
-}
-
-async function downloadMediaFire(fileKey, destPath, onProgress, opts = {}) {
-  const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
-  const pageUrl = `https://www.mediafire.com/file/${fileKey}`;
-  const page = await safeGet(pageUrl, {
-    timeout: resolveIdleTimeoutMs(opts), headers: { 'User-Agent': UA },
-    maxContentLength: 5 * 1024 * 1024, signal: opts.signal,
-  });
-  const html = String(page.data);
-  const pageFilename = parseMediaFireFilename(html);
-  const dm = html.match(/href="(https:\/\/download[^"]+mediafire\.com[^"]+)"/i)
-          || html.match(/id="downloadButton"[^>]*href="([^"]+)"/i);
-  if (!dm) throw new Error('MediaFire: download link not found. File mungkin private atau dihapus.');
-  const dlUrl = dm[1].replace(/&amp;/g, '&');
-  const dlHost = parseImportUrl(dlUrl).hostname.toLowerCase();
-  if (dlHost !== 'mediafire.com' && !dlHost.endsWith('.mediafire.com')) {
-    throw new Error('MediaFire: download link tidak valid.');
-  }
-  const r = await safeGet(dlUrl, {
-    responseType: 'stream', headers: { 'User-Agent': UA }, signal: opts.signal,
-    timeout: resolveIdleTimeoutMs(opts),
-  });
-  const total = parseInt(r.headers['content-length'] || '0', 10);
-  await streamToFile(r.data, destPath, total, onProgress, opts);
-  return {
-    filename: parseContentDispositionFilename(r.headers['content-disposition']) || pageFilename,
-  };
-}
-
 // ─── Direct URL ─────────────────────────────────────────────────────────────
 
 async function downloadDirect(url, destPath, onProgress, opts = {}) {
@@ -545,8 +438,6 @@ async function downloadDirect(url, destPath, onProgress, opts = {}) {
 
 async function downloadBySource(source, url, destPath, onProgress, opts) {
   if (source === 'gdrive') return downloadGDrive(extractGDriveFileId(url), destPath, onProgress, opts);
-  if (source === 'mega') return downloadMega(url, destPath, onProgress, opts);
-  if (source === 'mediafire') return downloadMediaFire(extractMediaFireKey(url), destPath, onProgress, opts);
   return downloadDirect(url, destPath, onProgress, opts);
 }
 
@@ -835,10 +726,6 @@ async function downloadFileToDir(rawUrl, targetDir, defaultExt = '.bin', options
       const fid = extractGDriveFileId(url);
       filename = await fetchGDriveFilename(fid, linked.signal, options.idleTimeoutMs)
         || `gdrive_${fid}${defaultExt}`;
-    } else if (source === 'mega') {
-      filename = `mega_${Date.now()}${defaultExt}`; // real name known after loadAttributes
-    } else if (source === 'mediafire') {
-      filename = `mediafire_${Date.now()}${defaultExt}`; // real name from page/header
     } else {
       const urlPath = new URL(url).pathname;
       filename = path.basename(decodeURIComponent(urlPath)) || `download_${Date.now()}${defaultExt}`;
@@ -858,9 +745,9 @@ async function downloadFileToDir(rawUrl, targetDir, defaultExt = '.bin', options
     // import. The catch below removes the downloaded file.
     throwIfAborted(linked.signal);
 
-    // Mega/MediaFire (and Content-Disposition) report the original
-    // name only during the download: adopt it, extension included,
-    // instead of keeping the placeholder .mp3/.jpg name.
+    // Content-Disposition can report the original name only during
+    // the download: adopt it, extension included, instead of keeping
+    // the placeholder .mp3/.jpg name.
     if (result && result.filename && result.filename !== filename) {
       const renamed = renameToDiscovered(targetDir, destPath, result.filename, defaultExt);
       filename = renamed.filename;
@@ -961,10 +848,6 @@ async function start(rawUrl, title, folderId = null) {
     if (source === 'gdrive') {
       const fid = extractGDriveFileId(url);
       filename = await fetchGDriveFilename(fid) || `gdrive_${fid}.mp4`;
-    } else if (source === 'mega') {
-      filename = `mega_${Date.now()}.mp4`; // real name known after loadAttributes
-    } else if (source === 'mediafire') {
-      filename = `mediafire_${Date.now()}.mp4`; // real name from page/header
     } else {
       const urlPath = new URL(url).pathname;
       filename = path.basename(decodeURIComponent(urlPath)) || `download_${Date.now()}.mp4`;
@@ -1025,7 +908,7 @@ async function start(rawUrl, title, folderId = null) {
       // probe, and the final DB update — not reported as 'done'.
       throwIfAborted(linked.signal);
 
-      // Adopt the original Mega/MediaFire filename + extension.
+      // Adopt the original filename + extension when reported.
       if (result && result.filename) {
         const discoveredExt = path.extname(result.filename).toLowerCase();
         if (discoveredExt && !VIDEO_EXTS.includes(discoveredExt)) {
@@ -1169,13 +1052,11 @@ module.exports = {
   // Exported for regression tests.
   streamToFile,
   parseContentDispositionFilename,
-  parseMediaFireFilename,
   effectiveCap,
   createReservation,
   sanitizeFilename,
   truncateFilename,
   isFatalDownloadError,
-  withIdleTimeout,
   resolveIdleTimeoutMs,
   _setDownloadFileToDirForTest: (fn) => { downloadFileToDirImpl = fn || null; },
 };

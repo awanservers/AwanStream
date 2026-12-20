@@ -57,6 +57,19 @@ ok('source detection matches hostname, not substring', () => {
   assert.throws(() => detectSource('http://127.0.0.1/video.mp4'));
 });
 
+ok('removed Mega/MediaFire import hosts are rejected, incl. subdomains', () => {
+  for (const u of [
+    'https://mega.nz/file/abc',
+    'https://mega.co.nz/file/abc',
+    'https://www.mediafire.com/file/abc/x.mp4/file',
+    'https://download1234.mediafire.com/abc/x.mp4',
+  ]) {
+    assert.throws(() => parseImportUrl(u), /tidak lagi didukung/, u);
+    assert.throws(() => detectSource(u), /tidak lagi didukung/, u);
+  }
+  assert.strictEqual(detectSource('https://example.com/video.mp4'), 'direct');
+});
+
 // --- 2. Chunk upload traversal ---------------------------------------------
 const chunkUpload = require('../src/chunkUpload');
 

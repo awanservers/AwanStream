@@ -29,7 +29,7 @@ Generate random hex 48 bytes, tulis ke `.env` sebagai `SESSION_SECRET`. Idempote
 Interaktif via stdin (`readline`). Tanya username (default `admin`) & password, hash dengan bcrypt, insert atau update row di tabel `users`. Jalankan ini sekali setelah install.
 
 ### `package.json`
-Scripts: `start`, `dev`, `generate-secret`, `reset-password`. 10 runtime deps (termasuk axios, megajs), no devDeps.
+Scripts: `start`, `dev`, `generate-secret`, `reset-password`. 10 runtime deps (termasuk axios), no devDeps.
 
 ### `.env.example`
 Template env: wajib hanya `SESSION_SECRET`; opsional `PORT` (default 8080), `TZ`, `TRUST_PROXY`, `YOUTUBE_*`.
@@ -101,13 +101,11 @@ URL import module. Pattern mirrors transcoder.js (Map jobs, progress). API publi
 - `start(url, title)` → `{jobId, videoId, source}` — detect source, insert DB row `status='downloading'`, download async
 - `getProgress(jobId)` → `{percent, downloaded, total, status, error}` atau null
 - `isRunning(jobId)` → boolean
-- `detectSource(url)` → `'gdrive'` | `'mega'` | `'mediafire'` | `'direct'`
+- `detectSource(url)` → `'gdrive'` | `'direct'`
 - `reconcileOnBoot()` — panggil dari `app.js`
 
 Source handlers:
 - **Google Drive:** extract file ID, fetch filename dari og:title, multi-URL fallback (drive.usercontent.google.com + drive.google.com/uc), cookie handling untuk large files
-- **Mega.nz:** `megajs` File.fromURL → loadAttributes → download stream
-- **MediaFire:** scrape page untuk download link, follow redirect
 - **Direct URL:** axios GET stream
 
 Behavior penting:

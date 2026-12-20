@@ -177,7 +177,7 @@ router.post('/folders/create', (req, res) => {
   res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'notice=Folder+audio+berhasil+dibuat');
 });
 
-// Import audio from URL (Google Drive, Mega, MediaFire, direct link).
+// Import audio from URL (Google Drive, direct link).
 // Runs as a background job (same 2 GB cap as upload, overall + idle
 // timeout, cancellable) so the request never hangs on a slow source.
 router.post('/import-url', (req, res) => {

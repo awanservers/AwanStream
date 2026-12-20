@@ -87,6 +87,16 @@ function parseImportUrl(raw) {
   if (net.isIP(host) && isPrivateIp(host)) {
     throw new Error('Alamat tujuan tidak diizinkan (IP privat/lokal).');
   }
+  // Import Mega/MediaFire dihapus (keputusan user): host-nya ditolak
+  // jelas di sini - termasuk subdomain unduhannya dan setiap hop
+  // redirect (safeGet memvalidasi ulang tiap hop lewat fungsi ini) -
+  // supaya URL lama tidak diam-diam terunduh sebagai direct link.
+  const removedImportHosts = ['mega.nz', 'mega.co.nz', 'mediafire.com'];
+  if (removedImportHosts.some((h) => host === h || host.endsWith('.' + h))) {
+    throw new Error(
+      'Import dari Mega/MediaFire tidak lagi didukung. ' +
+      'Gunakan link Google Drive atau direct link file.');
+  }
   return url;
 }
 
