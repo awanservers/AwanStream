@@ -436,7 +436,9 @@ async function refreshValidationIfStale({ force = false } = {}) {
  */
 function getStatus() {
   const accounts = getAccounts();
-  const valid = accounts.find((a) => a.validation_state === 'valid' && a.channel_id && !validationIsStale(a)) || null;
+  // Full-row check: a fresh 'valid' whose token no longer decrypts
+  // (secret rotated) is not a live connection either.
+  const valid = accounts.find((a) => isValidated(getAccount(a.id))) || null;
   if (!valid) {
     return {
       connected: false,

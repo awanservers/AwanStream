@@ -491,6 +491,12 @@ async function main() {
     const dX3 = await manager.disconnect(accX3);
     check('access-only token is revoked and row removed',
       dX3.ok && !manager.getAccount(accX3) && revoked.includes('access-X3'));
+    db.prepare("UPDATE youtube_accounts SET validation_state='valid', last_validated_at=CURRENT_TIMESTAMP WHERE id=?").run(accX1);
+    db.prepare("UPDATE youtube_accounts SET validation_state='invalid', last_validated_at=CURRENT_TIMESTAMP WHERE id IN (?, ?)").run(accA, accLast);
+    check('fresh valid but undecryptable token is not "connected"',
+      manager.getStatus().connected === false);
+    await manager.validateAccount(accA);
+    await manager.validateAccount(accLast);
     db.prepare('DELETE FROM youtube_accounts WHERE id IN (?, ?)').run(accX1, accX2);
 
     // ---------- minor: exchange DB failure revokes new token ----------
