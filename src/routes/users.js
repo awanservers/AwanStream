@@ -5,6 +5,7 @@ const bcrypt = require('bcryptjs');
 const { db } = require('../db');
 const { audit } = require('../audit');
 const { guardNumericParams } = require('../inputUtils');
+const { validatePostedFields } = require('../postedFields');
 
 const router = express.Router();
 // Path ids digit-only: /users/1e3/delete must not target user 1000.
@@ -161,6 +162,8 @@ router.post('/:id/delete', (req, res) => {
   const back = (msg, isError = false) =>
     res.redirect('/users?' + (isError ? 'error=' : 'notice=') + encodeURIComponent(msg));
 
+  const postedDel = validatePostedFields(db, req.body || {});
+  if (postedDel.error) return back(postedDel.error, true);
   if (targetId === req.session.userId) {
     return back('Tidak bisa hapus akun sendiri. Logout dulu kalau mau hapus, minta admin lain.', true);
   }

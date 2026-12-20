@@ -5,7 +5,8 @@ const multer = require('multer');
 const audioManager = require('../audioManager');
 const diskCheck = require('../diskCheck');
 const audioNormalizerService = require('../services/audioNormalizerService');
-const { safeRedirectPath, parsePathId, guardNumericParams } = require('../inputUtils');
+const { safeRedirectPath, parsePathId, guardNumericParams, parseIdList } = require('../inputUtils');
+const { validatePostedFields } = require('../postedFields');
 const { annotateUsage } = require('../usageCounts');
 const assetGuard = require('../assetGuard');
 
@@ -131,6 +132,13 @@ router.post('/folders/:id/delete', (req, res) => {
   const { db } = require('../db');
   const folderId = Number(req.params.id);
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/audio');
+  const postedDel = validatePostedFields(db, req.body || {});
+  if (postedDel.error) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: postedDel.error });
+    }
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedDel.error));
+  }
   const folder = db.prepare("SELECT id FROM folders WHERE id=? AND type='audio'").get(folderId);
   if (!folder) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
@@ -271,8 +279,13 @@ router.post('/upload', (req, res) => {
   }
   upload.single('audio')(req, res, (err) => {
     if (err) return res.redirect('/audio?error=' + encodeURIComponent(err.message));
-    if (!req.file) return res.redirect('/audio?error=No+file+uploaded');
     const { db } = require('../db');
+    const postedUp = validatePostedFields(db, req.body || {});
+    if (postedUp.error) {
+      if (req.file) { try { fs.unlinkSync(path.join(audioManager.audioDir, req.file.filename)); } catch (_) {} }
+      return res.redirect('/audio?error=' + encodeURIComponent(postedUp.error));
+    }
+    if (!req.file) return res.redirect('/audio?error=No+file+uploaded');
     const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'audio');
     if (folder.error) {
       try { fs.unlinkSync(path.join(audioManager.audioDir, req.file.filename)); } catch (_) {}
@@ -297,39 +310,43 @@ router.post('/upload', (req, res) => {
 });
 
 router.post('/bulk-delete', (req, res) => {
-  const ids = req.body.ids;
   const redirectTo = safeRedirectPath(req.body.redirect, '/audio');
-  
-  let idArray = [];
-  if (Array.isArray(ids)) {
-    idArray = ids.map(Number);
-  } else if (typeof ids === 'string') {
-    idArray = ids.split(',').map(Number);
-  }
-
-  if (idArray.length === 0) {
-    if (req.xhr || (req.headers.accept && req.headers.accept.indexOf('json') > -1)) {
-      return res.status(400).json({ ok: false, error: 'No audio selected' });
-    }
-    return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=No+audio+selected');
-  }
+  const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.indexOf('json') > -1);
+  const fail = (msg) => wantsJson
+    ? res.status(400).json({ ok: false, error: msg })
+    : res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(msg));
+  // Strict id list, rejected whole before any delete: map(Number)
+  // turned '1e3' into track 1000 and dropped junk tokens silently.
+  const posted = validatePostedFields(require('../db').db, req.body);
+  if (posted.error) return fail(posted.error);
+  const parsed = parseIdList(req.body.ids);
+  if (parsed.error) return fail('Daftar audio tidak valid. Tidak ada audio yang dihapus.');
+  if (parsed.ids.length === 0) return fail('No audio selected');
 
   let deletedCount = 0;
-  for (const id of idArray) {
+  for (const id of parsed.ids) {
     const result = audioManager.remove(id);
     if (result.ok) deletedCount++;
   }
+  // All-ghost selection is an error, not a "0 deleted" success.
+  if (deletedCount === 0) return fail('Audio tidak ditemukan. Tidak ada audio yang dihapus.');
 
-  if (req.xhr || (req.headers.accept && req.headers.accept.indexOf('json') > -1)) {
+  if (wantsJson) {
     return res.json({ ok: true, count: deletedCount });
   }
-
   res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'notice=' + encodeURIComponent(`${deletedCount} audio deleted`));
 });
 
 router.post('/:id/delete', (req, res) => {
-  const result = audioManager.remove(req.params.id);
   const redirectTo = safeRedirectPath(req.body.redirect, '/audio');
+  const postedDel = validatePostedFields(require('../db').db, req.body || {});
+  if (postedDel.error) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json')) || req.is('json')) {
+      return res.status(400).json({ ok: false, error: postedDel.error });
+    }
+    return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedDel.error));
+  }
+  const result = audioManager.remove(req.params.id);
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('json')) || req.is('json')) {
     if (!result.ok) return res.status(400).json({ ok: false, error: result.error });
     return res.json({ ok: true });
@@ -395,32 +412,30 @@ router.post('/:id/normalize', (req, res) => {
 });
 
 router.post('/bulk-normalize', (req, res) => {
-  const ids = req.body.ids;
   const redirectTo = safeRedirectPath(req.body.redirect, '/audio');
-  
-  let idArray = [];
-  if (Array.isArray(ids)) {
-    idArray = ids.map(Number);
-  } else if (typeof ids === 'string') {
-    idArray = ids.split(',').map(Number);
-  }
+  const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.indexOf('json') > -1);
+  const fail = (msg) => wantsJson
+    ? res.status(400).json({ ok: false, error: msg })
+    : res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(msg));
+  // Strict id list (see bulk-delete): '1e3' must not normalize 1000.
+  const posted = validatePostedFields(require('../db').db, req.body);
+  if (posted.error) return fail(posted.error);
+  const parsed = parseIdList(req.body.ids);
+  if (parsed.error) return fail('Daftar audio tidak valid. Tidak ada audio yang dinormalisasi.');
+  if (parsed.ids.length === 0) return fail('No audio selected');
 
-  if (idArray.length === 0) {
-    if (req.xhr || (req.headers.accept && req.headers.accept.indexOf('json') > -1)) {
-      return res.status(400).json({ ok: false, error: 'No audio selected' });
-    }
-    return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=No+audio+selected');
-  }
-
-  const count = audioNormalizerService.bulkNormalize(idArray, {
+  const count = audioNormalizerService.bulkNormalize(parsed.ids, {
     userId: getSessionUserId(req),
   });
-
-  if (req.xhr || (req.headers.accept && req.headers.accept.indexOf('json') > -1)) {
+  // Nothing started (all ghost / in use / processing) is an error,
+  // not a success notice.
+  if (count === 0) {
+    return fail('Tidak ada audio yang dinormalisasi (tidak ditemukan, sedang diproses, atau dipakai stream).');
+  }
+  if (wantsJson) {
     return res.json({ ok: true, count });
   }
-
-  res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'notice=' + encodeURIComponent(count > 0 ? `Normalization started for ${count} audio tracks (yang sedang diproses/dipakai stream dilewati).` : 'Tidak ada audio yang dinormalisasi (semua sedang diproses atau dipakai stream).'));
+  res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'notice=' + encodeURIComponent(`Normalization started for ${count} audio tracks (yang sedang diproses/dipakai stream dilewati).`));
 });
 
 // POST /audio/:id/analyze -> Start background loudness analysis (without normalising/transcoding)
@@ -453,6 +468,14 @@ router.get('/:id/status', (req, res) => {
 router.post('/:id/cancel', (req, res) => {
   const id = Number(req.params.id);
   const track = audioManager.get(id);
+  // Ghost track with no job: an error, not a "cancelled" success.
+  // An existing track with no running job stays idempotent.
+  if (!track && !audioNormalizerService.getJobStatus(id)) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(404).json({ ok: false, error: 'Audio tidak ditemukan' });
+    }
+    return res.redirect('/audio?error=' + encodeURIComponent('Audio tidak ditemukan'));
+  }
   const wasAnalyzing = track && track.status === 'analyzing';
 
   audioNormalizerService.cancelJob(id, {

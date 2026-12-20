@@ -630,6 +630,13 @@ router.post('/:id/delete', (req, res) => {
   if (posted.error) {
     return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
   }
+  // Delete is destructive, so playlist/rotation/list fields posted
+  // with it are validated too (unlike stop, a safe action): a junk
+  // rotation id must not ride along with a successful delete.
+  const refs = postedRefs(req);
+  if (refs.error) {
+    return res.redirect(back + '?error=' + encodeURIComponent(refs.error));
+  }
   if (!stream) {
     return res.redirect(back + '?error=' + encodeURIComponent('Stream tidak ditemukan'));
   }

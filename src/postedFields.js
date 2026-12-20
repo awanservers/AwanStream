@@ -17,15 +17,24 @@
 //   - booleans: 1/true/0/false/absent only (parseBooleanField);
 //   - enums: exactly one whitelist value, or absent/empty for the
 //     caller's default (parseEnumField) — never scalar first-wins.
-// Playlist/rotation group ids are validated separately by
-// playlistTypes.postedPlaylistRefs (type + ownership rules).
+// Playlist/rotation group ids are validated here too (via
+// playlistTypes.postedPlaylistRefs, type + ownership rules): round 5
+// found playlist POSTs and stream/schedule deletes calling only this
+// helper, so a ghost title_playlist_id / junk rotation id posted
+// alongside a settings save or a delete was swallowed behind success.
+// Id-list fields (video_ids/audio_ids/item_ids/ids), folder_id, the
+// numeric form fields (audio_volume/video_bitrate/keyframe_interval/
+// duration_hours), repeat_days and the schedule time/date fields are
+// strict for the same reason: a filled junk value must never become
+// a silent default or a dropped token.
 // Out of scope here: pola cepat/subset fields (mode_video,
 // mode_audio, subset_*) and free-text fields, which keep their
 // existing scalar handling.
 
 const {
-  parseOptionalId, parseBooleanField, parseEnumField,
+  parseOptionalId, parseBooleanField, parseEnumField, parseIdList,
 } = require('./inputUtils');
+const { postedPlaylistRefs } = require('./playlistTypes');
 
 // field -> [label, table, statusColumn|null, requiredStatus|null]
 const ID_FIELDS = [
@@ -79,6 +88,105 @@ const ENUM_FIELDS = [
 
 const PLAYLIST_TYPES = ['video', 'muxing', 'title', 'thumbnail'];
 
+// Id-list fields: every token strict (parseIdList — '1e3', null,
+// nested arrays, empty comma segments are junk, never dropped).
+// video_ids/audio_ids must also name real verified assets, even on
+// paths where the list is not applied (settings + video_ids=99999
+// used to save with a success notice). item_ids/ids are token-only:
+// their rows belong to whichever bulk endpoint received them, and a
+// stale id there is reported by that endpoint's honest count.
+const LIST_FIELDS = [
+  ['video_ids', 'Video', 'videos', "status IN ('ready', 'uploaded')"],
+  ['audio_ids', 'Audio', 'audio_tracks', "status = 'uploaded'"],
+  ['item_ids', 'Item', null, null],
+  ['ids', 'Item', null, null],
+];
+
+// Numeric form fields: absent/empty keeps the caller's default, a
+// filled value must be exactly in range — audio_volume=banana used
+// to be stored as the 0.3 default, keyframe_interval=banana as 2,
+// video_bitrate=banana as 4500k, all behind a success notice.
+// Repeated/array/object values are junk, never scalar first-wins,
+// and exponent/hex/sign text is not a form number.
+const DECIMAL_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
+const NUMERIC_FIELDS = [
+  // field, label, kind, min, max
+  ['audio_volume', 'Volume audio', 'decimal', 0, 10],
+  ['duration_hours', 'Durasi (jam)', 'decimal', null, 168],
+  ['keyframe_interval', 'Interval keyframe', 'integer', 1, 10],
+];
+
+function parseNumericField(v, kind, min, max) {
+  if (v === undefined || v === null || v === '') return { value: undefined };
+  let n;
+  if (typeof v === 'number') {
+    n = v;
+  } else if (typeof v === 'string') {
+    const s = v.trim();
+    if (s === '') return { value: undefined };
+    if (kind === 'integer' ? !/^\d+$/.test(s) : !DECIMAL_RE.test(s)) {
+      return { error: true };
+    }
+    n = Number(s);
+  } else {
+    return { error: true };
+  }
+  if (!Number.isFinite(n)) return { error: true };
+  if (kind === 'integer' && !Number.isInteger(n)) return { error: true };
+  // duration_hours must be > 0 (min is exclusive there, flagged by
+  // the caller passing min=null); other fields include their min.
+  if (min === null ? n <= 0 : n < min) return { error: true };
+  if (n > max) return { error: true };
+  return { value: n };
+}
+
+// repeat_days: absent/empty means "no day selection" (daily/once
+// forms post it empty); a filled value is comma-separated weekday
+// digits 0-6, each at most once. '1,banana,7' used to be stored as
+// "1" — the junk and out-of-range tokens silently dropped.
+function parseRepeatDaysField(v) {
+  if (v === undefined || v === null || v === '') return { value: undefined };
+  if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 6) {
+    return { value: String(v) };
+  }
+  if (typeof v !== 'string') return { error: true };
+  const s = v.trim();
+  if (s === '') return { value: undefined };
+  const tokens = s.split(',').map((t) => t.trim());
+  const seen = new Set();
+  for (const t of tokens) {
+    if (!/^[0-6]$/.test(t) || seen.has(t)) return { error: true };
+    seen.add(t);
+  }
+  return { value: tokens.join(',') };
+}
+
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+function isRealYmd(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return dt.getUTCFullYear() === +m[1]
+    && dt.getUTCMonth() === +m[2] - 1 && dt.getUTCDate() === +m[3];
+}
+function isRealLocalDateTime(s) {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (!m || !isRealYmd(m[1])) return false;
+  return +m[2] <= 23 && +m[3] <= 59 && (m[4] === undefined || +m[4] <= 59);
+}
+
+// Schedule time/date fields: absent/empty is the form's "not set";
+// a filled value must be a real HH:MM / YYYY-MM-DD / datetime-local
+// value, even on paths that do not apply it (duplicate/delete).
+const TIME_FIELDS = [
+  ['daily_time_start', 'Jam mulai harian', (s) => TIME_RE.test(s)],
+  ['daily_time_stop', 'Jam stop harian', (s) => TIME_RE.test(s)],
+  ['date_range_start', 'Tanggal mulai jadwal', isRealYmd],
+  ['date_range_end', 'Tanggal berakhir jadwal', isRealYmd],
+  ['start_at', 'Waktu mulai', isRealLocalDateTime],
+  ['stop_at', 'Waktu selesai', isRealLocalDateTime],
+];
+
 /**
  * Validate every known field present in `body`. Returns { error }
  * with a user-facing message, or { ids, booleans, enums } holding
@@ -88,6 +196,8 @@ const PLAYLIST_TYPES = ['video', 'muxing', 'title', 'thumbnail'];
  * (only meaningful on playlist create/edit/settings).
  * options.skip lists fields the caller validates itself with a
  * more specific message (e.g. pull-file's image_id file check).
+ * options.accessiblePlaylist(id), when given, is the caller's
+ * ownership check for playlist/rotation references.
  */
 function validatePostedFields(db, body, options) {
   const b = (body && typeof body === 'object' && !Array.isArray(body))
@@ -141,10 +251,126 @@ function validatePostedFields(db, body, options) {
     enums[field] = parsed.value;
   }
 
-  return { ids, booleans, enums };
+  // Playlist/rotation references (playlist_id, title_/thumbnail_/
+  // rotation_*_playlist_id): junk, ghost, wrong-type, or another
+  // admin's group rejects the whole post, applied or not.
+  const refs = postedPlaylistRefs(db, b,
+    options && options.accessiblePlaylist);
+  if (refs.error) return { error: refs.error };
+  Object.assign(ids, refs.ids);
+
+  // folder_id: empty/0/'null' is "unfiled" (assetGuard convention);
+  // anything filled must be a digit id naming a real folder. The
+  // type match stays with the endpoint that knows the asset type.
+  if (b.folder_id !== undefined && !skip.has('folder_id')) {
+    const raw = b.folder_id;
+    const blank = raw === null
+      || (typeof raw === 'string'
+        && (raw.trim() === '' || raw.trim().toLowerCase() === 'null'))
+      || raw === 0 || raw === '0';
+    if (!blank) {
+      const parsed = parseOptionalId(raw);
+      if (parsed.error || !parsed.id) {
+        return { error: 'Folder tidak valid: harus berupa id angka. '
+          + 'Tidak ada yang disimpan.' };
+      }
+      ids.folder_id = parsed.id;
+      if (!db.prepare('SELECT id FROM folders WHERE id=?').get(parsed.id)) {
+        return { error: 'Folder tidak ditemukan. Pilih folder yang ada '
+          + 'atau kosongkan pilihan itu. Tidak ada yang disimpan.' };
+      }
+    } else {
+      ids.folder_id = null;
+    }
+  }
+
+  // A bare body `id` (disconnect-style forms) must at least be a
+  // real id shape; which table it names is the endpoint's business.
+  if (b.id !== undefined && !skip.has('id')) {
+    const parsed = parseOptionalId(b.id);
+    if (parsed.error) {
+      return { error: 'Id tidak valid: harus berupa id angka. '
+        + 'Tidak ada yang disimpan.' };
+    }
+    ids.id = parsed.id;
+  }
+
+  const lists = {};
+  for (const [field, label, table, status] of LIST_FIELDS) {
+    if (b[field] === undefined || skip.has(field)) continue;
+    const parsed = parseIdList(b[field]);
+    if (parsed.error) {
+      return { error: `Daftar ${label} tidak valid. Tidak ada yang disimpan.` };
+    }
+    lists[field] = parsed.ids;
+    if (!table || parsed.ids.length === 0) continue;
+    const placeholders = parsed.ids.map(() => '?').join(',');
+    const existing = new Set(db.prepare(
+      `SELECT id FROM ${table} WHERE id IN (${placeholders}) AND ${status}`
+    ).all(...parsed.ids).map((r) => Number(r.id)));
+    const missing = parsed.ids.filter((id) => !existing.has(id));
+    if (missing.length > 0) {
+      return { error: `${label} tidak ditemukan atau belum terverifikasi `
+        + `(id: ${missing.join(', ')}). Tidak ada yang disimpan.` };
+    }
+  }
+
+  const numbers = {};
+  for (const [field, label, kind, min, max] of NUMERIC_FIELDS) {
+    if (b[field] === undefined || skip.has(field)) continue;
+    const parsed = parseNumericField(b[field], kind, min, max);
+    if (parsed.error) {
+      return { error: label + ' tidak valid. Tidak ada yang disimpan.' };
+    }
+    numbers[field] = parsed.value;
+  }
+  // video_bitrate keeps its stored shape (e.g. 4500k / 12M).
+  if (b.video_bitrate !== undefined && !skip.has('video_bitrate')) {
+    const raw = b.video_bitrate;
+    if (!(raw === null || raw === '')) {
+      if (typeof raw !== 'string' || !/^\d{3,6}[kM]$/.test(raw.trim())) {
+        return { error: 'Bitrate video tidak valid (contoh: 4500k). '
+          + 'Tidak ada yang disimpan.' };
+      }
+      numbers.video_bitrate = raw.trim();
+    }
+  }
+  // YouTube category id: 1-3 digits when filled.
+  if (b.category_id !== undefined && !skip.has('category_id')) {
+    const raw = b.category_id;
+    if (!(raw === null || raw === '')) {
+      const s = typeof raw === 'number' ? String(raw)
+        : typeof raw === 'string' ? raw.trim() : '';
+      if (!/^\d{1,3}$/.test(s)) {
+        return { error: 'Kategori YouTube tidak valid. Tidak ada yang disimpan.' };
+      }
+      numbers.category_id = s;
+    }
+  }
+
+  if (b.repeat_days !== undefined && !skip.has('repeat_days')) {
+    const parsed = parseRepeatDaysField(b.repeat_days);
+    if (parsed.error) {
+      return { error: 'Pilihan hari live tidak valid: harus hari 0-6 '
+        + 'tanpa pengulangan. Tidak ada yang disimpan.' };
+    }
+    numbers.repeat_days = parsed.value;
+  }
+
+  for (const [field, label, isValid] of TIME_FIELDS) {
+    if (b[field] === undefined || skip.has(field)) continue;
+    const raw = b[field];
+    if (raw === null || raw === '') continue;
+    if (typeof raw !== 'string' || !isValid(raw.trim())) {
+      return { error: label + ' tidak valid. Tidak ada yang disimpan.' };
+    }
+  }
+
+  return { ids, booleans, enums, lists, numbers };
 }
 
 module.exports = {
   validatePostedFields, ID_FIELDS, BOOLEAN_FIELDS, ENUM_FIELDS,
+  LIST_FIELDS, NUMERIC_FIELDS, parseNumericField, parseRepeatDaysField,
   YOUTUBE_CATEGORIES, PLAYLIST_TYPES,
 };

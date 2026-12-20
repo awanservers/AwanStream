@@ -74,12 +74,21 @@ guardNumericParams(router, ['id', 'titleId', 'itemId'], {
 });
 
 // Known form fields posted to a playlist path (shuffle/loop
-// booleans, type enum, video/audio/image id references) are
-// validated even where they are not applied, so junk/ghost values
-// are never silently swallowed behind a success notice.
-function postedFieldError(body, skip) {
-  const checked = validatePostedFields(db, body || {},
-    { includeType: true, skip });
+// booleans, type enum, video/audio/image id references, playlist/
+// rotation group references, id lists, folder_id, numeric fields)
+// are validated even where they are not applied, so junk/ghost
+// values are never silently swallowed behind a success notice.
+// Round 5: settings + title_playlist_id=99999, create +
+// playlist_id=99999, delete + junk rotation id and add-title +
+// item_ids=1e3/folder_id=99999 all used to succeed because only
+// the boolean/enum/id subset was checked here.
+function postedFieldError(body, skip, req) {
+  const checked = validatePostedFields(db, body || {}, {
+    includeType: true,
+    skip,
+    accessiblePlaylist: req
+      ? (id) => getAccessiblePlaylist(req, id) !== null : undefined,
+  });
   return checked.error ? checked : null;
 }
 
@@ -351,7 +360,10 @@ router.post('/', (req, res) => {
   // Type is an enum: one whitelist value exactly. type[x]=title
   // (object) or a repeated type (array, valid-first) is an error,
   // never dropped to the 'video' default / first value.
-  const posted = validatePostedFields(db, req.body, { includeType: true });
+  const posted = validatePostedFields(db, req.body, {
+    includeType: true,
+    accessiblePlaylist: (id) => getAccessiblePlaylist(req, id) !== null,
+  });
   const type = (posted.enums && posted.enums.type) || 'video';
   const fail = (errMsg, backType) => {
     if (wantsJson) return res.status(400).json({ ok: false, error: errMsg });
@@ -506,7 +518,10 @@ function handleEditPlaylist(req, res) {
   };
   // Known fields (type enum, shuffle/loop, id references) strict:
   // type[x]=... or a repeated type must not be dropped/first-wins.
-  const posted = validatePostedFields(db, req.body, { includeType: true });
+  const posted = validatePostedFields(db, req.body, {
+    includeType: true,
+    accessiblePlaylist: (id) => getAccessiblePlaylist(req, id) !== null,
+  });
   if (posted.error) return fail(posted.error);
   // Type is fixed at creation; an edit may repeat it, never change it.
   const postedType = posted.enums.type;
@@ -612,7 +627,10 @@ router.post('/:id/sync', express.json(), (req, res) => {
   const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body))
     ? req.body : null;
   if (!body) return fail('Data sync tidak valid');
-  const postedSync = validatePostedFields(db, body, { includeType: true });
+  const postedSync = validatePostedFields(db, body, {
+    includeType: true,
+    accessiblePlaylist: (id) => getAccessiblePlaylist(req, id) !== null,
+  });
   if (postedSync.error) return fail(postedSync.error);
   if (playlist.type !== 'video' && playlist.type !== 'muxing') {
     return fail(playlist.type === 'title'
@@ -676,7 +694,7 @@ router.post('/:id/sync', express.json(), (req, res) => {
 });
 
 router.post('/:id/add-video', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
+  const fieldErr = postedFieldError(req.body, null, req);
   if (fieldErr) {
     return res.redirect('/playlists?error=' + encodeURIComponent(fieldErr.error));
   }
@@ -707,7 +725,7 @@ router.post('/:id/add-video', (req, res) => {
 });
 
 router.post('/:id/move-up/:itemId', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
+  const fieldErr = postedFieldError(req.body, null, req);
   if (fieldErr) return res.redirect('/playlists?error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   const itemId = Number(req.params.itemId);
@@ -720,7 +738,11 @@ router.post('/:id/move-up/:itemId', (req, res) => {
   if (idx < 0) {
     return res.redirect(`/playlists/${playlistId}?error=` + encodeURIComponent('Item playlist tidak ditemukan'));
   }
-  if (idx > 0) {
+  if (idx === 0) {
+    return res.redirect(`/playlists/${playlistId}?error=` + encodeURIComponent(
+      'Item sudah paling atas, tidak bisa dipindah lagi'));
+  }
+  {
     const swapTx = db.transaction(() => {
       const temp = items[idx - 1];
       items[idx - 1] = items[idx];
@@ -734,7 +756,7 @@ router.post('/:id/move-up/:itemId', (req, res) => {
 });
 
 router.post('/:id/move-down/:itemId', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
+  const fieldErr = postedFieldError(req.body, null, req);
   if (fieldErr) return res.redirect('/playlists?error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   const itemId = Number(req.params.itemId);
@@ -747,7 +769,11 @@ router.post('/:id/move-down/:itemId', (req, res) => {
   if (idx < 0) {
     return res.redirect(`/playlists/${playlistId}?error=` + encodeURIComponent('Item playlist tidak ditemukan'));
   }
-  if (idx < items.length - 1) {
+  if (idx === items.length - 1) {
+    return res.redirect(`/playlists/${playlistId}?error=` + encodeURIComponent(
+      'Item sudah paling bawah, tidak bisa dipindah lagi'));
+  }
+  {
     const swapTx = db.transaction(() => {
       const temp = items[idx + 1];
       items[idx + 1] = items[idx];
@@ -769,7 +795,10 @@ router.post('/:id/settings', (req, res) => {
   const back0 = refererPath(req, '/playlists');
   const failSettings = (errMsg) => res.redirect(
     back0 + (back0.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(errMsg));
-  const posted = validatePostedFields(db, req.body, { includeType: true });
+  const posted = validatePostedFields(db, req.body, {
+    includeType: true,
+    accessiblePlaylist: (id) => getAccessiblePlaylist(req, id) !== null,
+  });
   if (posted.error) return failSettings(posted.error);
   // Type is fixed at creation; settings may repeat it, never change
   // it. type[x]=video / repeated type is an enum error above, not
@@ -796,7 +825,7 @@ router.post('/:id/settings', (req, res) => {
 });
 
 router.post('/:id/remove-item/:itemId', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
+  const fieldErr = postedFieldError(req.body, null, req);
   if (fieldErr) return res.redirect('/playlists?error=' + encodeURIComponent(fieldErr.error));
   const playlist = getPlaylistOfType(req, req.params.id, ['video', 'muxing']);
   if (!playlist) {
@@ -821,7 +850,7 @@ router.post('/:id/remove-item/:itemId', (req, res) => {
 });
 
 router.post('/:id/delete', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
+  const fieldErr = postedFieldError(req.body, null, req);
   if (fieldErr) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
       return res.status(400).json({ ok: false, error: fieldErr.error });
@@ -878,7 +907,7 @@ router.post('/:id/delete', (req, res) => {
 
 // ── Title Playlist Endpoints ──
 router.post('/:id/titles', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
+  const fieldErr = postedFieldError(req.body, null, req);
   if (fieldErr) return res.redirect('/playlists?type=title&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['title'])) {
@@ -910,7 +939,7 @@ router.post('/:id/titles', (req, res) => {
 });
 
 router.post('/:id/titles/:titleId/edit', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
+  const fieldErr = postedFieldError(req.body, null, req);
   if (fieldErr) return res.redirect('/playlists?type=title&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['title'])) {
@@ -945,7 +974,7 @@ router.post('/:id/titles/:titleId/edit', (req, res) => {
 });
 
 router.post('/:id/titles/:titleId/delete', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
+  const fieldErr = postedFieldError(req.body, null, req);
   if (fieldErr) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
       return res.status(400).json({ ok: false, error: fieldErr.error });
@@ -979,7 +1008,7 @@ router.post('/:id/titles/:titleId/delete', (req, res) => {
 // notice claimed more deletions than happened — and '1e3' really
 // deleted title id 1000. The notice counts actual deleted rows.
 router.post('/:id/titles/bulk-delete', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
+  const fieldErr = postedFieldError(req.body, null, req);
   if (fieldErr) return res.redirect('/playlists?type=title&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['title'])) {
@@ -1021,7 +1050,7 @@ router.post('/:id/titles/import', (req, res) => {
   if (uploadErr) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(uploadErr.message || 'Gagal mengupload file'));
   }
-  const importFieldErr = postedFieldError(req.body);
+  const importFieldErr = postedFieldError(req.body, null, req);
   if (importFieldErr) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(importFieldErr.error));
   }
@@ -1122,7 +1151,7 @@ router.get('/:id/titles/export', (req, res) => {
 
 // ── Thumbnail Playlist Endpoints ──
 router.post('/:id/thumbnails/pull-folder', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
+  const fieldErr = postedFieldError(req.body, null, req);
   if (fieldErr) return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['thumbnail'])) {
@@ -1154,7 +1183,7 @@ router.post('/:id/thumbnails/pull-folder', (req, res) => {
 
 router.post('/:id/thumbnails/pull-file', (req, res) => {
   // image_id is validated below with the file-on-server check.
-  const fieldErr = postedFieldError(req.body, ['image_id']);
+  const fieldErr = postedFieldError(req.body, ['image_id'], req);
   if (fieldErr) return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['thumbnail'])) {
@@ -1181,8 +1210,6 @@ router.post('/:id/thumbnails/pull-file', (req, res) => {
 });
 
 router.post('/:id/thumbnails/upload', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
-  if (fieldErr) return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['thumbnail'])) {
     return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(
@@ -1198,6 +1225,13 @@ router.post('/:id/thumbnails/upload', (req, res) => {
   imageUpload.single('file')(req, res, async (uploadErr) => {
   if (uploadErr) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent(uploadErr.message || 'Gagal mengupload gambar'));
+  }
+  // Field check AFTER multer: before it, req.body is still empty for
+  // multipart posts, so junk/ghost fields rode along unchecked.
+  const fieldErr = postedFieldError(req.body, null, req);
+  if (fieldErr) {
+    if (req.file) { try { fs.unlinkSync(req.file.path); } catch (_) {} }
+    return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent(fieldErr.error));
   }
   if (!req.file) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('Pilih file gambar untuk diupload'));
@@ -1236,7 +1270,7 @@ router.post('/:id/thumbnails/upload', (req, res) => {
 });
 
 router.post('/:id/thumbnails/:itemId/delete', (req, res) => {
-  const fieldErr = postedFieldError(req.body);
+  const fieldErr = postedFieldError(req.body, null, req);
   if (fieldErr) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
       return res.status(400).json({ ok: false, error: fieldErr.error });

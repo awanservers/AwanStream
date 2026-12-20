@@ -6,6 +6,7 @@ const youtubeUploader = require('../youtubeUploader');
 const multer = require('multer');
 const { db } = require('../db');
 const { guardNumericParams, parseOptionalId } = require('../inputUtils');
+const { validatePostedFields } = require('../postedFields');
 
 // The upload modal historically sent FormData (multipart) while the app
 // only parsed urlencoded bodies, so title/privacy/category silently
@@ -135,13 +136,25 @@ router.post('/validate/:id', async (req, res) => {
 
 router.post('/disconnect/:id?', async (req, res) => {
   let targetId = req.params.id || null;
-  if (!targetId && req.body && req.body.id !== undefined && req.body.id !== '') {
+  // A body id is validated even when the path already names the
+  // channel: id=banana (or a different id) posted alongside used to
+  // be ignored while the disconnect reported success. A ghost id
+  // that matches the path stays idempotent ("Sudah terputus").
+  if (req.body && req.body.id !== undefined && req.body.id !== '') {
     const parsed = parseOptionalId(req.body.id);
-    if (parsed.error) {
+    if (parsed.error || !parsed.id) {
       return res.redirect('/youtube?error=' + encodeURIComponent(
         'Channel YouTube tidak valid: harus berupa id angka'));
     }
+    if (targetId && Number(targetId) !== parsed.id) {
+      return res.redirect('/youtube?error=' + encodeURIComponent(
+        'Channel YouTube tidak cocok antara alamat dan form. Tidak ada yang diputuskan.'));
+    }
     targetId = parsed.id;
+  }
+  const posted = validatePostedFields(db, req.body || {}, { skip: ['id'] });
+  if (posted.error) {
+    return res.redirect('/youtube?error=' + encodeURIComponent(posted.error));
   }
   audit(req, 'youtube.disconnect', 'id=' + (targetId || 'all'));
   try {
@@ -169,6 +182,10 @@ router.post('/disconnect/:id?', async (req, res) => {
 
 // Template management
 router.post('/templates', (req, res) => {
+  const postedTpl = validatePostedFields(db, req.body || {});
+  if (postedTpl.error) {
+    return res.redirect('/youtube?error=' + encodeURIComponent(postedTpl.error));
+  }
   try {
     const { title, description, tags, category_id, privacy, is_ai_content } = req.body;
     if (!title || !title.trim()) {
@@ -196,6 +213,10 @@ router.post('/templates', (req, res) => {
 });
 
 router.post('/templates/:id/delete', (req, res) => {
+  const postedTplDel = validatePostedFields(db, req.body || {});
+  if (postedTplDel.error) {
+    return res.redirect('/youtube?error=' + encodeURIComponent(postedTplDel.error));
+  }
   try {
     const deleted = db.prepare('DELETE FROM youtube_templates WHERE id=?').run(req.params.id);
     if (deleted.changes === 0) {
@@ -215,6 +236,8 @@ router.post('/upload/:videoId', parseFieldsIfMultipart, async (req, res) => {
   audit(req, 'youtube.upload', 'videoId=' + videoId + ' accountId=' + (body.account_id || '-'));
   const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json');
   try {
+    const postedUpload = validatePostedFields(db, body);
+    if (postedUpload.error) throw new Error(postedUpload.error);
     for (const field of ['account_id', 'template_id']) {
       if (body[field] !== undefined && body[field] !== ''
           && parseOptionalId(body[field]).error) {

@@ -1,6 +1,7 @@
 const express = require('express');
 const { db } = require('../db');
 const { guardNumericParams } = require('../inputUtils');
+const { validatePostedFields } = require('../postedFields');
 
 const router = express.Router();
 // Path ids digit-only: /history/1e3/delete must not delete entry 1000.
@@ -20,6 +21,10 @@ router.get('/', (req, res) => {
 });
 
 router.post('/:id/delete', (req, res) => {
+  const postedDel = validatePostedFields(db, req.body || {});
+  if (postedDel.error) {
+    return res.redirect('/history?error=' + encodeURIComponent(postedDel.error));
+  }
   const deleted = db.prepare('DELETE FROM stream_history WHERE id=?').run(Number(req.params.id));
   if (deleted.changes === 0) {
     return res.redirect('/history?error=' + encodeURIComponent('Riwayat tidak ditemukan'));
@@ -28,6 +33,10 @@ router.post('/:id/delete', (req, res) => {
 });
 
 router.post('/clear', (req, res) => {
+  const postedDel = validatePostedFields(db, req.body || {});
+  if (postedDel.error) {
+    return res.redirect('/history?error=' + encodeURIComponent(postedDel.error));
+  }
   db.prepare('DELETE FROM stream_history').run();
   res.redirect('/history?notice=History+cleared');
 });

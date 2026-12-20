@@ -9,7 +9,7 @@ const youtubeManager = require('../youtubeManager');
 const {
   scalar, parseOptionalId, parseBooleanField, parseEnumField, guardNumericParams,
 } = require('../inputUtils');
-const { validatePostedFields } = require('../postedFields');
+const { validatePostedFields, parseRepeatDaysField, parseNumericField } = require('../postedFields');
 const { toClientStream } = require('../streamKeyMask');
 const { encryptSecret, decryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl } = require('../rtmpUrl');
@@ -145,12 +145,17 @@ function parseScheduleTiming(body, tz, now = new Date()) {
   let dailyTimeStop = null;
   let durationHours = null;
   if (modeDuration === 'duration') {
-    const raw = scalar(body.duration_hours);
-    if (!raw) return { error: 'Durasi (jam) harus diisi' };
-    durationHours = Number(raw);
-    if (!Number.isFinite(durationHours) || durationHours <= 0) {
+    if (body.duration_hours === undefined || body.duration_hours === null
+        || body.duration_hours === '') {
+      return { error: 'Durasi (jam) harus diisi' };
+    }
+    // Strict decimal: '1e2'/repeated/object duration is junk, never
+    // Number()/scalar-coerced into a stored value.
+    const durField = parseNumericField(body.duration_hours, 'decimal', null, MAX_DURATION_HOURS);
+    if (durField.error || durField.value === undefined) {
       return { error: 'Durasi harus lebih dari 0 jam' };
     }
+    durationHours = durField.value;
     if (durationHours > MAX_DURATION_HOURS) {
       return { error: `Durasi maksimal ${MAX_DURATION_HOURS} jam (${MAX_DURATION_HOURS / 24} hari)` };
     }
@@ -162,9 +167,13 @@ function parseScheduleTiming(body, tz, now = new Date()) {
     if (!isValidTime(dailyTimeStop)) return { error: 'Format jam stop tidak valid (HH:MM)' };
   }
 
-  const repeatDaysList = [...new Set(
-    scalar(body.repeat_days).split(',').map((d) => d.trim()).filter((d) => /^[0-6]$/.test(d))
-  )];
+  // Strict: junk/out-of-range/repeated day tokens reject the whole
+  // timing ('1,banana,7' used to be stored as "1").
+  const repeatField = parseRepeatDaysField(body.repeat_days);
+  if (repeatField.error) {
+    return { error: 'Pilihan hari live tidak valid: harus hari 0-6 tanpa pengulangan' };
+  }
+  const repeatDaysList = repeatField.value ? repeatField.value.split(',') : [];
   if (sType === 'days' && repeatDaysList.length === 0) {
     return { error: 'Pilih minimal satu hari live' };
   }
@@ -857,6 +866,12 @@ router.post('/:id/delete', (req, res) => {
   const posted = validatePostedFields(db, req.body);
   if (posted.error) {
     return res.redirect('/schedules?error=' + encodeURIComponent(posted.error));
+  }
+  // Delete is destructive, so playlist/rotation/list fields posted
+  // with it are validated too (unlike cancel/pause, safe actions).
+  const refs = postedRefs(req);
+  if (refs.error) {
+    return res.redirect('/schedules?error=' + encodeURIComponent(refs.error));
   }
   const sch = db.prepare('SELECT * FROM schedules WHERE id=?').get(req.params.id);
   if (!sch) return res.redirect('/schedules?error=Jadwal+tidak+ditemukan');

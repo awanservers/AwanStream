@@ -39,6 +39,13 @@
 //     dropped (playlist_mode[x]=acak stored NULL, repeated type),
 //     and ghost ids got success notices (title/thumbnail/item/
 //     stream delete+edit of 99999)
+//   - reviewer round 5: body ids bulk audio/images still map(Number)
+//     ('1e3' deleted id 1000, all-ghost bulk = 0-success), playlist
+//     refs/list fields swallowed on playlist POSTs and stream/
+//     schedule deletes, thumbnails/upload field check ran before
+//     multer (dead), repeat_days junk tokens dropped, numeric form
+//     junk stored as defaults, move-edge silent no-op, audio cancel
+//     ghost success, YouTube disconnect body id ignored
 //
 //   node scripts/test-playlist-title-majors.js
 //
@@ -1709,6 +1716,296 @@ async function main() {
   r = await post('/videos/folders/99999/delete-videos', []);
   check('delete-videos ghost folder is an error', /error=/.test(r.location),
     r.location);
+
+  console.log('\n[25] Round 5: bulk ids strict, id 1000 survives 1e3');
+  const audio1000 = () => !!db.prepare('SELECT id FROM audio_tracks WHERE id=1000').get();
+  const image1000 = () => !!db.prepare('SELECT id FROM images WHERE id=1000').get();
+  check('fixtures audio/image 1000 exist', audio1000() && image1000());
+  r = await post('/audio/bulk-delete', [['ids', '1e3']]);
+  check("audio bulk-delete ids=1e3 rejected, audio 1000 intact",
+    /error=/.test(r.location) && audio1000(), r.location);
+  r = await post('/audio/bulk-delete', [['ids', A2], ['ids', 'banana']]);
+  check('audio bulk-delete junk token rejects whole list, valid id intact',
+    /error=/.test(r.location)
+    && !!db.prepare('SELECT id FROM audio_tracks WHERE id=?').get(A2), r.location);
+  r = await post('/audio/bulk-normalize', [['ids', '1e3']]);
+  check("audio bulk-normalize ids=1e3 rejected, audio 1000 untouched",
+    /error=/.test(r.location) && audio1000()
+    && db.prepare('SELECT status FROM audio_tracks WHERE id=1000').get().status === 'uploaded',
+    r.location);
+  r = await post('/images/bulk-delete', [['ids', '1e3']]);
+  check("images bulk-delete ids=1e3 rejected, image 1000 intact",
+    /error=/.test(r.location) && image1000(), r.location);
+  r = await post('/audio/bulk-delete', [['ids', '99999']]);
+  check('audio bulk-delete all-ghost is error, not 0-success',
+    /error=/.test(r.location), r.location);
+  r = await post('/images/bulk-delete', [['ids', '99999']]);
+  check('images bulk-delete all-ghost is error, not 0-success',
+    /error=/.test(r.location), r.location);
+  r = await post('/audio/bulk-normalize', [['ids', '99999']]);
+  check('audio bulk-normalize all-ghost is error, not success notice',
+    /error=/.test(r.location), r.location);
+  r = await post('/audio/99999/cancel', []);
+  check('audio cancel ghost track is error',
+    /error=/.test(r.location), r.location);
+  r = await post('/audio/' + A1 + '/cancel', []);
+  check('audio cancel existing track without job stays idempotent notice',
+    /notice=/.test(r.location), r.location);
+
+  console.log('\n[26] Round 5: playlist refs + list fields on every playlist POST');
+  const plNameBefore = db.prepare('SELECT name, shuffle FROM playlists WHERE id=?').get(PLV);
+  r = await post('/playlists/' + PLV + '/settings',
+    [['name', 'Nama Junk Ref'], ['title_playlist_id', '99999'],
+     ['loop_playlist', '1'], ['shuffle', '0']]);
+  check('settings + ghost title_playlist_id rejected, name unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT name FROM playlists WHERE id=?').get(PLV).name === plNameBefore.name,
+    r.location);
+  r = await post('/playlists/' + PLV + '/settings',
+    [['video_ids', '1e3'], ['loop_playlist', '1'], ['shuffle', '0']]);
+  check('settings + video_ids=1e3 rejected', /error=/.test(r.location), r.location);
+  r = await post('/playlists/' + PLV + '/settings',
+    [['video_ids', '99999'], ['loop_playlist', '1'], ['shuffle', '0']]);
+  check('settings + ghost video_ids rejected', /error=/.test(r.location), r.location);
+  r = await post('/playlists',
+    [['name', 'Create Junk Ref'], ['type', 'video'], ['playlist_id', '99999']]);
+  check('create + ghost playlist_id rejected, nothing created',
+    /error=/.test(r.location) && !plByName('Create Junk Ref'), r.location);
+  r = await post('/playlists',
+    [['name', 'Create Junk Rotation'], ['type', 'title'],
+     ['rotation_title_playlist_id', 'banana']]);
+  check('create + junk rotation id rejected, nothing created',
+    /error=/.test(r.location) && !plByName('Create Junk Rotation'), r.location);
+  const delPl = mkPlaylist('Grup Hapus Junk', 'title');
+  r = await post('/playlists/' + delPl + '/delete',
+    [['rotation_thumbnail_playlist_id', 'banana']]);
+  check('playlist delete + junk rotation rejected, playlist intact',
+    /error=/.test(r.location) && !!plByName('Grup Hapus Junk'), r.location);
+  r = await post('/playlists/' + delPl + '/delete', []);
+  check('playlist delete clean still works',
+    /notice=/.test(r.location) && !plByName('Grup Hapus Junk'), r.location);
+  const titlesBeforeR5 = titleRows(TITLE).length;
+  r = await post('/playlists/' + TITLE + '/titles',
+    [['title', 'Judul Junk List'], ['item_ids', '1e3'], ['folder_id', '99999']]);
+  check('add title + item_ids=1e3 & ghost folder_id rejected, no title',
+    /error=/.test(r.location) && titleRows(TITLE).length === titlesBeforeR5,
+    r.location);
+  r = await post('/playlists/' + TITLE + '/titles',
+    [['title', 'Judul Folder Hantu'], ['folder_id', '99999']]);
+  check('add title + ghost folder_id alone rejected',
+    /error=/.test(r.location) && titleRows(TITLE).length === titlesBeforeR5,
+    r.location);
+  r = await post('/playlists/' + PLV + '/add-video',
+    [['video_id', V2], ['thumbnail_playlist_id', '99999']]);
+  check('add-video + ghost thumbnail group rejected',
+    /error=/.test(r.location), r.location);
+  j = await postJson('/playlists/' + PLV + '/sync',
+    { video_ids: [V1], title_playlist_id: 99999 });
+  check('sync + ghost title group rejected', j.status === 400, j.text);
+  j = await postJson('/playlists/' + PLV + '/edit',
+    { name: 'PL Video', audio_ids: ['1e3'] });
+  check('edit + audio_ids junk token rejected', j.status === 400, j.text);
+
+  console.log('\n[27] Round 5: stream/schedule delete validates refs, stop/cancel stay safe');
+  const delStreamId = Number(db.prepare(`INSERT INTO streams
+    (name, video_id, platform, rtmp_url, stream_key)
+    VALUES ('Stream Hapus Junk', ?, 'custom', 'rtmp://host.example/live', 'k')`)
+    .run(V1).lastInsertRowid);
+  r = await post('/streams/' + delStreamId + '/delete',
+    [['rotation_title_playlist_id', 'banana']]);
+  check('stream delete + junk rotation rejected, stream intact',
+    /error=/.test(r.location)
+    && !!db.prepare('SELECT id FROM streams WHERE id=?').get(delStreamId),
+    r.location);
+  r = await post('/streams/' + delStreamId + '/delete',
+    [['video_ids', '1e3']]);
+  check('stream delete + video_ids=1e3 rejected, stream intact',
+    /error=/.test(r.location)
+    && !!db.prepare('SELECT id FROM streams WHERE id=?').get(delStreamId),
+    r.location);
+  r = await post('/streams/' + delStreamId + '/stop',
+    [['rotation_title_playlist_id', 'banana'], ['shuffle', 'banana']]);
+  check('stream stop with junk fields still allowed (safe action)',
+    /notice=/.test(r.location), r.location);
+  r = await post('/streams/' + delStreamId + '/delete', []);
+  check('stream delete clean still works',
+    /notice=/.test(r.location)
+    && !db.prepare('SELECT id FROM streams WHERE id=?').get(delStreamId),
+    r.location);
+  const delSchedStream = Number(db.prepare(`INSERT INTO streams
+    (name, video_id, platform, rtmp_url, stream_key)
+    VALUES ('Stream Jadwal Hapus', ?, 'custom', 'rtmp://host.example/live', 'k')`)
+    .run(V1).lastInsertRowid);
+  const delSchedId = Number(db.prepare(`INSERT INTO schedules
+    (stream_id, start_at, stop_at, status, schedule_type, paused)
+    VALUES (?, '2099-01-01T03:00:00.000Z', '2099-01-01T05:00:00.000Z',
+            'cancelled', 'once', 1)`).run(delSchedStream).lastInsertRowid);
+  r = await post('/schedules/' + delSchedId + '/delete',
+    [['title_playlist_id', '99999']]);
+  check('schedule delete + ghost title group rejected, schedule intact',
+    /error=/.test(r.location)
+    && !!db.prepare('SELECT id FROM schedules WHERE id=?').get(delSchedId),
+    r.location);
+  r = await post('/schedules/' + delSchedId + '/cancel',
+    [['title_playlist_id', '99999'], ['shuffle', 'banana']]);
+  check('schedule cancel with junk fields still allowed (safe action)',
+    /notice=/.test(r.location), r.location);
+  r = await post('/schedules/' + delSchedId + '/delete', []);
+  check('schedule delete clean still works',
+    /notice=/.test(r.location)
+    && !db.prepare('SELECT id FROM schedules WHERE id=?').get(delSchedId),
+    r.location);
+
+  console.log('\n[28] Round 5: thumbnails/upload field check runs after multer');
+  // Disk guard is not under test here; the /tmp worktree tmpfs is
+  // smaller than its 1 GB buffer and would mask the field check.
+  const diskCheck = require(path.join(ROOT, 'src', 'diskCheck'));
+  const realEnsureSpace = diskCheck.ensureSpace;
+  diskCheck.ensureSpace = () => {};
+  const thumbItemsBefore = db.prepare(
+    'SELECT COUNT(*) c FROM playlist_thumbnail_items WHERE playlist_id=?')
+    .get(THUMB).c;
+  const imagesBefore = db.prepare('SELECT COUNT(*) c FROM images').get().c;
+  // Minimal valid 1x1 PNG.
+  const png = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489'
+    + '0000000a49444154789c6360000000020001e221bc330000000049454e44ae426082',
+    'hex');
+  const uploadThumb = async (extra) => {
+    const fd = new FormData();
+    fd.append('file', new Blob([png], { type: 'image/png' }), 'r5-thumb.png');
+    for (const [k, v] of extra) fd.append(k, v);
+    const resp = await fetch(base + '/playlists/' + THUMB + '/thumbnails/upload', {
+      method: 'POST', redirect: 'manual',
+      headers: { cookie, 'x-csrf-token': csrfToken }, body: fd,
+    });
+    await resp.text();
+    return { status: resp.status, location: resp.headers.get('location') || '' };
+  };
+  r = await uploadThumb([['title_playlist_id', '99999']]);
+  check('thumbnails/upload + ghost title group rejected, nothing stored',
+    /error=/.test(r.location)
+    && decodeURIComponent(r.location).includes('Grup judul')
+    && db.prepare('SELECT COUNT(*) c FROM images').get().c === imagesBefore
+    && db.prepare('SELECT COUNT(*) c FROM playlist_thumbnail_items WHERE playlist_id=?')
+      .get(THUMB).c === thumbItemsBefore, r.location);
+  r = await uploadThumb([['video_ids', '1e3']]);
+  check('thumbnails/upload + video_ids=1e3 rejected, nothing stored',
+    /error=/.test(r.location)
+    && decodeURIComponent(r.location).includes('Daftar Video tidak valid')
+    && db.prepare('SELECT COUNT(*) c FROM images').get().c === imagesBefore,
+    r.location);
+  r = await uploadThumb([]);
+  check('thumbnails/upload clean still works',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT COUNT(*) c FROM playlist_thumbnail_items WHERE playlist_id=?')
+      .get(THUMB).c === thumbItemsBefore + 1, r.location);
+  diskCheck.ensureSpace = realEnsureSpace;
+
+  console.log('\n[29] Round 5: repeat_days + numeric form fields strict');
+  const schedTiming = [
+    ['schedule_type', 'days'], ['daily_time_start', '10:00'],
+    ['mode_duration', 'fixed'], ['daily_time_stop', '12:00'],
+  ];
+  for (const [label, days] of [
+    ['junk token', '1,banana,7'], ['out of range', '1,7'],
+    ['repeated day', '1,1'], ['empty token', '1,,2'],
+  ]) {
+    r = await post('/schedules/' + junkSchedId + '/edit',
+      [...schedTiming, ['repeat_days', days]]);
+    check('schedule edit repeat_days ' + label + ' rejected',
+      /error=/.test(r.location), r.location);
+  }
+  r = await post('/schedules/' + junkSchedId + '/edit',
+    [...schedTiming, ['repeat_days', '1,3,5']]);
+  check('schedule edit repeat_days valid stored exactly',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT repeat_days FROM schedules WHERE id=?')
+      .get(junkSchedId).repeat_days === '1,3,5', r.location);
+  for (const [label, extra] of [
+    ['audio_volume banana', [['audio_volume', 'banana']]],
+    ['audio_volume out of range', [['audio_volume', '99']]],
+    ['audio_volume exponent', [['audio_volume', '1e1']]],
+    ['video_bitrate banana', [['video_bitrate', 'banana']]],
+    ['keyframe_interval banana', [['keyframe_interval', 'banana']]],
+    ['keyframe_interval out of range', [['keyframe_interval', '99']]],
+    ['keyframe_interval decimal', [['keyframe_interval', '2.5']]],
+    ['duration_hours banana', [['duration_hours', 'banana']]],
+  ]) {
+    const nm = 'Stream Numerik ' + label;
+    r = await post('/streams', [
+      ['name', nm], ['video_id', V1], ['platform', 'custom'],
+      ['rtmp_url', 'rtmp://host.example/live'],
+      ['stream_key', 'key-num-' + label], ...extra,
+    ]);
+    check('stream create ' + label + ' rejected, no stream',
+      /error=/.test(r.location) && !streamByName(nm), r.location);
+  }
+  r = await post('/streams', [
+    ['name', 'Stream Numerik Valid'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['stream_key', 'key-num-valid'],
+    ['audio_volume', '0.5'], ['video_bitrate', '6000k'],
+    ['keyframe_interval', '4'],
+  ]);
+  const numStream = streamByName('Stream Numerik Valid');
+  check('stream create valid numerics stored exactly',
+    /notice=/.test(r.location) && numStream
+    && String(numStream.audio_volume) === '0.5'
+    && numStream.video_bitrate === '6000k'
+    && numStream.keyframe_interval === 4, r.location);
+  r = await post('/streams/' + numStream.id + '/edit', [
+    ['name', 'Stream Numerik Valid'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['audio_volume', 'banana'],
+  ]);
+  check('stream edit audio_volume=banana rejected, value unchanged',
+    /error=/.test(r.location)
+    && String(db.prepare('SELECT audio_volume FROM streams WHERE id=?')
+      .get(numStream.id).audio_volume) === '0.5', r.location);
+  r = await post('/schedules', [
+    ['stream_id', numStream.id], ['schedule_type', 'daily'],
+    ['daily_time_start', '08:00'], ['mode_duration', 'duration'],
+    ['duration_hours', 'banana'],
+  ]);
+  check('schedule create duration_hours=banana rejected',
+    /error=/.test(r.location), r.location);
+  r = await post('/schedules', [
+    ['name', 'Jadwal Volume Junk'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['stream_key', 'key-sched-vol'],
+    ['audio_volume', 'banana'], ['schedule_type', 'daily'],
+    ['daily_time_start', '09:00'], ['mode_duration', 'fixed'],
+    ['daily_time_stop', '10:00'],
+  ]);
+  check('schedule create (new stream) audio_volume=banana rejected',
+    /error=/.test(r.location) && !streamByName('Jadwal Volume Junk'),
+    r.location);
+
+  console.log('\n[30] Round 5: move edges + YouTube disconnect body id');
+  const movePl = mkPlaylist('PL Move Edge', 'video');
+  const insItem = db.prepare(
+    'INSERT INTO playlist_items (playlist_id, video_id, position) VALUES (?, ?, ?)');
+  const itemA = Number(insItem.run(movePl, V1, 1).lastInsertRowid);
+  const itemB = Number(insItem.run(movePl, V2, 2).lastInsertRowid);
+  r = await post('/playlists/' + movePl + '/move-up/' + itemA, []);
+  check('move-up first item is explicit error, order unchanged',
+    /error=/.test(r.location) && eq(itemIds(movePl), [V1, V2]), r.location);
+  r = await post('/playlists/' + movePl + '/move-down/' + itemB, []);
+  check('move-down last item is explicit error, order unchanged',
+    /error=/.test(r.location) && eq(itemIds(movePl), [V1, V2]), r.location);
+  r = await post('/playlists/' + movePl + '/move-down/' + itemA, []);
+  check('move-down non-last still works',
+    !/error=/.test(r.location) && eq(itemIds(movePl), [V2, V1]), r.location);
+  r = await post('/youtube/disconnect/99999', [['id', 'banana']]);
+  check('youtube disconnect param + body id=banana rejected',
+    /error=/.test(r.location), r.location);
+  r = await post('/youtube/disconnect/99999', [['id', '88888']]);
+  check('youtube disconnect param/body id mismatch rejected',
+    /error=/.test(r.location), r.location);
+  r = await post('/youtube/disconnect/99999', [['id', '99999']]);
+  check('youtube disconnect ghost id matching param stays idempotent',
+    /notice=/.test(r.location), r.location);
+  r = await post('/youtube/disconnect', [['id', 'banana']]);
+  check('youtube disconnect body id=banana rejected',
+    /error=/.test(r.location), r.location);
 
 }
 

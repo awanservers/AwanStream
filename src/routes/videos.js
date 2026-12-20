@@ -13,6 +13,7 @@ const diskCheck = require('../diskCheck');
 const { safeRedirectPath, parsePathId, guardNumericParams } = require('../inputUtils');
 const { annotateUsage } = require('../usageCounts');
 const assetGuard = require('../assetGuard');
+const { validatePostedFields } = require('../postedFields');
 
 const router = express.Router();
 // Path ids digit-only: /videos/1e3/delete must not delete video
@@ -176,6 +177,13 @@ router.post('/upload', (req, res) => {
   }
   upload.single('video')(req, res, (err) => {
     if (err) return res.redirect('/videos?error=' + encodeURIComponent(err.message));
+    // Known-field check after multer (body is empty before it):
+    // junk/ghost fields reject the upload and remove the file.
+    const postedUp = validatePostedFields(db, req.body || {});
+    if (postedUp.error) {
+      if (req.file) { try { fs.unlinkSync(path.join(uploadDir, req.file.filename)); } catch (_) {} }
+      return res.redirect('/videos?error=' + encodeURIComponent(postedUp.error));
+    }
     if (!req.file) return res.redirect('/videos?error=No+file+uploaded');
     const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'video');
     if (folder.error) {
@@ -403,8 +411,12 @@ router.post('/download/:jobId/cancel', (req, res) => {
 });
 
 router.post('/:id/delete', (req, res) => {
-  const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
   const back = safeRedirectPath(req.body.back, '/videos');
+  const postedDel = validatePostedFields(db, req.body || {});
+  if (postedDel.error) {
+    return res.redirect(back + (back.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedDel.error));
+  }
+  const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
   if (!video) return res.redirect(back + (back.includes('?') ? '&' : '?') + 'error=Video+not+found');
   const inUse = assetGuard.runningStreamCountForVideo(db, video.id);
   if (inUse > 0) {
@@ -458,6 +470,10 @@ router.post('/folders/:id/rename', (req, res) => {
 router.post('/folders/:id/delete', (req, res) => {
   const folderId = Number(req.params.id);
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/videos');
+  const postedDel = validatePostedFields(db, req.body || {});
+  if (postedDel.error) {
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedDel.error));
+  }
   const folder = db.prepare('SELECT id FROM folders WHERE id=?').get(folderId);
   if (!folder) {
     return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Folder+not+found');
@@ -472,6 +488,10 @@ router.post('/folders/:id/delete', (req, res) => {
 
 // Bulk: delete all videos in a folder.
 router.post('/folders/:id/delete-videos', (req, res) => {
+  const postedDel = validatePostedFields(db, req.body || {});
+  if (postedDel.error) {
+    return res.redirect('/videos?error=' + encodeURIComponent(postedDel.error));
+  }
   const folderId = Number(req.params.id);
   const folder = db.prepare('SELECT id FROM folders WHERE id=?').get(folderId);
   if (!folder) return res.redirect('/videos?error=Folder+not+found');
@@ -502,6 +522,10 @@ router.post('/folders/:id/delete-videos', (req, res) => {
 
 // Convert folder to playlist — creates a new playlist with all 'ready' videos.
 router.post('/folders/:id/create-playlist', (req, res) => {
+  const postedCp = validatePostedFields(db, req.body || {});
+  if (postedCp.error) {
+    return res.redirect('/videos?error=' + encodeURIComponent(postedCp.error));
+  }
   const folderId = Number(req.params.id);
   const folder = db.prepare('SELECT * FROM folders WHERE id=? AND type=?').get(folderId, 'video');
   if (!folder) return res.redirect('/videos?error=Folder+not+found');
@@ -586,7 +610,24 @@ router.post('/:id/regen-thumb', asyncHandler(async (req, res) => {
   }
 
   // Optional time (seconds) from body — user picked a specific frame.
-  const atSecond = parseFloat(req.body.at_second);
+  // Filled junk ('banana', '1e3', repeated) is an error, not a
+  // silent fallback to the default frame.
+  const postedThumb = validatePostedFields(db, req.body || {});
+  if (postedThumb.error) {
+    return wantsJson
+      ? res.status(400).json({ ok: false, error: postedThumb.error })
+      : res.redirect('/videos?error=' + encodeURIComponent(postedThumb.error));
+  }
+  const rawAt = req.body.at_second;
+  if (rawAt !== undefined && rawAt !== null && rawAt !== ''
+      && !(typeof rawAt === 'number' && Number.isFinite(rawAt) && rawAt >= 0)
+      && !(typeof rawAt === 'string' && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(rawAt.trim()))) {
+    const msg = 'Waktu thumbnail tidak valid. Tidak ada yang diubah.';
+    return wantsJson
+      ? res.status(400).json({ ok: false, error: msg })
+      : res.redirect('/videos?error=' + encodeURIComponent(msg));
+  }
+  const atSecond = parseFloat(rawAt);
   const opts = Number.isFinite(atSecond) && atSecond >= 0
     ? { atSecond, duration: video.duration_seconds, ...mediaProbe.INTERACTIVE }
     : { duration: video.duration_seconds, ...mediaProbe.INTERACTIVE };

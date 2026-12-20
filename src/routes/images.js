@@ -4,7 +4,8 @@ const fs = require('fs');
 const multer = require('multer');
 const mediaProbe = require('../mediaProbe');
 const diskCheck = require('../diskCheck');
-const { safeRedirectPath, parsePathId, guardNumericParams } = require('../inputUtils');
+const { safeRedirectPath, parsePathId, guardNumericParams, parseIdList } = require('../inputUtils');
+const { validatePostedFields } = require('../postedFields');
 const assetGuard = require('../assetGuard');
 const { scheduleReprobe, cancelReprobe } = require('../reprobe');
 
@@ -273,6 +274,14 @@ router.post('/upload', (req, res) => {
     }
 
     const { db } = require('../db');
+    const postedUp = validatePostedFields(db, req.body || {});
+    if (postedUp.error) {
+      for (const f of files) { try { fs.unlinkSync(f.path); } catch (_) {} }
+      if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+        return res.status(400).json({ ok: false, error: postedUp.error });
+      }
+      return res.redirect('/images?error=' + encodeURIComponent(postedUp.error));
+    }
     const rawFolder = (req.body.folder_id !== undefined && String(req.body.folder_id).trim() !== '')
       ? req.body.folder_id : req.query.folder;
     const folder = assetGuard.resolveFolder(db, rawFolder, 'image');
@@ -494,8 +503,15 @@ router.get('/:id/file', (req, res) => {
 router.post('/:id/delete', (req, res) => {
   const { db } = require('../db');
   const imgId = Number(req.params.id);
-  const img = db.prepare('SELECT * FROM images WHERE id=?').get(imgId);
   const redirectTo = safeRedirectPath(req.body.redirect || req.query.redirect, '/images');
+  const postedDel = validatePostedFields(db, req.body || {});
+  if (postedDel.error) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: postedDel.error });
+    }
+    return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedDel.error));
+  }
+  const img = db.prepare('SELECT * FROM images WHERE id=?').get(imgId);
 
   if (!img) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
@@ -614,6 +630,13 @@ router.post('/folders/:id/delete', (req, res) => {
   const { db } = require('../db');
   const folderId = Number(req.params.id);
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/images');
+  const postedDel = validatePostedFields(db, req.body || {});
+  if (postedDel.error) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: postedDel.error });
+    }
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedDel.error));
+  }
   const folder = db.prepare("SELECT id FROM folders WHERE id=? AND type='image'").get(folderId);
   if (!folder) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
@@ -636,12 +659,19 @@ router.post('/folders/:id/delete', (req, res) => {
 // ── POST /images/bulk-delete ──
 router.post('/bulk-delete', (req, res) => {
   const { db } = require('../db');
-  let ids = [];
-  if (Array.isArray(req.body.ids)) {
-    ids = req.body.ids.map(Number).filter(n => Number.isInteger(n) && n > 0);
-  } else if (typeof req.body.ids === 'string') {
-    ids = req.body.ids.split(',').map(s => Number(s.trim())).filter(n => Number.isInteger(n) && n > 0);
-  }
+  const redirectTo0 = safeRedirectPath(req.body.redirect, '/images');
+  const wantsJson0 = req.xhr || (req.headers.accept && req.headers.accept.includes('json'));
+  const failBulk = (msg) => wantsJson0
+    ? res.status(400).json({ ok: false, error: msg })
+    : res.redirect(redirectTo0 + (redirectTo0.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(msg));
+  // Strict id list, rejected whole before any delete: map(Number)
+  // turned '1e3' into image 1000 and filtered junk tokens silently.
+  const posted = validatePostedFields(db, req.body);
+  if (posted.error) return failBulk(posted.error);
+  const parsed = parseIdList(req.body.ids);
+  if (parsed.error) return failBulk('Daftar gambar tidak valid. Tidak ada gambar yang dihapus.');
+  if (parsed.ids.length === 0) return failBulk('Pilih gambar yang mau dihapus terlebih dahulu');
+  const ids = parsed.ids;
 
   let deletedCount = 0;
   let failedCount = 0;
@@ -663,6 +693,10 @@ router.post('/bulk-delete', (req, res) => {
     }
   }
 
+  // All-ghost selection is an error, not a "0 deleted" success.
+  if (deletedCount === 0 && failedCount === 0) {
+    return failBulk('Gambar tidak ditemukan. Tidak ada gambar yang dihapus.');
+  }
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
     return res.status(failedCount > 0 ? 207 : 200)
       .json({ ok: failedCount === 0, count: deletedCount, failed: failedCount });
