@@ -360,10 +360,14 @@ function ensureSchema() {
   // Validasi koneksi: 'valid' hanya sesudah channels.list mine=true
   // berhasil dan channel_id cocok; 'invalid' token ditolak/mismatch;
   // 'unknown' belum pernah / gagal jaringan. Row lama mulai 'unknown'
-  // dan divalidasi ulang saat halaman YouTube/Profile dibuka.
+  // dan divalidasi ulang saat halaman YouTube dibuka (TTL semua state;
+  // halaman aset/profil tidak memblokir menunggu validasi).
   addyt('validation_state', 'TEXT', "'unknown'");
   addyt('last_validated_at', 'DATETIME', 'NULL');
   addyt('validation_error', 'TEXT', 'NULL');
+  // Channel menyembunyikan jumlah subscriber: API melaporkan 0 yang
+  // bukan nol sungguhan; flag ini mencegah UI menampilkan 0 menyesatkan.
+  addyt('hidden_subscriber_count', 'INTEGER NOT NULL', '0');
 
   // YouTube uploads: channel terpilih + metadata persis yang dikirim +
   // sesi resumable (terenkripsi, capability URL) supaya upload bisa

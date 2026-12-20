@@ -68,6 +68,103 @@ function abortError() {
   return e;
 }
 
+// --- per-request timeouts -------------------------------------------------
+// Every fetch (create session, chunk PUT, offset query) gets its own
+// timeout combined with the user's cancel signal: a hung connection
+// must surface as a retryable interruption (then resume from the
+// confirmed offset), never hang the job forever. Chunk timeout scales
+// with chunk size assuming a very slow uplink (~64 KiB/s) plus slack,
+// so a legitimately slow 8 MiB chunk is not killed.
+const SESSION_REQUEST_TIMEOUT_MS = 30 * 1000;
+function timeoutForChunkBytes(length) {
+  if (deps.requestTimeoutMs) return deps.requestTimeoutMs;
+  return Math.min(10 * 60 * 1000, Math.max(30 * 1000, 30 * 1000 + (length / (64 * 1024)) * 1000));
+}
+function sessionTimeoutMs() {
+  return deps.requestTimeoutMs || SESSION_REQUEST_TIMEOUT_MS;
+}
+async function fetchWithTimeout(entry, url, options, timeoutMs) {
+  const cancelSignal = entry && entry.abortController ? entry.abortController.signal : null;
+  if (cancelSignal && cancelSignal.aborted) throw abortError();
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  if (timer.unref) timer.unref();
+  const onCancel = () => controller.abort();
+  if (cancelSignal) cancelSignal.addEventListener('abort', onCancel, { once: true });
+  try {
+    return await fetchImpl()(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (cancelSignal && cancelSignal.aborted) throw abortError();
+    if (timedOut) {
+      const e = new Error('Request ke YouTube timeout sesudah ' + Math.round(timeoutMs / 1000) +
+        ' detik; upload dilanjutkan dari offset terkonfirmasi.');
+      e.code = 'UPLOAD_TIMEOUT';
+      e.retryable = true;
+      throw e;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (cancelSignal) cancelSignal.removeEventListener('abort', onCancel);
+  }
+}
+
+// --- session URI allowlist ------------------------------------------------
+// The session URI is a capability URL we PUT bytes + Authorization to.
+// Only ever accept https on a googleapis.com host (real resumable
+// sessions live on www.googleapis.com / upload.googleapis.com), no
+// embedded credentials, no odd port — a stored/returned URI pointing
+// elsewhere must never receive the token or the file.
+function isAllowedSessionUri(uri) {
+  if (!uri || typeof uri !== 'string') return false;
+  let u;
+  try { u = new URL(uri); } catch (_) { return false; }
+  if (u.protocol !== 'https:') return false;
+  if (u.username || u.password) return false;
+  if (u.port && u.port !== '443') return false;
+  const host = u.hostname.toLowerCase();
+  return host === 'googleapis.com' || host.endsWith('.googleapis.com');
+}
+function assertAllowedSessionUri(uri) {
+  if (!isAllowedSessionUri(uri)) {
+    const e = new Error('Session URI resumable tidak valid (bukan https googleapis.com); ' +
+      'upload tidak dilanjutkan ke alamat itu. Mulai upload baru.');
+    e.code = 'YOUTUBE_SESSION_INVALID';
+    throw e;
+  }
+}
+
+// Transient failures (429/5xx, network, timeout) retry with the same
+// backoff as chunk interruptions. Quota/auth/forbidden/expired-session
+// are never retried here; 401 is handled once by the caller's refresh.
+function isTransientError(err) {
+  if (!err || err.name === 'AbortError') return false;
+  if (err.retryable) return true;
+  if (err.status) return err.status === 429 || err.status >= 500;
+  if (err.code && String(err.code).startsWith('YOUTUBE_')) return false;
+  return true; // network-level failure (fetch TypeError, socket, DNS)
+}
+async function withTransientRetry(entry, label, fn) {
+  let failures = 0;
+  for (;;) {
+    if (entry.abortController.signal.aborted) throw abortError();
+    try {
+      return await fn();
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw err;
+      if (entry.abortController.signal.aborted) throw abortError();
+      if (!isTransientError(err)) throw err;
+      failures += 1;
+      if (failures > maxConsecutiveFailures()) throw err;
+      safeLog(entry.logStream,
+        `=== ${label} gagal sementara (${err && err.message}); ` +
+        `retry ${failures}/${maxConsecutiveFailures()} sesudah backoff\n`);
+      await sleep(Math.min(1000 * 2 ** (failures - 1), 30000), entry.abortController.signal);
+    }
+  }
+}
+
 function genJobId() {
   return `yt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -332,7 +429,7 @@ function start(videoId, opts = {}) {
 }
 
 /** Resume an interrupted upload row via its stored resumable session. */
-function resume(uploadId) {
+async function resume(uploadId) {
   const row = db.prepare('SELECT * FROM youtube_uploads WHERE id=?').get(Number(uploadId));
   if (!row) throw new Error('Riwayat upload tidak ditemukan.');
   if (!row.resumable_session_enc) {
@@ -351,6 +448,17 @@ function resume(uploadId) {
   }
   const account = youtubeManager.getAccount(row.account_id);
   if (!account) throw new Error('Channel tujuan upload ini sudah diputuskan; mulai upload baru.');
+  const sessionUri = decryptSecret(row.resumable_session_enc);
+  assertAllowedSessionUri(sessionUri);
+  // Re-validate the account for real before resuming (explicit user
+  // action / boot reconcile): a revoked token must surface now, not
+  // as a mysterious mid-upload failure. Session row is kept on failure.
+  const validation = await youtubeManager.validateAccount(account.id);
+  if (!validation.ok) {
+    throw new Error('Channel tujuan belum terverifikasi terhubung' +
+      (validation.error ? ' (' + validation.error + ')' : '') +
+      '; sesi upload dipertahankan, periksa halaman YouTube lalu coba lagi.');
+  }
   assertNoActiveJob(video.id);
   db.prepare(`UPDATE youtube_uploads SET status='pending', last_error=NULL WHERE id=?`).run(row.id);
   return launchJob({
@@ -370,7 +478,7 @@ function resume(uploadId) {
       isAiContent: !!row.is_ai_content,
       templateId: row.template_id || null,
     },
-    sessionUri: decryptSecret(row.resumable_session_enc),
+    sessionUri,
     resumedFrom: row.bytes_sent || 0,
   });
 }
@@ -414,7 +522,7 @@ async function createSession(entry) {
       containsSyntheticMedia: !!jobState.isAiContent,
     },
   };
-  const resp = await fetchImpl()(SESSION_ENDPOINT, {
+  const resp = await fetchWithTimeout(entry, SESSION_ENDPOINT, {
     method: 'POST',
     headers: {
       Authorization: 'Bearer ' + entry.accessToken,
@@ -423,14 +531,14 @@ async function createSession(entry) {
       'X-Upload-Content-Type': mime,
     },
     body: JSON.stringify(metadata),
-    signal: entry.abortController.signal,
-  });
+  }, sessionTimeoutMs());
   if (resp.status !== 200) {
     throw mapApiError(resp.status, await readBody(resp));
   }
   const location = resp.headers && typeof resp.headers.get === 'function'
     ? resp.headers.get('location') : null;
   if (!location) throw new Error('YouTube tidak mengembalikan session URI resumable.');
+  assertAllowedSessionUri(location);
   entry.sessionUri = location;
   try {
     db.prepare('UPDATE youtube_uploads SET resumable_session_enc=? WHERE id=?')
@@ -440,17 +548,17 @@ async function createSession(entry) {
 }
 
 /** Query session state: returns {done, video} or {offset}. */
-async function querySession(entry) {
+async function querySessionOnce(entry) {
   const { jobState } = entry;
-  const resp = await fetchImpl()(entry.sessionUri, {
+  assertAllowedSessionUri(entry.sessionUri);
+  const resp = await fetchWithTimeout(entry, entry.sessionUri, {
     method: 'PUT',
     headers: {
       Authorization: 'Bearer ' + entry.accessToken,
       'Content-Length': '0',
       'Content-Range': `bytes */${jobState.totalBytes}`,
     },
-    signal: entry.abortController.signal,
-  });
+  }, sessionTimeoutMs());
   if (resp.status === 200 || resp.status === 201) {
     return { done: true, video: JSON.parse((await readBody(resp)) || '{}') };
   }
@@ -459,6 +567,12 @@ async function querySession(entry) {
     return { done: false, offset: offset === null ? 0 : offset };
   }
   throw mapApiError(resp.status, await readBody(resp));
+}
+
+async function querySession(entry) {
+  // Offset query is idempotent: transient 429/5xx/network/timeout
+  // retries with backoff instead of killing the upload.
+  return withTransientRetry(entry, 'query offset sesi', () => querySessionOnce(entry));
 }
 
 async function putChunk(entry, offset) {
@@ -473,7 +587,8 @@ async function putChunk(entry, offset) {
     fs.closeSync(fd);
   }
   const mime = MIME_BY_EXT[path.extname(entry.filePath).toLowerCase()] || 'application/octet-stream';
-  const resp = await fetchImpl()(entry.sessionUri, {
+  assertAllowedSessionUri(entry.sessionUri);
+  const resp = await fetchWithTimeout(entry, entry.sessionUri, {
     method: 'PUT',
     headers: {
       Authorization: 'Bearer ' + entry.accessToken,
@@ -482,8 +597,7 @@ async function putChunk(entry, offset) {
       'Content-Range': `bytes ${offset}-${offset + length - 1}/${jobState.totalBytes}`,
     },
     body: buffer,
-    signal: entry.abortController.signal,
-  });
+  }, timeoutForChunkBytes(length));
   if (resp.status === 200 || resp.status === 201) {
     return { done: true, video: JSON.parse((await readBody(resp)) || '{}') };
   }
@@ -553,7 +667,10 @@ async function performUpload(entry) {
       }
     };
     if (!entry.sessionUri) {
-      await initialStep(() => createSession(entry));
+      // Transient create failures retry with backoff (a lost response
+      // may orphan an empty session at Google, which simply expires);
+      // quota/auth still fail immediately, 401 refreshes once above.
+      await initialStep(() => withTransientRetry(entry, 'buat sesi resumable', () => createSession(entry)));
     } else {
       // Resuming a stored session: ask YouTube what it already has.
       const state = await initialStep(() => querySession(entry));
@@ -618,7 +735,7 @@ async function performUpload(entry) {
       jobState.status = 'cancelled';
       jobState.error = 'Upload dibatalkan';
       // Best-effort: cancel the resumable session server-side too.
-      if (entry.sessionUri && entry.accessToken) {
+      if (entry.sessionUri && entry.accessToken && isAllowedSessionUri(entry.sessionUri)) {
         try {
           await fetchImpl()(entry.sessionUri, {
             method: 'DELETE',
@@ -680,16 +797,18 @@ function sanitizeRow(row) {
 }
 
 function getLatestUploadForVideo(videoId) {
-  const id = Number(videoId);
-  const done = db.prepare(`
-    SELECT * FROM youtube_uploads
-    WHERE video_id=? AND status='done' AND youtube_video_id IS NOT NULL
-    ORDER BY id DESC LIMIT 1
-  `).get(id);
-  if (done) return sanitizeRow(done);
-  return sanitizeRow(db.prepare(`
+  // Chronologically latest row wins. Prioritising an old 'done' hid a
+  // newer failed-but-resumable upload (no "Lanjutkan" button, error
+  // invisible) behind stale success history.
+  const row = db.prepare(`
     SELECT * FROM youtube_uploads WHERE video_id=? ORDER BY id DESC LIMIT 1
-  `).get(id) || null);
+  `).get(Number(videoId));
+  return sanitizeRow(row || null);
+}
+
+function getUpload(uploadId) {
+  const row = db.prepare('SELECT * FROM youtube_uploads WHERE id=?').get(Number(uploadId));
+  return sanitizeRow(row || null);
 }
 
 /**
@@ -706,16 +825,13 @@ function reconcileOnBoot({ autoResume = true } = {}) {
   } catch (_) { return; }
   for (const row of rows) {
     if (autoResume && row.resumable_session_enc) {
-      try {
-        resume(row.id);
-        continue;
-      } catch (err) {
+      resume(row.id).catch((err) => {
         try {
           db.prepare(`UPDATE youtube_uploads SET status='error', last_error=? WHERE id=?`)
             .run('Upload terputus restart dan gagal dilanjutkan: ' + err.message, row.id);
         } catch (_) {}
-        continue;
-      }
+      });
+      continue;
     }
     try {
       db.prepare(`UPDATE youtube_uploads SET status='error',
@@ -739,10 +855,14 @@ module.exports = {
   getProgress,
   listJobs,
   getLatestUploadForVideo,
+  getUpload,
   reconcileOnBoot,
   tailLog,
   _setDepsForTest,
   _mapApiError: mapApiError,
   _parseRangeHeader: parseRangeHeader,
   _resolveOptions: resolveOptions,
+  _isAllowedSessionUri: isAllowedSessionUri,
+  _timeoutForChunkBytes: timeoutForChunkBytes,
+  _isTransientError: isTransientError,
 };

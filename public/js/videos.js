@@ -789,7 +789,7 @@ document.addEventListener('modal:before-open', (e) => {
   if (templateEl) {
     templateEl.addEventListener('change', () => {
       const opt = templateEl.selectedOptions && templateEl.selectedOptions[0];
-      if (!opt || !opt.value) return;
+      if (!opt || !opt.value) { resetTemplateFields(); return; }
       const desc = document.getElementById('yt-upload-description');
       const tags = document.getElementById('yt-upload-tags');
       const privacy = document.getElementById('yt-upload-privacy');
@@ -808,6 +808,36 @@ document.addEventListener('modal:before-open', (e) => {
   let pollTimer = null;
   let resumeMode = false; // true if reopened to track an in-flight upload
 
+  // Explicit defaults for a fresh upload form. Every field is reset
+  // when the modal opens for another video, so channel/template/
+  // description/tags/privacy/category/AI choices never leak across
+  // videos. (resetModal below only resets progress UI — it also runs
+  // on submit, where wiping the fields would destroy the user's input.)
+  const YT_DEFAULTS = { privacy: 'unlisted', categoryId: '10' };
+  function resetTemplateFields() {
+    const desc = document.getElementById('yt-upload-description');
+    const tags = document.getElementById('yt-upload-tags');
+    const privacy = document.getElementById('yt-upload-privacy');
+    const category = document.getElementById('yt-upload-category');
+    const ai = document.getElementById('yt-upload-ai');
+    if (desc) desc.value = '';
+    if (tags) tags.value = '';
+    if (privacy) privacy.value = YT_DEFAULTS.privacy;
+    if (category) category.value = YT_DEFAULTS.categoryId;
+    if (ai) ai.checked = false;
+  }
+  function resetUploadFields() {
+    const account = document.getElementById('yt-upload-account');
+    if (account) {
+      // Sole valid channel is preselected; with 0 or >1 the explicit
+      // placeholder ("— Pilih channel —") is the default again.
+      const values = Array.from(account.options).map((o) => o.value).filter(Boolean);
+      account.value = values.length === 1 ? values[0] : '';
+    }
+    if (templateEl) templateEl.value = '';
+    resetTemplateFields();
+  }
+
   function resetModal() {
     progressDiv.style.display = 'none';
     progressBar.style.width = '0%';
@@ -816,7 +846,11 @@ document.addEventListener('modal:before-open', (e) => {
     errEl.textContent = '';
     doneEl.style.display = 'none';
     doneEl.innerHTML = '';
-    submitBtn.disabled = false;
+    const accountEl = document.getElementById('yt-upload-account');
+    const hasValidChannel = !!accountEl && !accountEl.disabled
+      && Array.from(accountEl.options).some((o) => o.value);
+    submitBtn.disabled = !hasValidChannel;
+    submitBtn.textContent = 'Start upload';
     submitBtn.style.display = '';
     cancelBtn.style.display = 'none';
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -836,6 +870,8 @@ document.addEventListener('modal:before-open', (e) => {
     const btn = e.detail.trigger;
     if (!btn) return;
     currentVideoId = btn.dataset.videoId;
+    currentJobId = null;
+    resetUploadFields();
     titleEl.value = btn.dataset.videoTitle || '';
     resetModal();
   });

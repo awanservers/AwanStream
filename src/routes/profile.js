@@ -8,7 +8,8 @@ const youtubeManager = require('../youtubeManager');
 const router = express.Router();
 
 router.get('/', async (req, res) => {
-  try { await youtubeManager.refreshValidationIfStale(); } catch (_) {}
+  // No YouTube validation here either (see routes/videos.js): profile
+  // shows last known state and must not block on API timeouts.
   const user = db.prepare(`SELECT id, username, created_at, last_login_at, last_login_ip
     FROM users WHERE id=?`).get(req.session.userId);
   if (!user) return res.redirect('/logout');
@@ -45,7 +46,8 @@ router.get('/', async (req, res) => {
       const acc = status.accounts[0];
       youtube = {
         connected: false,
-        state: acc.validation_state || 'unknown',
+        state: (acc.validation_state === 'valid' && youtubeManager.validationIsStale(acc))
+          ? 'unknown' : (acc.validation_state || 'unknown'),
         channelTitle: acc.channel_title,
         channelId: acc.channel_id,
         connectedAt: acc.created_at,

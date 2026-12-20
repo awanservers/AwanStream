@@ -38,8 +38,10 @@ const upload = multer({
 });
 
 router.get('/', async (req, res) => {
-  // Channel list for the upload modal must reflect validated state.
-  try { await youtubeManager.refreshValidationIfStale(); } catch (_) {}
+  // No YouTube validation here: the assets page must never block on a
+  // per-channel API timeout. Modal shows last known validation state;
+  // the upload action itself re-validates the chosen channel, and the
+  // YouTube page / its explicit button refresh validation.
   const folderId = req.query.folder ? Number(req.query.folder) : null;
   const page = Math.max(1, Number(req.query.page) || 1);
   const perPage = 20;
@@ -97,7 +99,11 @@ router.get('/', async (req, res) => {
         v.youtube_percent = last.percent;
         v.youtube_upload_id = last.id;
         v.youtube_video_id = last.youtube_video_id;
-        v.youtube_last_error = last.last_error;
+        // last_error holds the failure for status='error' and the
+        // applied-privacy/channel warning for status='done'; surface
+        // both on the video row itself, not only in the modal.
+        v.youtube_last_error = last.status === 'error' ? last.last_error : null;
+        v.youtube_warning = last.status === 'done' ? last.last_error : null;
         // Interrupted with a stored resumable session -> "Lanjutkan"
         // resumes the same session instead of re-uploading from zero.
         v.youtube_resumable = last.status === 'error' && !!last.has_resumable_session;

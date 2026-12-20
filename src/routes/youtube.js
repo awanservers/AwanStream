@@ -21,6 +21,8 @@ const router = express.Router();
 
 router.get('/', async (req, res) => {
   // "Connected" must be validated against the API, not just a DB row.
+  // Stale-only (TTL applies to valid/invalid/unknown alike) and
+  // parallel; forced re-validation is the explicit button below.
   try { await youtubeManager.refreshValidationIfStale(); } catch (_) {}
   const configured = youtubeManager.isConfigured();
   const status = youtubeManager.getStatus();
@@ -96,6 +98,21 @@ router.get('/callback', async (req, res) => {
     res.redirect('/youtube?error=' + encodeURIComponent(
       'OAuth exchange gagal: ' + (e.message || 'unknown error')
     ));
+  }
+});
+
+// Explicit forced re-validation (ignores TTL) for one channel.
+router.post('/validate/:id', async (req, res) => {
+  audit(req, 'youtube.validate', 'id=' + req.params.id);
+  try {
+    const v = await youtubeManager.validateAccount(Number(req.params.id));
+    if (v.ok) {
+      return res.redirect('/youtube?notice=' + encodeURIComponent('Channel terverifikasi terhubung'));
+    }
+    return res.redirect('/youtube?error=' + encodeURIComponent(
+      'Validasi channel gagal (' + v.state + ')' + (v.error ? ': ' + v.error : '')));
+  } catch (e) {
+    return res.redirect('/youtube?error=' + encodeURIComponent(e.message));
   }
 });
 
@@ -214,10 +231,12 @@ router.post('/upload/:videoId', parseFieldsIfMultipart, async (req, res) => {
   }
 });
 
-router.post('/uploads/:uploadId/resume', (req, res) => {
+router.post('/uploads/:uploadId/resume', async (req, res) => {
   const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json');
+  audit(req, 'youtube.resume', 'uploadId=' + req.params.uploadId);
   try {
-    const result = youtubeUploader.resume(Number(req.params.uploadId));
+    // resume() re-validates the target account before continuing.
+    const result = await youtubeUploader.resume(Number(req.params.uploadId));
     if (wantsJson) return res.json({ ok: true, jobId: result.jobId, uploadId: result.uploadId });
     res.redirect('/videos?notice=' + encodeURIComponent('Upload YouTube dilanjutkan dari sesi sebelumnya'));
   } catch (e) {
