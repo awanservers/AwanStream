@@ -61,4 +61,75 @@ function isValidScheduleTime(value) {
   return parseScheduleTime(value) !== null;
 }
 
-module.exports = { parseScheduleTime, isValidScheduleTime };
+// Canonical UTC ISO for display/prefill, or null when the stored
+// value is not a real time (never a normalised different day).
+function scheduleTimeIso(value) {
+  const ms = parseScheduleTime(value);
+  return ms === null ? null : new Date(ms).toISOString();
+}
+
+// Deterministic id tie-break that stays exact for int64 ids
+// (Number() would collapse neighbours above 2^53).
+function compareScheduleIds(a, b) {
+  const parse = (v) => {
+    if (typeof v === 'bigint') return v;
+    if (typeof v === 'number' && Number.isSafeInteger(v)) return BigInt(v);
+    if (typeof v === 'string' && /^[+-]?\d+$/.test(v.trim())) {
+      try { return BigInt(v.trim()); } catch (_) { return null; }
+    }
+    return null;
+  };
+  const ai = parse(a); const bi = parse(b);
+  if (ai !== null && bi !== null) return ai < bi ? -1 : ai > bi ? 1 : 0;
+  if (ai !== null) return -1;
+  if (bi !== null) return 1;
+  return String(a ?? '').localeCompare(String(b ?? ''));
+}
+
+const STATUS_RANK = { started: 0, pending: 1 };
+
+// Round 21: "next schedule" is an epoch decision, never the
+// lexicographic ORDER BY start_at the streams/notifications/
+// dashboard queries used (19:00+07:00 = 12Z lost to 13Z, a
+// space-format 23:00 beat T10:00Z). Invalid starts sort last
+// and are never picked as next; ties break by earlier stop
+// (no/invalid stop last), started before pending, then exact id.
+function compareScheduleRows(a, b) {
+  const aStart = parseScheduleTime(a && a.start_at);
+  const bStart = parseScheduleTime(b && b.start_at);
+  if (aStart === null && bStart !== null) return 1;
+  if (aStart !== null && bStart === null) return -1;
+  if (aStart !== null && bStart !== null && aStart !== bStart) {
+    return aStart - bStart;
+  }
+  const aStop = parseScheduleTime(a && a.stop_at);
+  const bStop = parseScheduleTime(b && b.stop_at);
+  if (aStop === null && bStop !== null) return 1;
+  if (aStop !== null && bStop === null) return -1;
+  if (aStop !== null && bStop !== null && aStop !== bStop) {
+    return aStop - bStop;
+  }
+  const aRank = STATUS_RANK[a && a.status] ?? 2;
+  const bRank = STATUS_RANK[b && b.status] ?? 2;
+  if (aRank !== bRank) return aRank - bRank;
+  return compareScheduleIds(a && a.id, b && b.id);
+}
+
+function sortByScheduleStart(rows) {
+  return [...rows].sort(compareScheduleRows);
+}
+
+// Earliest row whose start is a real time, or null. A garbage/
+// impossible start is not "next" and is never normalised into
+// one; callers surface it separately (invalid flag / log).
+function pickNextSchedule(rows) {
+  const valid = rows.filter(
+    (r) => parseScheduleTime(r && r.start_at) !== null);
+  if (!valid.length) return null;
+  return sortByScheduleStart(valid)[0];
+}
+
+module.exports = {
+  parseScheduleTime, isValidScheduleTime, scheduleTimeIso,
+  compareScheduleRows, sortByScheduleStart, pickNextSchedule,
+};

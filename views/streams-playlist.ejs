@@ -37,8 +37,10 @@
               <span class="badge badge-<%= s.status %>"><%= s.status %></span>
               <% if (s.next_start_at) { %>
                 <div class="small muted">
-                  Scheduled <%= formatTimeShort(s.next_start_at) %><% if (s.next_stop_at) { %> - <%= formatTimeShort(s.next_stop_at) %><% } %>
+                  Scheduled <%= formatTimeShort(s.next_start_at) %><% if (s.next_stop_at) { %> - <%= formatTimeShort(s.next_stop_at) %><% } else if (s.next_stop_invalid) { %> - (stop tidak terbaca)<% } %>
                 </div>
+              <% } else if (s.next_schedule_invalid) { %>
+                <div class="small muted">Scheduled (waktu tidak terbaca)</div>
               <% } %>
               <% if (s.status === 'running' && s.started_at) { %>
                 <span class="stream-timer small" data-started-at="<%= s.started_at %>"></span>
@@ -73,7 +75,7 @@
                       data-stream-audio-mode="<%= s.audio_mode || 'mix' %>"
                       data-stream-title-playlist-id="<%= s.title_playlist_id || '' %>"
                       data-stream-thumbnail-playlist-id="<%= s.thumbnail_playlist_id || '' %>"
-                      data-stream-scheduled="<%= s.next_start_at ? '1' : '0' %>"
+                      data-stream-scheduled="<%= (s.next_start_at || s.next_schedule_invalid) ? '1' : '0' %>"
                       data-stream-start-at="<%= s.next_start_at ? formatUTCToLocalInput(s.next_start_at) : '' %>"
                       data-stream-stop-at="<%= s.next_stop_at ? formatUTCToLocalInput(s.next_stop_at) : '' %>"
                       title="Edit">

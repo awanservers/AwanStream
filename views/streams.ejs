@@ -176,7 +176,7 @@
             <div class="live-meta-row live-meta-detail">
               <span class="live-detail-label">Stop:</span>
               <span class="live-detail-value live-time-val">
-                <%= s.next_stop_at ? formatLiveTime(s.next_stop_at) : (s.stopped_at ? formatLiveTime(s.stopped_at) : '-') %>
+                <%= s.next_stop_at ? formatLiveTime(s.next_stop_at) : (s.next_stop_invalid ? '(stop tidak terbaca)' : (s.stopped_at ? formatLiveTime(s.stopped_at) : '-')) %>
               </span>
             </div>
           </div>

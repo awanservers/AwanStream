@@ -220,6 +220,10 @@ app.use(csrfProtection);
 // configured timezone. Only TZ comes from .env (default Asia/Jakarta); the
 // short label (WIB/WITA/WIT/UTC offset) is derived from it.
 const { tzLabel, dayKeyInTz } = require('./src/timezone');
+const {
+  parseScheduleTime, scheduleTimeIso, pickNextSchedule,
+} = require('./src/scheduleTime');
+const { parseExactId, normalizeRow } = require('./src/exactId');
 let TZ = process.env.TZ || 'Asia/Jakarta';
 let tzLabelText = tzLabel(TZ);
 let wibFormatter;
@@ -242,23 +246,20 @@ try {
   });
 }
 app.locals.formatTime = (value) => {
-  if (!value) return '-';
-  const iso = typeof value === 'string' && !/[zZ]|[+-]\d\d:?\d\d$/.test(value)
-    ? value.replace(' ', 'T') + 'Z'
-    : value;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(value);
-  return `${wibFormatter.format(d)} ${tzLabelText}`;
+  // One stored-time definition (round 21): space/no-zone =
+  // UTC, offset honoured, date-only = midnight UTC, and an
+  // impossible date renders '-' instead of the normalised
+  // different day Date.parse used to produce.
+  const ms = parseScheduleTime(value);
+  if (ms === null) return '-';
+  return `${wibFormatter.format(new Date(ms))} ${tzLabelText}`;
 };
 
 // Short format: "11/05 14.46 WIB" — for table cells where space is tight.
 app.locals.formatTimeShort = (value) => {
-  if (!value) return '-';
-  const iso = typeof value === 'string' && !/[zZ]|[+-]\d\d:?\d\d$/.test(value)
-    ? value.replace(' ', 'T') + 'Z'
-    : value;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(value);
+  const ms = parseScheduleTime(value);
+  if (ms === null) return '-';
+  const d = new Date(ms);
   const shortFmt = new Intl.DateTimeFormat('id-ID', {
     timeZone: TZ,
     month: '2-digit', day: '2-digit',
@@ -324,8 +325,15 @@ app.get('/', requireAuth, (req, res) => {
     FROM streams s
     LEFT JOIN videos v ON v.id=s.video_id
     LEFT JOIN playlists p ON p.id=s.playlist_id
-    ORDER BY s.created_at DESC LIMIT 5
-  `).all().map(toClientStream); // never hand the raw stream_key to a view
+  `).safeIntegers(true).all().map((r) => toClientStream(normalizeRow(r)))
+    .sort((a, b) => {
+      const am = parseScheduleTime(a.created_at);
+      const bm = parseScheduleTime(b.created_at);
+      if (am === null && bm === null) return 0;
+      if (am === null) return 1;
+      if (bm === null) return -1;
+      return bm - am;
+    }).slice(0, 5); // never hand the raw stream_key to a view
 
   // Streams live right now, for the dashboard status bar. Select only the
   // columns the view needs — stream_key never leaves the server.
@@ -336,8 +344,18 @@ app.get('/', requireAuth, (req, res) => {
     LEFT JOIN videos v ON v.id=s.video_id
     LEFT JOIN playlists p ON p.id=s.playlist_id
     WHERE s.status='running'
-    ORDER BY s.started_at ASC
-  `).all();
+  `).safeIntegers(true).all().map(normalizeRow)
+    .sort((a, b) => {
+      const am = parseScheduleTime(a.started_at);
+      const bm = parseScheduleTime(b.started_at);
+      if (am === null && bm === null) return 0;
+      if (am === null) return 1;
+      if (bm === null) return -1;
+      return am - bm;
+    });
+  for (const s of runningStreams) {
+    s.started_at = scheduleTimeIso(s.started_at);
+  }
 
   // Live hours per day, last 14 days grouped by the app timezone's
   // calendar day (started_at is stored in UTC; grouping by UTC day made
@@ -346,12 +364,13 @@ app.get('/', requireAuth, (req, res) => {
     SELECT started_at, COALESCE(duration_seconds, 0) AS seconds
     FROM stream_history
     WHERE started_at IS NOT NULL
-      AND started_at >= datetime('now', '-15 days')
   `).all();
   const secondsByDay = new Map();
   for (const r of activityRows) {
-    const started = new Date(String(r.started_at).replace(' ', 'T') + 'Z');
-    if (Number.isNaN(started.getTime())) continue;
+    const startedMs = parseScheduleTime(r.started_at);
+    if (startedMs === null
+      || startedMs < Date.now() - 15 * 86400000) continue;
+    const started = new Date(startedMs);
     const day = dayKeyInTz(started, TZ);
     secondsByDay.set(day, (secondsByDay.get(day) || 0) + r.seconds);
   }
@@ -361,13 +380,28 @@ app.get('/', requireAuth, (req, res) => {
     activity14.push({ day, hours: (secondsByDay.get(day) || 0) / 3600 });
   }
 
-  // Next pending schedule.
-  const nextSchedule = db.prepare(`
-    SELECT sc.start_at, s.name AS stream_name
+  // Next pending schedule by epoch (round 21), never text
+  // order; unreadable starts are not picked/normalised and
+  // duplicate stream rows do not duplicate the schedule.
+  const nextCandidates = db.prepare(`
+    SELECT sc.id, sc.stream_id, sc.start_at, sc.stop_at,
+           sc.status, s.name AS stream_name
     FROM schedules sc JOIN streams s ON s.id=sc.stream_id
     WHERE sc.status='pending'
-    ORDER BY sc.start_at ASC LIMIT 1
-  `).get();
+  `).safeIntegers(true).all().map(normalizeRow);
+  const seenNext = new Set();
+  const nextPicked = pickNextSchedule(nextCandidates.filter((sc) => {
+    const id = parseExactId(sc.id);
+    const key = (id === null ? 'x' + String(sc.id) : id.toString())
+      + ':' + String(sc.start_at);
+    if (seenNext.has(key)) return false;
+    seenNext.add(key);
+    return true;
+  }));
+  const nextSchedule = nextPicked ? {
+    start_at: scheduleTimeIso(nextPicked.start_at),
+    stream_name: nextPicked.stream_name,
+  } : null;
 
   // System monitor.
   const os = require('os');

@@ -3,7 +3,9 @@
 const path = require('path');
 const { db } = require('./db');
 const streamManager = require('./streamManager');
-const { computeNextOccurrence } = require('./scheduler/occurrence');
+const {
+  computeNextOccurrence, isValidTime, isRealYmd, parseRepeatDays,
+} = require('./scheduler/occurrence');
 const { safeTz } = require('./timezone');
 const { decryptSecret } = require('./secretBox');
 const { resolveRowIdentity } = require('./rowIdentity');
@@ -99,6 +101,13 @@ function skipUnsafe(sch, identity, action) {
 // time is logged once per row state and never drives a start
 // or a timed stop. Paths that need no time at all (paused
 // started, stream already finished) do NOT consult it.
+// Round 21: every decision is gated ONLY on the time it needs.
+// scheduleTimesValid below is now just the once-per-state log
+// scan; it must not gate an action whose own time is provable
+// (a garbage start_at used to block stopping a started stream
+// whose stop_at was valid and past, so RTMP ran unbounded; a
+// garbage stop_at blocked advancing a recurring schedule whose
+// start had passed, leaving a zombie pending/error row).
 function isValidScheduleTime(value) {
   return parseScheduleTime(value) !== null;
 }
@@ -238,9 +247,24 @@ function handleScheduleCompletion(sch, customDb = db, customTz, now = new Date()
     }
     return { rescheduled: true, status: 'pending', nextOcc };
   } else {
-    // Reached date_range_end or no further valid occurrences
+    // No next occurrence: say WHY honestly. A garbage daily
+    // time / date bound / repeat set is a broken configuration,
+    // not an ended date range.
+    const configBroken = !isValidTime(sch.daily_time_start)
+      || (sch.mode_duration === 'duration'
+        ? !(Number(sch.duration_hours) > 0
+          && Number(sch.duration_hours) <= 7 * 24)
+        : Boolean(sch.daily_time_stop)
+          && !isValidTime(sch.daily_time_stop))
+      || (sch.date_range_start && !isRealYmd(sch.date_range_start))
+      || (sch.date_range_end && !isRealYmd(sch.date_range_end))
+      || (sch.schedule_type === 'days'
+        && parseRepeatDays(sch.repeat_days).size === 0);
     const changes = updateScheduleRow(activeDb, sch,
-      "status = 'done', last_error = 'Rentang tanggal telah berakhir'");
+      "status = 'done', last_error = ?",
+      [configBroken
+        ? 'Konfigurasi jadwal berulang tidak terbaca (jam/tanggal/hari), jadwal ditutup'
+        : 'Rentang tanggal telah berakhir']);
     if (!changes) {
       if (changes === 0) {
         console.error('[scheduler] Jadwal id=' + String(sch.id)
@@ -276,6 +300,11 @@ function liveTargets(activeDb) {
   }));
 }
 
+function isRecurringSchedule(sch) {
+  return (sch.schedule_type === 'daily' || sch.schedule_type === 'days')
+    && Boolean(sch.daily_time_start);
+}
+
 function tickInner(customDb, customStreamManager, customTz, customNow) {
   const activeDb = customDb || db;
   const identity = resolveRowIdentity(activeDb, 'schedules');
@@ -305,8 +334,14 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
       const stopMs = parseScheduleTime(sch.stop_at);
       return stopMs !== null && stopMs <= nowMs;
     })
-    .sort((a, b) => (parseScheduleTime(a.start_at) ?? Infinity)
-      - (parseScheduleTime(b.start_at) ?? Infinity));
+    .sort((a, b) => {
+      const am = parseScheduleTime(a.start_at);
+      const bm = parseScheduleTime(b.start_at);
+      if (am === null && bm === null) return 0;
+      if (am === null) return 1;
+      if (bm === null) return -1;
+      return am - bm;
+    });
   for (const sch of expiredPending) {
     const claimChanges = updateScheduleRow(activeDb, sch,
       "status = 'finishing'", [], " AND status = 'pending'");
@@ -317,6 +352,51 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
         "status = 'done', last_error = 'Jendela jadwal terlewat'");
     } else {
       handleScheduleCompletion(sch, activeDb, tz, now);
+    }
+  }
+
+  // 0a. Pending rows whose window cannot be proven open must
+  // not zombie and must not start (round 21):
+  // - recurring, start unreadable: the daily pattern still
+  //   defines the next occurrence, so advance/heal to it
+  //   (never run the unknowable occurrence late);
+  // - recurring, start passed but stop unreadable: window end
+  //   unprovable, running could push RTMP unbounded -> skip
+  //   this occurrence, advance to the next;
+  // - one-time, start passed but stop unreadable: same
+  //   unbounded risk with no next occurrence -> error, honest
+  //   last_error, user edits the time to re-arm.
+  // A future valid start with garbage stop is left alone until
+  // its start arrives (manual fix still possible); a garbage
+  // start one-time row is left pending for manual fix (its
+  // stop, if valid and past, already closed it in step 0).
+  const blockedPending = activeDb.prepare(`
+    SELECT ${idSel}* FROM schedules
+    WHERE status = 'pending'
+      AND (paused = 0 OR paused IS NULL)
+  `).safeIntegers(true).all().map(normalizeRow)
+    .filter((sch) => {
+      const startMs = parseScheduleTime(sch.start_at);
+      const stopGarbage = sch.stop_at !== null
+        && sch.stop_at !== undefined
+        && parseScheduleTime(sch.stop_at) === null;
+      if (isRecurringSchedule(sch)) {
+        return startMs === null
+          || (startMs <= nowMs && stopGarbage);
+      }
+      return startMs !== null && startMs <= nowMs && stopGarbage;
+    });
+  for (const sch of blockedPending) {
+    const claimChanges = updateScheduleRow(activeDb, sch,
+      "status = 'finishing'", [], " AND status = 'pending'");
+    if (!claimChanges) continue;
+    if (isRecurringSchedule(sch)) {
+      handleScheduleCompletion(sch, activeDb, tz, now);
+    } else {
+      updateScheduleRow(activeDb, sch,
+        "status = 'error', last_error = 'Waktu berhenti jadwal "
+        + "tidak terbaca, jadwal tidak dijalankan agar stream "
+        + "tidak jalan tanpa batas; edit waktunya'");
     }
   }
 
@@ -369,7 +449,8 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   const justStartedIds = new Set();
 
   for (const sch of toStart) {
-    if (!scheduleTimesValid(sch, identity)) continue;
+    // No combined-times gate: the filter above already proved
+    // start valid+due and stop absent or valid+future.
     if (skipUnsafe(sch, identity, 'dijalankan')) continue;
     // Never steal a stream that is already live (started manually or by
     // another schedule, incl. another stream row with the same RTMP
@@ -602,7 +683,10 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
 
   for (const sch of toStop) {
     if (justStartedIds.has(scheduleRowKey(sch, identity))) continue;
-    if (!scheduleTimesValid(sch, identity)) continue;
+    // Round 21 mayor: stopping needs only a valid, past
+    // stop_at (proven by the filter). A garbage start_at is
+    // logged by the scan but must never keep RTMP pushing
+    // past its stop without bound.
     if (skipUnsafe(sch, identity, 'dihentikan otomatis')) continue;
     // Atomic claim for stopping
     const claimChanges = updateScheduleRow(activeDb, sch,
@@ -671,21 +755,35 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   `).safeIntegers(true).all().map(normalizeRow);
 
   for (const sch of errorRecurring) {
-    if (sch.stop_at != null && !isValidScheduleTime(sch.stop_at)) continue;
+    // Round 21: a garbage stop_at must not block advancing.
+    // Timing falls back to start+retention; when neither time
+    // is readable the daily pattern still defines the next
+    // occurrence, so advance/heal instead of zombie 'error'
+    // (retention cannot be proven, logged once below).
     const streamRows = parseExactId(sch.stream_id) !== null
       ? activeDb.prepare('SELECT status FROM streams WHERE id IS ?')
         .all(parseExactId(sch.stream_id))
       : [];
     if (streamRows.some((r) => r.status === 'running')) continue;
 
+    const stopMs = sch.stop_at != null
+      ? parseScheduleTime(sch.stop_at) : null;
+    const startMs = sch.start_at != null
+      ? parseScheduleTime(sch.start_at) : null;
     let stopTimePassed = false;
-    if (sch.stop_at != null) {
-      const stopMs = parseScheduleTime(sch.stop_at);
-      stopTimePassed = stopMs !== null && stopMs <= nowMs;
-    } else if (sch.start_at != null) {
-      const startMs = parseScheduleTime(sch.start_at);
-      stopTimePassed = startMs !== null
-        && startMs + ERROR_RETENTION_MS <= nowMs;
+    if (stopMs !== null) {
+      stopTimePassed = stopMs <= nowMs;
+    } else if (startMs !== null) {
+      // No stop, or garbage stop: retention from start.
+      stopTimePassed = startMs + ERROR_RETENTION_MS <= nowMs;
+    } else {
+      stopTimePassed = true;
+      logOnce('errorbadtime:' + scheduleRowKey(sch, identity),
+        '[scheduler] Jadwal berulang error id='
+        + formatIdForLog(sch.id) + ' punya start_at/stop_at '
+        + 'tidak terbaca, jadi masa retensi error tidak bisa '
+        + 'dibuktikan; jadwal dimajukan ke kemunculan '
+        + 'berikutnya agar tidak macet di status error.');
     }
 
     if (stopTimePassed) {
@@ -833,12 +931,14 @@ function reconcileInner(customDb, customTz, customNow) {
       AND (paused = 0 OR paused IS NULL)
   `).safeIntegers(true).all().map(normalizeRow)
     .filter((sch) => {
+      // Round 21: advance needs only a missed/unreadable
+      // start; a garbage stop_at must not zombie the row.
+      // An unreadable start heals via the daily pattern.
       const startMs = parseScheduleTime(sch.start_at);
-      return startMs !== null && startMs <= nowMs;
+      return startMs === null || startMs <= nowMs;
     });
   const missedPending = missedRecurring();
   for (const sch of missedPending) {
-    if (!scheduleTimesValid(sch, identity)) continue;
     handleScheduleCompletion(sch, activeDb, tz, now);
   }
   if (missedPending.length) {

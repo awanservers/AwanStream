@@ -3,18 +3,20 @@
 // notifikasi tersendiri; tiga query kecil LIMIT + cache 15 detik supaya
 // render layout di semua halaman tetap ringan.
 const { db } = require('./db');
+const {
+  parseScheduleTime, sortByScheduleStart,
+} = require('./scheduleTime');
+const { parseExactId, normalizeRow } = require('./exactId');
 
 const CACHE_MS = 15 * 1000;
 let cache = { at: 0, value: { items: [], badge: 0 } };
 
-// Timestamp DB campuran: CURRENT_TIMESTAMP ("YYYY-MM-DD HH:MM:SS", UTC)
-// dan ISO dengan Z (jadwal). Samakan ke epoch ms.
+// Round 21: satu definisi waktu tersimpan (scheduleTime):
+// space/no-zone = UTC, offset dihormati, date-only = tengah
+// malam UTC, tanggal mustahil (Feb 30) = null. Parser lama
+// menormalisasi Feb 30 ke Maret dan date-only jadi kosong.
 function parseDbTime(value) {
-  if (!value) return null;
-  const s = String(value);
-  const iso = s.includes('T') ? s : s.replace(' ', 'T') + 'Z';
-  const ms = new Date(iso).getTime();
-  return Number.isNaN(ms) ? null : ms;
+  return parseScheduleTime(value);
 }
 
 function relativeTime(ms, now) {
@@ -40,8 +42,15 @@ function getNotifications() {
   const running = db.prepare(`
     SELECT id, name, started_at FROM streams
     WHERE status = 'running'
-    ORDER BY started_at ASC LIMIT 3
-  `).all();
+  `).safeIntegers(true).all().map(normalizeRow)
+    .sort((a, b) => {
+      const am = parseDbTime(a.started_at);
+      const bm = parseDbTime(b.started_at);
+      if (am === null && bm === null) return 0;
+      if (am === null) return 1;
+      if (bm === null) return -1;
+      return am - bm;
+    }).slice(0, 3);
   for (const s of running) {
     items.push({
       kind: 'live',
@@ -51,13 +60,30 @@ function getNotifications() {
     });
   }
 
-  // Jadwal terdekat yang masih pending.
-  const schedules = db.prepare(`
-    SELECT sc.start_at, s.name AS stream_name
+  // Jadwal terdekat yang masih pending: epoch, bukan urutan
+  // teks start_at (offset/space kalah-menang secara leksikal).
+  // Start tidak terbaca tidak dipilih/dinormalisasi. Baris
+  // stream duplikat dengan id sama tidak menggandakan jadwal.
+  const joined = db.prepare(`
+    SELECT sc.id, sc.stream_id, sc.start_at, sc.stop_at,
+           sc.status, s.name AS stream_name
     FROM schedules sc JOIN streams s ON s.id = sc.stream_id
     WHERE sc.status = 'pending'
-    ORDER BY sc.start_at ASC LIMIT 3
-  `).all();
+  `).safeIntegers(true).all().map(normalizeRow);
+  const seenSchedule = new Set();
+  const deduped = joined.filter((sc) => {
+    const id = parseExactId(sc.id);
+    const sid = parseExactId(sc.stream_id);
+    const key = (id === null ? 'x' + String(sc.id) : id.toString())
+      + ':' + (sid === null ? 'x' : sid.toString())
+      + ':' + String(sc.start_at);
+    if (seenSchedule.has(key)) return false;
+    seenSchedule.add(key);
+    return true;
+  });
+  const schedules = sortByScheduleStart(
+    deduped.filter((sc) => parseDbTime(sc.start_at) !== null))
+    .slice(0, 3);
   for (const sc of schedules) {
     items.push({
       kind: 'schedule',
@@ -77,20 +103,24 @@ function getNotifications() {
     items.push({
       kind: failed ? 'error' : 'done',
       title: h.stream_name + (failed ? ' gagal' : ' selesai'),
-      time: relativeTime(parseDbTime(h.stopped_at || h.started_at), now),
+      time: relativeTime(parseDbTime(h.stopped_at) ?? parseDbTime(h.started_at), now),
       href: '/streams',
     });
   }
 
-  // Badge hanya untuk kegagalan 24 jam terakhir, bukan angka hiasan.
+  // Badge hanya untuk kegagalan 24 jam terakhir, bukan angka
+  // hiasan. Epoch di JS: perbandingan teks lama salah untuk
+  // format space/offset dan menormalisasi tanggal mustahil.
   const badge = db.prepare(`
-    SELECT COUNT(*) AS c FROM stream_history
+    SELECT stopped_at, started_at FROM stream_history
     WHERE status = 'error'
-      AND COALESCE(stopped_at, started_at) >= datetime('now', '-1 day')
-  `).get().c;
+  `).all().filter((h) => {
+    const ms = parseDbTime(h.stopped_at) ?? parseDbTime(h.started_at);
+    return ms !== null && ms >= now - 86400000;
+  }).length;
 
   cache = { at: now, value: { items: items.slice(0, 8), badge } };
   return cache.value;
 }
 
-module.exports = { getNotifications };
+module.exports = { getNotifications, _parseDbTime: parseDbTime };

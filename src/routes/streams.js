@@ -16,6 +16,91 @@ const { encryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl, redactRtmpCredentials } = require('../rtmpUrl');
 const { parsePlaylistMode, playlistModeName } = require('../playlistMode');
 const { playlistRefError, postedPlaylistRefs } = require('../playlistTypes');
+const {
+  parseScheduleTime, scheduleTimeIso, pickNextSchedule,
+  sortByScheduleStart,
+} = require('../scheduleTime');
+const { parseExactId, normalizeRow } = require('../exactId');
+
+// Round 21: "next schedule" per stream is chosen by parsed
+// epoch (src/scheduleTime.js), never ORDER BY start_at text:
+// 19:00+07:00 (=12Z) used to lose to 13Z and a space-format
+// 23:00 beat T10:00Z, so the Scheduled label and the Edit
+// Stream prefill showed a schedule that was not next.
+// Matching is exact-id (int64 stream_id never Number()-rounded
+// onto another stream); duplicate stream rows sharing an id
+// share its schedules, as the old subquery did. An unreadable
+// start is never picked/normalised: with no valid candidate
+// the stream is flagged next_schedule_invalid so the label
+// and prefill say so instead of pretending unscheduled
+// (which would delete the row on an unrelated stream edit).
+function scheduleCandidatesByStream(statuses) {
+  const marks = statuses.map(() => '?').join(',');
+  const rows = db.prepare(
+    'SELECT id, stream_id, start_at, stop_at, status, '
+    + 'schedule_type, daily_time_start FROM schedules '
+    + 'WHERE status IN (' + marks + ')')
+    .safeIntegers(true).all(...statuses).map(normalizeRow);
+  const byStream = new Map();
+  for (const row of rows) {
+    const key = parseExactId(row.stream_id);
+    if (key === null) continue;
+    const k = key.toString();
+    if (!byStream.has(k)) byStream.set(k, []);
+    byStream.get(k).push(row);
+  }
+  return byStream;
+}
+function attachNextSchedules(streams, statuses) {
+  const byStream = scheduleCandidatesByStream(statuses);
+  for (const stream of streams) {
+    // Canonical instants for labels/timers: legacy space/
+    // offset started_at must not be re-parsed server-local
+    // by the view or client timer; unreadable becomes null.
+    if ('started_at' in stream) {
+      stream.started_at = scheduleTimeIso(stream.started_at);
+    }
+    if ('stopped_at' in stream) {
+      stream.stopped_at = scheduleTimeIso(stream.stopped_at);
+    }
+    const key = parseExactId(stream.id);
+    const candidates = key === null
+      ? [] : (byStream.get(key.toString()) || []);
+    const next = pickNextSchedule(candidates);
+    stream.next_start_at = next ? scheduleTimeIso(next.start_at) : null;
+    stream.next_stop_at = next ? scheduleTimeIso(next.stop_at) : null;
+    stream.next_stop_invalid = Boolean(next && next.stop_at != null
+      && parseScheduleTime(next.stop_at) === null);
+    stream.next_schedule_invalid = !next && candidates.length > 0;
+    stream.next_schedule_id = next ? next.id : null;
+  }
+  return streams;
+}
+function sortStreamsByCreatedDesc(streams) {
+  streams.sort((a, b) => {
+    const am = parseScheduleTime(a.created_at);
+    const bm = parseScheduleTime(b.created_at);
+    if (am === null && bm === null) return 0;
+    if (am === null) return 1;
+    if (bm === null) return -1;
+    return bm - am;
+  });
+  return streams;
+}
+// The pending row the Edit Stream schedule tab represents:
+// the same epoch-next row the prefill showed, or (only
+// unreadable rows) the deterministic first unreadable row so
+// entering valid times repairs it and unchecking deletes
+// exactly it — never an arbitrary .get() row, never all rows.
+function pendingScheduleTarget(streamId) {
+  const key = parseExactId(streamId);
+  if (key === null) return null;
+  const candidates = scheduleCandidatesByStream(['pending'])
+    .get(key.toString()) || [];
+  if (!candidates.length) return null;
+  return pickNextSchedule(candidates)
+    || sortByScheduleStart(candidates)[0];
+}
 
 const youtubeManager = require('../youtubeManager');
 const { tzLabel } = require('../timezone');
@@ -233,13 +318,7 @@ router.get('/', (req, res) => {
            p.loop_playlist AS pl_loop_playlist,
            at.title AS audio_title,
            tp.name AS title_playlist_name,
-           thp.name AS thumbnail_playlist_name,
-           (SELECT sc.start_at FROM schedules sc
-            WHERE sc.stream_id=s.id AND sc.status IN ('pending', 'started')
-            ORDER BY sc.start_at ASC LIMIT 1) AS next_start_at,
-           (SELECT sc.stop_at FROM schedules sc
-            WHERE sc.stream_id=s.id AND sc.status IN ('pending', 'started')
-            ORDER BY sc.start_at ASC LIMIT 1) AS next_stop_at
+           thp.name AS thumbnail_playlist_name
     FROM streams s
     LEFT JOIN videos v ON v.id = s.video_id
     LEFT JOIN playlists p ON p.id = s.playlist_id
@@ -247,8 +326,15 @@ router.get('/', (req, res) => {
     LEFT JOIN playlists thp ON thp.id = s.thumbnail_playlist_id
     LEFT JOIN audio_tracks at ON at.id = s.audio_id
     WHERE s.status = 'running'
-    ORDER BY s.started_at DESC, s.created_at DESC
-  `).all().map(toClientStream);
+  `).safeIntegers(true).all().map((r) => toClientStream(normalizeRow(r)));
+  // Epoch order, not lexicographic started_at/created_at text.
+  const epochDesc = (v) => parseScheduleTime(v);
+  const cmpDesc = (x, y) => (x === null && y === null ? 0
+    : x === null ? 1 : y === null ? -1 : y - x);
+  activeStreams.sort((a, b) => cmpDesc(epochDesc(a.started_at),
+    epochDesc(b.started_at))
+    || cmpDesc(epochDesc(a.created_at), epochDesc(b.created_at)));
+  attachNextSchedules(activeStreams, ['pending', 'started']);
 
   const allStreams = db.prepare(`
     SELECT s.id, s.name, s.status, s.platform, s.stream_key, s.rtmp_url,
@@ -300,19 +386,14 @@ router.get('/', (req, res) => {
 
 router.get('/single', (req, res) => {
   const streams = db.prepare(`
-    SELECT s.*, v.title AS video_title, at.title AS audio_title,
-           (SELECT sc.start_at FROM schedules sc
-            WHERE sc.stream_id=s.id AND sc.status='pending'
-            ORDER BY sc.start_at ASC LIMIT 1) AS next_start_at,
-           (SELECT sc.stop_at FROM schedules sc
-            WHERE sc.stream_id=s.id AND sc.status='pending'
-            ORDER BY sc.start_at ASC LIMIT 1) AS next_stop_at
+    SELECT s.*, v.title AS video_title, at.title AS audio_title
     FROM streams s
     LEFT JOIN videos v ON v.id = s.video_id
     LEFT JOIN audio_tracks at ON at.id = s.audio_id
     WHERE s.playlist_id IS NULL
-    ORDER BY s.created_at DESC
-  `).all().map(toClientStream);
+  `).safeIntegers(true).all().map((r) => toClientStream(normalizeRow(r)));
+  sortStreamsByCreatedDesc(streams);
+  attachNextSchedules(streams, ['pending']);
   const videos = db.prepare("SELECT id, title, thumbnail FROM videos WHERE status='ready' ORDER BY title").all();
   const audioFiles = audioManager.listReady();
   const uid = req.session && req.session.userId ? Number(req.session.userId) : null;
@@ -330,25 +411,20 @@ router.get('/single', (req, res) => {
 router.get('/playlist', (req, res) => {
   const streams = db.prepare(`
     SELECT s.*, v.title AS video_title, p.name AS playlist_name, at.title AS audio_title,
-           p.shuffle AS pl_shuffle, p.loop_playlist AS pl_loop_playlist,
-           (SELECT sc.start_at FROM schedules sc
-            WHERE sc.stream_id=s.id AND sc.status='pending'
-            ORDER BY sc.start_at ASC LIMIT 1) AS next_start_at,
-           (SELECT sc.stop_at FROM schedules sc
-            WHERE sc.stream_id=s.id AND sc.status='pending'
-            ORDER BY sc.start_at ASC LIMIT 1) AS next_stop_at
+           p.shuffle AS pl_shuffle, p.loop_playlist AS pl_loop_playlist
     FROM streams s
     LEFT JOIN videos v ON v.id = s.video_id
     LEFT JOIN playlists p ON p.id = s.playlist_id
     LEFT JOIN audio_tracks at ON at.id = s.audio_id
     WHERE s.playlist_id IS NOT NULL
-    ORDER BY s.created_at DESC
-  `).all().map((s) => ({
+  `).safeIntegers(true).all().map((r) => normalizeRow(r)).map((s) => ({
     ...toClientStream(s),
     // Effective per-stream mode (own columns, else playlist defaults) so
     // the edit form preselects what will actually play.
     playlist_mode: playlistModeName(s, { shuffle: s.pl_shuffle, loop_playlist: s.pl_loop_playlist }),
   }));
+  sortStreamsByCreatedDesc(streams);
+  attachNextSchedules(streams, ['pending']);
   const playlists = db.prepare(`
     SELECT p.*, (SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id=p.id) AS item_count
     FROM playlists p 
@@ -788,17 +864,35 @@ router.post('/:id/edit', (req, res) => {
     return res.redirect(back + '?error=' + encodeURIComponent('Stream tidak ditemukan'));
   }
 
-  const pending = db.prepare("SELECT id FROM schedules WHERE stream_id=? AND status='pending'").get(id);
+  // Round 21: act on the same epoch-next pending row the
+  // prefill showed. The old .get() updated an arbitrary row
+  // and unchecking deleted EVERY pending schedule of the
+  // stream, including ones made on the Schedules page.
+  const pending = pendingScheduleTarget(id);
   if (schedule.enabled) {
     if (pending) {
-      db.prepare("UPDATE schedules SET start_at=?, stop_at=?, schedule_type='once' WHERE id=?")
-        .run(schedule.startIso, schedule.stopIso, pending.id);
+      const unchanged = parseScheduleTime(pending.start_at) !== null
+        && parseScheduleTime(pending.start_at)
+          === parseScheduleTime(schedule.startIso)
+        && ((pending.stop_at == null && schedule.stopIso == null)
+          || (parseScheduleTime(pending.stop_at) !== null
+            && parseScheduleTime(pending.stop_at)
+              === parseScheduleTime(schedule.stopIso)));
+      // Saving an unrelated stream edit with the prefilled
+      // occurrence untouched must not convert a recurring
+      // schedule to once (or rewrite its legacy time shape).
+      if (!unchanged) {
+        db.prepare("UPDATE schedules SET start_at=?, stop_at=?, schedule_type='once' WHERE id IS ? AND status='pending'")
+          .run(schedule.startIso, schedule.stopIso,
+            parseExactId(pending.id));
+      }
     } else {
       db.prepare("INSERT INTO schedules (stream_id, start_at, stop_at, status, schedule_type) VALUES (?, ?, ?, 'pending', 'once')")
         .run(id, schedule.startIso, schedule.stopIso);
     }
-  } else {
-    db.prepare("DELETE FROM schedules WHERE stream_id=? AND status='pending'").run(id);
+  } else if (pending) {
+    db.prepare("DELETE FROM schedules WHERE id IS ? AND status='pending'")
+      .run(parseExactId(pending.id));
   }
   res.redirect(back + '?notice=Stream+updated');
 });

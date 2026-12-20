@@ -15,7 +15,9 @@ const { encryptSecret, decryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl } = require('../rtmpUrl');
 const { parsePlaylistMode } = require('../playlistMode');
 const { playlistRefError, postedPlaylistRefs } = require('../playlistTypes');
-const { parseScheduleTime } = require('../scheduleTime');
+const {
+  parseScheduleTime, compareScheduleRows,
+} = require('../scheduleTime');
 
 const router = express.Router();
 
@@ -305,8 +307,7 @@ router.get('/', (req, res) => {
     LEFT JOIN videos v ON v.id = s.video_id
     LEFT JOIN playlists p ON p.id = s.playlist_id
     LEFT JOIN audio_tracks at ON at.id = s.audio_id
-    ORDER BY sc.start_at ASC
-  `).all().map(toClientStream);
+  `).all().map(toClientStream); // epoch-sorted below, not text order
   // Prefill values for the edit modal, in app TZ (never server-local time).
   const tz = appTz();
   for (const sc of schedules) {
@@ -322,10 +323,10 @@ router.get('/', (req, res) => {
       : new Date(startMs).toISOString();
     sc.stop_at = sc.stop_at == null ? null
       : (stopMs === null ? null : new Date(stopMs).toISOString());
-    sc._startMs = startMs;
   }
-  schedules.sort((a, b) => (a._startMs ?? Infinity)
-    - (b._startMs ?? Infinity));
+  // Epoch order with deterministic ties; unreadable starts
+  // last (the old Infinity-Infinity comparator was NaN).
+  schedules.sort(compareScheduleRows);
 
   const streams = db.prepare("SELECT id, name FROM streams ORDER BY name").all();
   const videos = db.prepare("SELECT id, title, thumbnail, status FROM videos WHERE status='ready' ORDER BY title").all();
@@ -697,6 +698,15 @@ router.post('/:id/toggle', (req, res) => {
   if (resumeStartMs <= Date.now()) {
     return fail('Jadwal sekali jalan ini sudah lewat dan tidak bisa diaktifkan lagi. Edit waktunya atau buat jadwal baru.');
   }
+  // Round 21: resuming arms a run, so its stop must be
+  // provable too; a garbage stop_at would run unbounded.
+  if (sch.stop_at != null && parseScheduleTime(sch.stop_at) === null) {
+    return fail('Waktu berhenti jadwal ini tidak terbaca sebagai waktu yang sah. Edit waktunya atau buat jadwal baru. Jadwal tetap di-pause.');
+  }
+  if (sch.stop_at != null
+    && parseScheduleTime(sch.stop_at) <= resumeStartMs) {
+    return fail('Waktu berhenti jadwal ini tidak sesudah waktu mulai. Edit waktunya atau buat jadwal baru. Jadwal tetap di-pause.');
+  }
   const conflict = findScheduleConflict(sch, identity, sch.id, tz);
   if (conflict) return fail(conflictMessage(conflict) + ' Jadwal tetap di-pause.');
   db.prepare("UPDATE schedules SET paused=0, status='pending', last_error=NULL WHERE id=?").run(req.params.id);
@@ -811,6 +821,13 @@ router.post('/:id/duplicate', (req, res) => {
   } else if (parseScheduleTime(sch.start_at) <= Date.now()) {
     // Never duplicate a past one-time schedule into a pending zombie.
     return fail('Jadwal sekali jalan ini sudah lewat, tidak bisa diduplikasi. Buat jadwal baru dengan waktu mendatang.');
+  } else if (sch.stop_at != null
+    && parseScheduleTime(sch.stop_at) === null) {
+    return fail('Waktu berhenti jadwal ini tidak terbaca sebagai waktu yang sah, tidak bisa diduplikasi. Edit waktunya atau buat jadwal baru.');
+  } else if (sch.stop_at != null
+    && parseScheduleTime(sch.stop_at)
+      <= parseScheduleTime(sch.start_at)) {
+    return fail('Waktu berhenti jadwal ini tidak sesudah waktu mulai, tidak bisa diduplikasi. Edit waktunya atau buat jadwal baru.');
   }
 
   // Stream copy + schedule copy are one unit of work (no orphan stream rows).
