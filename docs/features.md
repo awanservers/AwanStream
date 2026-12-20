@@ -619,7 +619,7 @@ pending → started → done | error
 ### Connect (OAuth)
 
 **Cara pakai:**
-1. Setup Google Cloud project + OAuth credentials (lihat `docs/youtube-setup.md`), isi `YOUTUBE_CLIENT_ID`/`YOUTUBE_CLIENT_SECRET`/`YOUTUBE_REDIRECT_URI` di `.env`, restart.
+1. Setup Google Cloud project + OAuth credentials (lihat `docs/youtube-setup.md`), lalu isi Client ID / Client Secret / Redirect URI di form kredensial halaman `/youtube` — langsung berlaku tanpa restart, Client Secret tersimpan terenkripsi di database dan tidak pernah ditampilkan lagi. Alternatif lama tetap jalan sebagai fallback: `YOUTUBE_CLIENT_ID`/`YOUTUBE_CLIENT_SECRET`/`YOUTUBE_REDIRECT_URI` di `.env` + restart (kredensial panel menang atas `.env`; menghapus kredensial panel kembali ke `.env`). Mengganti/menghapus kredensial menandai validasi channel basi, jadi channel perlu divalidasi/dihubungkan ulang sebelum tampil **TERVERIFIKASI** lagi.
 2. Buka `/youtube`, klik **Login dengan YouTube**, setujui akses (upload + read channel info).
 3. Channel tampil **TERVERIFIKASI** hanya sesudah token divalidasi ke API (`channels.list mine=true` dan channel_id cocok); baris DB saja tidak dianggap connected. Statistik subscriber/video/views diperbarui dari API saat validasi — jam tonton dan pendapatan tidak tersedia dari API/scope saat ini dan tidak ditampilkan (tidak ditebak).
 
@@ -651,6 +651,7 @@ Modal ditutup mid-upload: tombol persen di kartu/baris video membuka lagi modal 
 - `GET /youtube` — koneksi channel + template + analytics nyata
 - `GET /youtube/connect` / `GET /youtube/callback` — OAuth
 - `POST /youtube/disconnect/:id?` — revoke channel terpilih (tanpa id: semua channel)
+- `POST /youtube/credentials` / `POST /youtube/credentials/delete` — simpan/hapus kredensial OAuth dari panel (secret terenkripsi at-rest)
 - `POST /youtube/validate/:id` — paksa validasi ulang satu channel (tombol Validasi Ulang; halaman lain tidak memvalidasi)
 - `POST /youtube/templates`, `POST /youtube/templates/:id/delete`
 - `POST /youtube/upload/:videoId` — start upload (JSON bila Accept: application/json)

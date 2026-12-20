@@ -64,7 +64,14 @@ function readPanelCredentials() {
   }
   const clientId = id.value ? id.value.trim() : '';
   const redirectUri = redirect.value ? redirect.value.trim() : '';
-  const clientSecret = secret.value ? decryptSecret(secret.value) : null;
+  // Panel secret wajib ciphertext secretBox. Plaintext di settings
+  // (legacy / suntikan manual) BUKAN kredensial aktif normal:
+  // status rusak jujur, admin isi ulang / hapus. decryptSecret
+  // pass-through plaintext hanya untuk kolom token/key lama yang
+  // dimigrasi migrateSecrets() — settings tidak termasuk migrasi
+  // itu, jadi jangan warisi kelonggarannya di sini.
+  const clientSecret = secret.value && isEncrypted(secret.value)
+    ? decryptSecret(secret.value) : null;
   if (id.ambiguous || secret.ambiguous || redirect.ambiguous
     || !clientId || !redirectUri || !clientSecret) {
     return { state: 'broken' };
@@ -168,6 +175,17 @@ function validateCredentialsInput(input) {
     };
   }
   if (!clientSecret) return { error: 'Client Secret wajib diisi.' };
+  if (clientSecret.startsWith('enc:')) {
+    // secretBox.encryptSecret pass-through nilai berprefix enc:v1:
+    // (dianggap sudah terenkripsi). Secret kiriman admin berprefix
+    // itu akan tersimpan persis sebagai plaintext di DB. Tolak di
+    // sini; pesan tidak menggemakan nilai yang dikirim.
+    return {
+      error: 'Client Secret tidak wajar (berawalan enc:). '
+        + 'Salin Client Secret persis dari Google Cloud Console, '
+        + 'bukan nilai terenkripsi dari database.',
+    };
+  }
   if (clientSecret.length > MAX_SECRET_LEN || /\s/.test(clientSecret)) {
     return {
       error: 'Client Secret tidak wajar (terlalu panjang atau mengandung spasi). '
@@ -190,16 +208,80 @@ function validateCredentialsInput(input) {
   if (!url.hostname || url.username || url.password) {
     return { error: 'Redirect URI tidak valid: host wajib ada dan tidak boleh berisi username/password.' };
   }
+  // URL parser menormalisasi /youtube/./callback menjadi
+  // /youtube/callback dan membuang '?' kosong; nilai mentah yang
+  // disimpan/didaftarkan ke Google harus persis, jadi tolak bentuk
+  // mentah yang tidak persis itu juga.
+  if (/\/\.{1,2}(\/|$)/.test(redirectUri) || /%2e/i.test(redirectUri)) {
+    return {
+      error: 'Path Redirect URI harus persis /youtube/callback '
+        + '(tanpa segmen . atau ..).',
+    };
+  }
   if (url.pathname !== '/youtube/callback') {
     return {
       error: 'Path Redirect URI harus persis /youtube/callback '
         + '(tanpa slash tambahan di akhir).',
     };
   }
-  if (url.search || url.hash) {
+  if (url.search || url.hash || redirectUri.includes('?')
+    || redirectUri.includes('#')) {
     return { error: 'Redirect URI tidak boleh berisi query (?) atau fragment (#).' };
   }
   return { value: { clientId, clientSecret, redirectUri } };
+}
+
+// Fingerprint efektif untuk membandingkan kredensial sebelum/sesudah
+// perubahan (di memori saja, tidak pernah dilog/dikirim).
+function effectiveFingerprint() {
+  const eff = getEffectiveCredentials();
+  return eff
+    ? [eff.clientId, eff.clientSecret, eff.redirectUri].join('\n')
+    : null;
+}
+
+/**
+ * Tandai validasi semua channel basi. Validasi kemarin dilakukan di
+ * bawah kredensial OAuth lama; sesudah Client ID/Secret diganti atau
+ * kredensial dihapus, label TERVERIFIKASI/connected tidak boleh
+ * hidup dari cache TTL 10 menit. last_validated_at=NULL membuat
+ * validationIsStale() benar untuk semua state, jadi halaman YouTube
+ * memvalidasi ulang dan halaman lain berhenti melabeli terverifikasi
+ * sampai itu terjadi.
+ *
+ * Dipanggil DI DALAM transaksi simpan/hapus: bila UPDATE diabaikan
+ * diam-diam (trigger RAISE(IGNORE)) verifikasi di sini throw dan
+ * seluruh transaksi rollback — kredensial lama utuh, bukan berubah
+ * dengan cache validasi lama yang masih segar. Tabel/kolom yang
+ * tidak ada (skema eksotis tanpa youtube_accounts) dilewati: tidak
+ * ada channel yang bisa terlabeli, dan getStatus/isValidated tetap
+ * mewajibkan isConfigured().
+ */
+function invalidateChannelValidation() {
+  let obj = null;
+  try {
+    obj = db.prepare("SELECT type FROM sqlite_master WHERE name = 'youtube_accounts' COLLATE NOCASE AND type != 'trigger'").get() || null;
+  } catch (_) { return; }
+  if (!obj || obj.type !== 'table') return;
+  let cols;
+  try {
+    cols = db.prepare('PRAGMA table_xinfo("youtube_accounts")').all();
+  } catch (_) { return; }
+  const col = (name) => cols.find((c) => String(c.name).toLowerCase() === name);
+  const stateCol = col('validation_state');
+  const atCol = col('last_validated_at');
+  if (!stateCol || !atCol || atCol.hidden === 2 || atCol.hidden === 3) return;
+  db.prepare('UPDATE youtube_accounts SET last_validated_at = NULL').run();
+  const fresh = db.prepare(
+    'SELECT COUNT(*) AS c FROM youtube_accounts WHERE last_validated_at IS NOT NULL'
+  ).get().c;
+  if (fresh > 0) {
+    const err = new Error('Perubahan kredensial YouTube tidak terverifikasi '
+      + '(validasi channel lama tidak bisa ditandai basi). '
+      + 'Periksa skema/trigger tabel youtube_accounts, lalu coba lagi.');
+    err.code = 'YOUTUBE_CREDENTIALS_UNVERIFIED';
+    throw err;
+  }
 }
 
 /**
@@ -216,7 +298,7 @@ function savePanelCredentials(input) {
   }
   const { clientId, clientSecret, redirectUri } = checked.value;
   const encrypted = encryptSecret(clientSecret);
-  if (!isEncrypted(encrypted)) {
+  if (!isEncrypted(encrypted) || encrypted === clientSecret) {
     // secretBox passes plaintext through when no SESSION_SECRET /
     // ENCRYPTION_KEY is set. Refuse: the secret must never land in
     // the DB as plaintext.
@@ -225,6 +307,7 @@ function savePanelCredentials(input) {
       + 'belum diset di server. Set SESSION_SECRET di .env lalu restart, '
       + 'kemudian isi form ini lagi.');
   }
+  const beforeFingerprint = effectiveFingerprint();
   try {
     db.transaction(() => {
       const del = db.prepare('DELETE FROM settings WHERE key = ?');
@@ -233,21 +316,29 @@ function savePanelCredentials(input) {
       ins.run(KEY_CLIENT_ID, clientId);
       ins.run(KEY_CLIENT_SECRET, encrypted);
       ins.run(KEY_REDIRECT_URI, redirectUri);
+      // Verify INSIDE the transaction (a RAISE(IGNORE) trigger makes
+      // writes a silent no-op): what reads back must decrypt to
+      // exactly what was submitted. Throwing here rolls back, so a
+      // failed save leaves the previous credentials untouched
+      // instead of destroying them before verification.
+      const after = readPanelCredentials();
+      if (after.state !== 'ok'
+        || after.clientId !== clientId
+        || after.clientSecret !== clientSecret
+        || after.redirectUri !== redirectUri) {
+        const err = new Error('Kredensial YouTube tidak terverifikasi tersimpan. '
+          + 'Periksa skema/trigger tabel settings di database, lalu coba lagi.');
+        err.code = 'YOUTUBE_CREDENTIALS_UNVERIFIED';
+        throw err;
+      }
+      if (effectiveFingerprint() !== beforeFingerprint) {
+        invalidateChannelValidation();
+      }
     })();
-  } catch (_) {
+  } catch (e) {
+    if (e && e.code === 'YOUTUBE_CREDENTIALS_UNVERIFIED') throw e;
     throw new Error('Kredensial YouTube gagal disimpan ke database. '
       + 'Periksa log server, lalu coba lagi.');
-  }
-  // Verify the write really landed (a RAISE(IGNORE) trigger makes
-  // writes a silent no-op): what reads back must decrypt to exactly
-  // what was submitted, without ever logging the value.
-  const after = readPanelCredentials();
-  if (after.state !== 'ok'
-    || after.clientId !== clientId
-    || after.clientSecret !== clientSecret
-    || after.redirectUri !== redirectUri) {
-    throw new Error('Kredensial YouTube tidak terverifikasi tersimpan. '
-      + 'Periksa skema/trigger tabel settings di database, lalu coba lagi.');
   }
   return getCredentialsStatus();
 }
@@ -258,19 +349,29 @@ function savePanelCredentials(input) {
  */
 function deletePanelCredentials() {
   const before = readPanelCredentials();
+  const beforeFingerprint = effectiveFingerprint();
   try {
     db.transaction(() => {
       const del = db.prepare('DELETE FROM settings WHERE key = ?');
       for (const key of ALL_KEYS) del.run(key);
+      // Verify inside the transaction: a silent no-op delete rolls
+      // back instead of reporting success, and a failed delete
+      // leaves the old credentials (and validation cache) intact.
+      const after = readPanelCredentials();
+      if (after.state !== 'none') {
+        const err = new Error('Kredensial YouTube dari panel tidak terverifikasi terhapus. '
+          + 'Periksa skema/trigger tabel settings di database, lalu coba lagi.');
+        err.code = 'YOUTUBE_CREDENTIALS_UNVERIFIED';
+        throw err;
+      }
+      if (effectiveFingerprint() !== beforeFingerprint) {
+        invalidateChannelValidation();
+      }
     })();
-  } catch (_) {
+  } catch (e) {
+    if (e && e.code === 'YOUTUBE_CREDENTIALS_UNVERIFIED') throw e;
     throw new Error('Kredensial YouTube dari panel gagal dihapus. '
       + 'Periksa log server, lalu coba lagi.');
-  }
-  const after = readPanelCredentials();
-  if (after.state !== 'none') {
-    throw new Error('Kredensial YouTube dari panel tidak terverifikasi terhapus. '
-      + 'Periksa skema/trigger tabel settings di database, lalu coba lagi.');
   }
   return { existed: before.state !== 'none', status: getCredentialsStatus() };
 }

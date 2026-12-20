@@ -205,6 +205,14 @@ async function main() {
       clientId: PANEL_ID_2, clientSecret: PANEL_SECRET_2,
       redirectUri: 'https://panel.example/youtube/callback?x=1',
     }],
+    ['redirect query kosong (?)', {
+      clientId: PANEL_ID_2, clientSecret: PANEL_SECRET_2,
+      redirectUri: 'https://panel.example/youtube/callback?',
+    }],
+    ['redirect segmen titik', {
+      clientId: PANEL_ID_2, clientSecret: PANEL_SECRET_2,
+      redirectUri: 'https://panel.example/youtube/./callback',
+    }],
     ['redirect bukan URL', {
       clientId: PANEL_ID_2, clientSecret: PANEL_SECRET_2,
       redirectUri: 'panel.example/youtube/callback',
@@ -258,6 +266,64 @@ async function main() {
     && authed.clientSecret === PANEL_SECRET_2);
   check('getAccessToken jalan dengan kredensial panel',
     (await manager.getAccessToken(exchanged.accountId)) === 'access-for-refresh-panel');
+
+  // ---------- regresi mayor 1+2: enc: secret, simpan gagal, cache ----------
+  process.stdout.write('[regresi] enc: ditolak, gagal simpan utuh, validasi basi\n');
+  const freshStatus = manager.getStatus();
+  check('channel segar valid: connected+configured+terverifikasi',
+    freshStatus.connected === true && freshStatus.configured === true
+    && freshStatus.accounts[0].verified === true);
+  const ENC_SECRET = 'enc:v1:AAAA:BBBB:CCCC';
+  let encErr = null;
+  try {
+    manager.savePanelCredentials({
+      clientId: PANEL_ID, clientSecret: ENC_SECRET,
+      redirectUri: 'https://panel.example/youtube/callback',
+    });
+  } catch (e) { encErr = e; }
+  check('secret berprefix enc:v1: ditolak tanpa menggemakan nilai',
+    !!encErr && !encErr.message.includes(ENC_SECRET)
+    && !encErr.message.includes('AAAA'));
+  check('kredensial lama tetap bekerja sesudah penolakan enc:',
+    rawSetting(keys.KEY_CLIENT_ID) === PANEL_ID_2
+    && decryptSecret(rawSetting(keys.KEY_CLIENT_SECRET)) === PANEL_SECRET_2
+    && manager.getStatus().connected === true
+    && manager.getStatus().accounts[0].verified === true);
+  // Simpan yang gagal verifikasi (INSERT diabaikan trigger) harus
+  // rollback: kredensial lama + cache validasi segar utuh.
+  db.exec("CREATE TRIGGER yt_cred_ignore_insert BEFORE INSERT ON settings "
+    + "BEGIN SELECT RAISE(IGNORE); END");
+  let failErr = null;
+  try {
+    manager.savePanelCredentials({
+      clientId: PANEL_ID, clientSecret: PANEL_SECRET,
+      redirectUri: 'https://panel.example/youtube/callback',
+    });
+  } catch (e) { failErr = e; }
+  db.exec('DROP TRIGGER yt_cred_ignore_insert');
+  check('simpan gagal verifikasi throw jelas',
+    !!failErr && !ALL_SECRETS.some((x) => failErr.message.includes(x)));
+  check('simpan gagal tidak merusak kredensial lama (rollback)',
+    rawSetting(keys.KEY_CLIENT_ID) === PANEL_ID_2
+    && decryptSecret(rawSetting(keys.KEY_CLIENT_SECRET)) === PANEL_SECRET_2
+    && manager.isConfigured() === true
+    && manager.getStatus().connected === true
+    && manager.getStatus().accounts[0].verified === true);
+  // Ganti Client ID: validasi channel langsung basi.
+  manager.savePanelCredentials({
+    clientId: PANEL_ID, clientSecret: PANEL_SECRET,
+    redirectUri: 'https://panel.example/youtube/callback',
+  });
+  const staleStatus = manager.getStatus();
+  check('ganti Client ID: validasi basi, tidak connected/terverifikasi',
+    staleStatus.connected === false && staleStatus.configured === true
+    && staleStatus.accounts[0].verified === false
+    && manager.validationIsStale(staleStatus.accounts[0]) === true);
+  // Kembalikan kredensial panel2 untuk bagian HTTP di bawah.
+  manager.savePanelCredentials({
+    clientId: PANEL_ID_2, clientSecret: PANEL_SECRET_2,
+    redirectUri: 'https://panel2.example/youtube/callback',
+  });
 
   // ---------- HTTP: form, CSRF, auth, simpan/hapus lewat panel ----------
   process.stdout.write('[http] form panel + CSRF + login wajib\n');
@@ -379,6 +445,10 @@ async function main() {
   });
   check('connect sesudah hapus memakai .env lagi',
     (connectEnv.headers.get('location') || '').includes(encodeURIComponent(ENV_ID)));
+  const afterDelete = manager.getStatus();
+  check('hapus kredensial panel: channel tidak lagi terverifikasi dari cache',
+    afterDelete.connected === false
+    && afterDelete.accounts[0].verified === false);
 
   delete process.env.YOUTUBE_CLIENT_ID;
   delete process.env.YOUTUBE_CLIENT_SECRET;
@@ -386,10 +456,33 @@ async function main() {
   check('panel kosong + .env kosong: belum diset',
     credentials.getCredentialsStatus().source === null
     && manager.isConfigured() === false);
+  const unsetStatus = manager.getStatus();
+  check('tanpa kredensial sama sekali: tidak connected/configured/terverifikasi',
+    unsetStatus.connected === false && unsetStatus.configured === false
+    && unsetStatus.accounts[0].verified === false);
   const page3 = await (await fetch(base + '/youtube', { headers: { Cookie: cookie } })).text();
   check('form tampil saat belum diset, redirect terisi dari origin panel',
     page3.includes('Belum diset')
     && page3.includes('value="' + base + '/youtube/callback"'));
+
+  // Hapus total saat channel segar valid: status jujur seketika,
+  // bukan connected dari cache TTL (mayor 2).
+  manager.savePanelCredentials({
+    clientId: PANEL_ID, clientSecret: PANEL_SECRET,
+    redirectUri: 'https://panel.example/youtube/callback',
+  });
+  db.prepare("UPDATE youtube_accounts SET validation_state = 'valid', "
+    + 'last_validated_at = CURRENT_TIMESTAMP').run();
+  check('sebelum hapus total: channel segar valid connected',
+    manager.getStatus().connected === true);
+  manager.deletePanelCredentials();
+  const deletedStatus = manager.getStatus();
+  check('hapus kredensial total: tidak connected/configured/terverifikasi',
+    manager.isConfigured() === false
+    && deletedStatus.connected === false
+    && deletedStatus.configured === false
+    && deletedStatus.accounts[0].verified === false
+    && manager.validationIsStale(deletedStatus.accounts[0]) === true);
 
   // Panel rusak (baris parsial) tidak diam-diam fallback ke .env.
   process.env.YOUTUBE_CLIENT_ID = ENV_ID;
@@ -404,6 +497,19 @@ async function main() {
   const cleaned = manager.deletePanelCredentials();
   check('hapus kredensial rusak kembali ke .env',
     cleaned.existed === true && cleaned.status.source === 'env');
+  // Secret plaintext legacy di settings: rusak jujur, bukan aktif.
+  const insSetting = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)');
+  insSetting.run(keys.KEY_CLIENT_ID, PANEL_ID);
+  insSetting.run(keys.KEY_CLIENT_SECRET, PANEL_SECRET);
+  insSetting.run(keys.KEY_REDIRECT_URI, 'https://panel.example/youtube/callback');
+  const plainStatus = credentials.getCredentialsStatus();
+  check('secret plaintext di settings: status rusak, tidak aktif/fallback',
+    plainStatus.source === 'panel-broken' && plainStatus.configured === false
+    && manager.isConfigured() === false
+    && manager.getStatus().connected === false);
+  manager.deletePanelCredentials();
+  check('hapus plaintext legacy kembali ke .env',
+    credentials.getCredentialsStatus().source === 'env');
 
   // ---------- secret tidak pernah ke log/audit ----------
   process.stdout.write('[log] secret tidak bocor ke log/audit\n');
