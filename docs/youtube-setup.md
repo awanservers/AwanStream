@@ -1,8 +1,6 @@
-# YouTube Upload — Setup Guide
+# YouTube — Setup Guide
 
-Panduan setup OAuth credentials di Google Cloud Console untuk fitur YouTube upload di AwanStream.
-
-> **Phase 1 status:** Authentication only. Upload feature menyusul di Phase 2.
+Panduan setup OAuth credentials di Google Cloud Console untuk fitur YouTube di AwanStream: upload video dan event live otomatis (termasuk rotasi judul/thumbnail dari jadwal).
 
 ---
 
@@ -42,6 +40,7 @@ Wajib sebelum bikin OAuth client.
 5. **Scopes** → klik **Add or Remove Scopes** → cari & centang:
    - `youtube.upload`
    - `youtube.readonly`
+   - `youtube.force-ssl` (wajib untuk event live otomatis: membuat/mengikat/menyiarkan/menutup live broadcast)
 6. **Save and Continue**
 7. **Test users** → klik **Add Users** → tambahkan email Google kamu (yang punya channel)
 8. **Save and Continue** → **Back to Dashboard**
@@ -85,7 +84,7 @@ npm start
 3. Browser akan redirect ke halaman consent Google
 4. Login dengan akun yang punya channel target
 5. Kalau muncul warning "Google hasn't verified this app" — klik **Advanced** → **Go to AwanStream (unsafe)**. Ini wajar untuk app dalam status Testing, aman karena ini app kamu sendiri.
-6. Setujui akses (upload + read channel info)
+6. Setujui akses (upload + read channel info + kelola live broadcast)
 7. Browser redirect kembali ke `/youtube/callback` → AwanStream dapat token → status berubah jadi **Connected**
 
 ---
@@ -122,10 +121,32 @@ Wajar untuk Testing mode. Klik **Advanced** → **Go to AwanStream**. Aman karen
   - User revoke manual di [Google Account permissions](https://myaccount.google.com/permissions)
   - Password Google diubah
 
+### Channel lama bertanda "perlu tautkan ulang"
+Channel yang terhubung sebelum fitur event otomatis hanya punya izin
+`youtube.upload` + `youtube.readonly`, belum `youtube.force-ssl`. Panel
+menandainya "perlu tautkan ulang" di halaman YouTube dan di pilihan
+channel form jadwal, dan jadwal event untuk channel itu ditolak dengan
+pesan jelas. Perbaikannya: di halaman YouTube hubungkan lagi channel
+yang sama (tombol Connect/Hubungkan) dan setujui izin baru di halaman
+consent Google. Pastikan `youtube.force-ssl` sudah ditambahkan di
+OAuth consent screen (langkah 3) bila Google memintanya. Token baru
+menggantikan token lama; jadwal yang sudah tersimpan tidak perlu
+dibuat ulang.
+
 ### Quota limit
 - Default quota: **10,000 units/hari** per project
 - Upload video = ~1,600 units
 - Maksimal ~6 video/hari di default quota
+- Satu event live otomatis memakai beberapa panggilan API (buat
+  broadcast/stream, bind, thumbnail, transition, complete); bila kuota
+  habis, jadwal gagal dengan pesan kuota yang jelas sebelum RTMP jalan
+  dan pembuatan event tidak dicoba ulang otomatis. Pengecualian:
+  pembersihan broadcast yang gagal karena kuota dicoba lagi dengan
+  backoff persisten (mulai 30 menit) sampai broadcast terbukti
+  bersih, dan event baru tidak dibuat di atasnya
+- Thumbnail rotasi event otomatis hanya bisa JPG/PNG/GIF maks 2 MB
+  (batas `thumbnails.set`); grup berisi WEBP/SVG/BMP atau gambar
+  lebih besar ditolak saat jadwal disimpan
 - Reset jam **00:00 Pacific Time** (= 15:00 WIB)
 - Request quota increase di [Google Cloud Console quota page](https://console.cloud.google.com/iam-admin/quotas) kalau perlu
 

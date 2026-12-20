@@ -180,6 +180,38 @@ function ensureSchemaInner() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
     )`],
+    // Fase 2: satu baris per run event otomatis YouTube. Tanpa FK:
+    // riwayat run harus tetap tercatat walau jadwal/stream/channel
+    // dihapus sesudahnya (broadcast_id tidak boleh hilang dari catatan).
+    // ingestion_key_enc = stream key ingestion YouTube, terenkripsi
+    // (secretBox), tidak pernah dikirim ke client / di-log.
+    ['youtube_live_runs', `CREATE TABLE IF NOT EXISTS youtube_live_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      schedule_id INTEGER,
+      stream_id INTEGER,
+      youtube_account_id INTEGER,
+      occurrence_start TEXT,
+      status TEXT NOT NULL DEFAULT 'creating',
+      broadcast_id TEXT,
+      live_stream_id TEXT,
+      ingestion_address TEXT,
+      ingestion_key_enc TEXT,
+      title TEXT,
+      title_item_id INTEGER,
+      thumbnail_item_id INTEGER,
+      title_index INTEGER,
+      thumbnail_index INTEGER,
+      title_count INTEGER,
+      thumbnail_count INTEGER,
+      rotation_applied INTEGER NOT NULL DEFAULT 0,
+      cancel_requested INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      cleanup_attempts INTEGER NOT NULL DEFAULT 0,
+      next_retry_at TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      completed_at DATETIME
+    )`],
     ['settings', `CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT
@@ -207,7 +239,7 @@ function ensureSchemaInner() {
     'playlist_items', 'playlist_audio_items', 'playlist_title_items',
     'playlist_thumbnail_items', 'stream_history', 'folders', 'images',
     'audio_tracks', 'youtube_accounts', 'youtube_uploads',
-    'youtube_templates', 'settings',
+    'youtube_templates', 'settings', 'youtube_live_runs',
   ]);
   const quoteIdent = (name) => '"' + String(name).replace(/"/g, '""') + '"';
   // Round 15: strip SQL comments before parsing a CREATE statement.
@@ -1204,6 +1236,70 @@ function ensureSchemaInner() {
   addsc('subset_video_count', 'INTEGER NOT NULL', '0');
   addsc('subset_audio_count', 'INTEGER NOT NULL', '0');
   addsc('subset_mode', 'TEXT', "'sequential'");
+  // Fase 2 rotasi aset + event otomatis YouTube: channel eksplisit,
+  // grup rotasi, kategori, kursor sequential (indeks berikutnya) dan
+  // pilihan terakhir random (anti pengulangan langsung).
+  addsc('youtube_account_id', 'INTEGER', 'NULL');
+  addsc('rotation_title_playlist_id', 'INTEGER', 'NULL');
+  addsc('rotation_thumbnail_playlist_id', 'INTEGER', 'NULL');
+  addsc('youtube_category', 'TEXT', 'NULL');
+  addsc('rotation_title_cursor', 'INTEGER NOT NULL', '0');
+  addsc('rotation_thumbnail_cursor', 'INTEGER NOT NULL', '0');
+  addsc('rotation_last_title_item_id', 'INTEGER', 'NULL');
+  addsc('rotation_last_thumbnail_item_id', 'INTEGER', 'NULL');
+
+  // youtube_live_runs column guards (bare/legacy table) + unique
+  // active-run index: satu occurrence jadwal tidak boleh punya dua
+  // run aktif (idempotensi retry/restart/tick dobel).
+  const ylrAdd = makeAdder('youtube_live_runs', tableCols('youtube_live_runs'));
+  ylrAdd('schedule_id', 'INTEGER', 'NULL');
+  ylrAdd('stream_id', 'INTEGER', 'NULL');
+  ylrAdd('youtube_account_id', 'INTEGER', 'NULL');
+  ylrAdd('occurrence_start', 'TEXT', 'NULL');
+  ylrAdd('status', 'TEXT NOT NULL', "'creating'");
+  ylrAdd('broadcast_id', 'TEXT', 'NULL');
+  ylrAdd('live_stream_id', 'TEXT', 'NULL');
+  ylrAdd('ingestion_address', 'TEXT', 'NULL');
+  ylrAdd('ingestion_key_enc', 'TEXT', 'NULL');
+  ylrAdd('title', 'TEXT', 'NULL');
+  ylrAdd('title_item_id', 'INTEGER', 'NULL');
+  ylrAdd('thumbnail_item_id', 'INTEGER', 'NULL');
+  ylrAdd('title_index', 'INTEGER', 'NULL');
+  ylrAdd('thumbnail_index', 'INTEGER', 'NULL');
+  ylrAdd('title_count', 'INTEGER', 'NULL');
+  ylrAdd('thumbnail_count', 'INTEGER', 'NULL');
+  ylrAdd('rotation_applied', 'INTEGER NOT NULL', '0');
+  ylrAdd('cancel_requested', 'INTEGER NOT NULL', '0');
+  ylrAdd('last_error', 'TEXT', 'NULL');
+  // Pemulihan pembersihan broadcast: percobaan + jadwal retry
+  // berikutnya (backoff persisten untuk cleanup_failed/
+  // complete_failed, lihat src/youtubeLive.js).
+  ylrAdd('cleanup_attempts', 'INTEGER NOT NULL', '0');
+  ylrAdd('next_retry_at', 'TEXT', 'NULL');
+  ylrAdd('created_at', 'DATETIME', 'NULL');
+  ylrAdd('updated_at', 'DATETIME', 'NULL');
+  ylrAdd('completed_at', 'DATETIME', 'NULL');
+  if (!nonTableTables.has('youtube_live_runs')) {
+    try {
+      // Indeks lama belum mencakup cleanup_failed: buat ulang
+      // supaya status pemulihan ikut unik per occurrence.
+      const idx = db.prepare(
+        `SELECT sql FROM sqlite_master WHERE type='index'
+           AND name='idx_yt_live_runs_active'`).get();
+      if (idx && !(idx.sql || '').includes('cleanup_failed')) {
+        db.exec('DROP INDEX idx_yt_live_runs_active');
+      }
+      db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_yt_live_runs_active
+        ON youtube_live_runs(schedule_id, occurrence_start)
+        WHERE status IN ('creating', 'ready', 'live', 'completing',
+                         'complete_failed', 'cleanup_failed')`);
+    } catch (err) {
+      console.error('[db] Indeks unik run event YouTube aktif gagal '
+        + 'dibuat: ' + (err && err.message ? err.message : String(err))
+        + '. Idempotensi occurrence mengandalkan pemeriksaan aplikasi '
+        + 'sampai indeks itu bisa dibuat manual.');
+    }
+  }
 
   // YouTube accounts migrations
   const ytcols = tableCols('youtube_accounts');
@@ -2329,9 +2425,15 @@ function ensureSchemaInner() {
     ['streams', [
       ['schedules', 'stream_id'],
       ['stream_history', 'stream_id'],
+      ['youtube_live_runs', 'stream_id'],
     ]],
+    ['schedules', [['youtube_live_runs', 'schedule_id']]],
     ['users', [['playlists', 'user_id']]],
-    ['youtube_accounts', [['youtube_uploads', 'account_id']]],
+    ['youtube_accounts', [
+      ['youtube_uploads', 'account_id'],
+      ['schedules', 'youtube_account_id'],
+      ['youtube_live_runs', 'youtube_account_id'],
+    ]],
     ['youtube_templates', [['youtube_uploads', 'template_id']]],
   ];
   for (const [target, refs] of orphanGuards) {

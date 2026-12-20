@@ -167,6 +167,9 @@
                   </span>
                 </div>
 
+                <% if (acc.liveReady === false) { %>
+                  <div class="yt-badge-active" title="Channel ini terhubung sebelum fitur event otomatis; izin youtube.force-ssl belum diberikan">PERLU TAUTKAN ULANG UNTUK EVENT OTOMATIS</div>
+                <% } %>
                 <% if (_isFreshValid(acc)) { %>
                   <div class="yt-badge-active">TERVERIFIKASI</div>
                 <% } else { %>

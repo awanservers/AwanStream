@@ -177,15 +177,28 @@ function schToggleDay(btn) {
   document.getElementById('sch-repeat-days-val').value = selectedDays.join(',');
 }
 
-// Toggle YouTube Event (Feature currently disabled pending YouTube Live API)
+// Toggle YouTube Event: detail event tampil dan stream key manual
+// disembunyikan (tidak dipakai, tidak wajib) saat event otomatis aktif.
 function schToggleYtEvent(isChecked) {
   const details = document.getElementById('sch-yt-event-details');
   const keyGroup = document.getElementById('sch-stream-key-group');
   const keyInput = document.getElementById('sch-stream-key');
 
-  if (details) details.style.display = 'none';
-  if (keyGroup) keyGroup.style.display = 'block';
-  if (keyInput) keyInput.required = true;
+  if (details) details.style.display = isChecked ? 'block' : 'none';
+  if (keyGroup) keyGroup.style.display = isChecked ? 'none' : 'block';
+  if (keyInput) keyInput.required = !isChecked;
+}
+
+// Toggle event/rotasi di modal edit (field sama dengan form buat).
+function editToggleYtEvent(isChecked) {
+  const details = document.getElementById('edit-yt-event-details');
+  if (details) details.style.display = isChecked ? 'block' : 'none';
+}
+function editToggleAssetRotation(isChecked) {
+  const rotFields = document.getElementById('edit-rotation-details');
+  const manualFields = document.getElementById('edit-manual-details');
+  if (rotFields) rotFields.style.display = isChecked ? 'block' : 'none';
+  if (manualFields) manualFields.style.display = isChecked ? 'none' : 'block';
 }
 
 // Toggle Asset Rotation inside YouTube Event (Screenshot 4)
@@ -213,58 +226,6 @@ function schUpdateCounter(inputId, counterId, maxLen) {
   counter.textContent = (input.value ? input.value.length : 0) + '/' + maxLen;
 }
 
-// Channel Dropdown Functions (Screenshot 1 & 2)
-function schToggleChannelDropdown(e) {
-  if (e) e.stopPropagation();
-  const menu = document.getElementById('sch-channel-menu');
-  const trigger = document.querySelector('.sh-channel-trigger');
-  if (!menu) return;
-  const isOpen = menu.style.display === 'block';
-  menu.style.display = isOpen ? 'none' : 'block';
-  if (trigger) {
-    if (isOpen) trigger.classList.remove('open');
-    else trigger.classList.add('open');
-  }
-}
-
-function schSelectChannel(name, code, color) {
-  const nameEl = document.getElementById('sch-curr-channel-name');
-  if (nameEl) nameEl.textContent = name;
-  const avatar = document.getElementById('sch-curr-avatar');
-  if (avatar) {
-    avatar.textContent = code;
-    avatar.style.background = color;
-  }
-  const valInput = document.getElementById('sch-channel-name-val');
-  if (valInput) valInput.value = name;
-  
-  // update selected class
-  document.querySelectorAll('.sh-channel-item').forEach(item => {
-    const span = item.querySelector('span');
-    if (span && span.textContent.trim() === name) {
-      item.classList.add('selected');
-    } else {
-      item.classList.remove('selected');
-    }
-  });
-
-  const menu = document.getElementById('sch-channel-menu');
-  if (menu) menu.style.display = 'none';
-  const trigger = document.querySelector('.sh-channel-trigger');
-  if (trigger) trigger.classList.remove('open');
-}
-
-// Close channel menu on outside click
-document.addEventListener('click', function(e) {
-  const dropdown = document.getElementById('sch-channel-dropdown');
-  if (dropdown && !dropdown.contains(e.target)) {
-    const menu = document.getElementById('sch-channel-menu');
-    if (menu) menu.style.display = 'none';
-    const trigger = document.querySelector('.sh-channel-trigger');
-    if (trigger) trigger.classList.remove('open');
-  }
-});
-
 // Handle Platform Change
 function schHandlePlatformChange(val) {
   const rtmpVal = document.getElementById('sch-rtmp-url-val');
@@ -275,6 +236,11 @@ function schHandlePlatformChange(val) {
   if (val === 'custom') {
     customWrap.style.display = 'block';
     ytEventBox.style.display = 'none';
+    const ytCheckCustom = document.getElementById('sch-check-yt-event');
+    if (ytCheckCustom && ytCheckCustom.checked) {
+      ytCheckCustom.checked = false;
+      schToggleYtEvent(false);
+    }
     rtmpVal.value = customInput.value || '';
     customInput.required = true;
   } else {
@@ -287,6 +253,11 @@ function schHandlePlatformChange(val) {
       ytEventBox.style.display = 'block';
     } else {
       ytEventBox.style.display = 'none';
+      const ytCheck = document.getElementById('sch-check-yt-event');
+      if (ytCheck && ytCheck.checked) {
+        ytCheck.checked = false;
+        schToggleYtEvent(false);
+      }
     }
   }
 }
@@ -298,16 +269,6 @@ document.querySelectorAll('.js-delete-schedule').forEach(function (btn) {
     confirmDeleteSchedule(btn.getAttribute('data-schedule-id'), btn.getAttribute('data-stream-name') || '', btn.getAttribute('data-status') || '', btn.getAttribute('data-schedule-token') || '', btn.getAttribute('data-stop-failed') === '1');
   });
 });
-document.querySelectorAll('.js-channel-item').forEach(function (item) {
-  item.addEventListener('click', function () {
-    schSelectChannel(
-      item.getAttribute('data-channel-name') || '',
-      item.getAttribute('data-channel-code') || '',
-      item.getAttribute('data-channel-color') || '#ef4444'
-    );
-  });
-});
-
 // Delete Confirmation
 function confirmDeleteSchedule(id, name, status, scheduleToken, stopFailed) {
   var liveNote = stopFailed
@@ -506,6 +467,37 @@ function openScheduleEditModal(btn) {
   document.getElementById('edit-date-range-end').value = btn.getAttribute('data-date-range-end') || '';
   document.getElementById('edit-start-at').value = btn.getAttribute('data-start-local') || '';
   document.getElementById('edit-stop-at').value = btn.getAttribute('data-stop-local') || '';
+  // Konfigurasi event otomatis/rotasi dari data attributes kartu.
+  var attr = function (n) { return btn.getAttribute(n) || ''; };
+  var setVal = function (id, v) {
+    var el = document.getElementById(id);
+    if (el) el.value = v;
+  };
+  var autoEvent = attr('data-auto-youtube-event') === '1';
+  var rotation = attr('data-use-asset-rotation') === '1';
+  var ytCheck = document.getElementById('edit-check-yt-event');
+  if (ytCheck) ytCheck.checked = autoEvent;
+  var rotCheck = document.getElementById('edit-check-asset-rotation');
+  if (rotCheck) rotCheck.checked = rotation;
+  setVal('edit-youtube-account-id', attr('data-youtube-account-id'));
+  setVal('edit-title-playlist-id', attr('data-rotation-title-playlist-id'));
+  setVal('edit-thumbnail-playlist-id', attr('data-rotation-thumbnail-playlist-id'));
+  setVal('edit-rotation-mode', attr('data-asset-rotation-mode') || 'sequential');
+  setVal('edit-default-desc', attr('data-default-description'));
+  setVal('edit-default-tags', attr('data-default-tags'));
+  setVal('edit-yt-template-select', attr('data-youtube-template'));
+  setVal('edit-yt-title-input', attr('data-youtube-title'));
+  setVal('edit-yt-desc-input', attr('data-youtube-description'));
+  setVal('edit-yt-tags-input', attr('data-youtube-tags'));
+  setVal('edit-yt-category-select', attr('data-youtube-category'));
+  setVal('edit-yt-privacy-select', attr('data-privacy'));
+  syncTemplateFollowLabels('edit-yt-template-select', 'edit-yt-category-select', 'edit-yt-privacy-select');
+  var aiYes = document.getElementById('edit-ai-yes');
+  var aiNo = document.getElementById('edit-ai-no');
+  if (aiYes) aiYes.checked = attr('data-is-ai-content') === '1';
+  if (aiNo) aiNo.checked = attr('data-is-ai-content') !== '1';
+  editToggleYtEvent(autoEvent);
+  editToggleAssetRotation(rotation);
   var repeat = (btn.getAttribute('data-repeat-days') || '').split(',').filter(Boolean);
   document.querySelectorAll('.edit-day-btn').forEach(function (b) {
     b.classList.toggle('active', repeat.indexOf(b.dataset.day) !== -1);
@@ -513,6 +505,42 @@ function openScheduleEditModal(btn) {
   editSyncSections();
   if (typeof modal.showModal === 'function') modal.showModal();
 }
+
+// Kategori/privasi kosong = ikut template terpilih (atau default
+// People & Blogs/Public tanpa template). Label opsi kosong
+// diperbarui supaya nilai template yang akan dipakai terlihat;
+// pilihan eksplisit user di select tetap menang.
+function syncTemplateFollowLabels(templateId, categoryId, privacyId) {
+  var tpl = document.getElementById(templateId);
+  var opt = tpl && tpl.options[tpl.selectedIndex];
+  var category = opt ? (opt.getAttribute('data-template-category') || '') : '';
+  var privacy = opt ? (opt.getAttribute('data-template-privacy') || '') : '';
+  var privacyLabel = { public: 'Public', unlisted: 'Unlisted', private: 'Private' }[privacy] || '';
+  var catSelect = document.getElementById(categoryId);
+  var privSelect = document.getElementById(privacyId);
+  var catFollow = catSelect && catSelect.querySelector('option[data-template-follow]');
+  var privFollow = privSelect && privSelect.querySelector('option[data-template-follow]');
+  if (catFollow) {
+    catFollow.textContent = category
+      ? 'Ikut template (' + category + ')'
+      : 'Ikut template / default (People & Blogs)';
+  }
+  if (privFollow) {
+    privFollow.textContent = privacyLabel
+      ? 'Ikut template (' + privacyLabel + ')'
+      : 'Ikut template / default (Public)';
+  }
+}
+[['sch-select-template', 'sch-yt-category-select', 'sch-yt-privacy-select'],
+ ['edit-yt-template-select', 'edit-yt-category-select', 'edit-yt-privacy-select']]
+  .forEach(function (ids) {
+    var tpl = document.getElementById(ids[0]);
+    if (tpl) {
+      tpl.addEventListener('change', function () {
+        syncTemplateFollowLabels(ids[0], ids[1], ids[2]);
+      });
+    }
+  });
 
 document.querySelectorAll('.js-edit-schedule').forEach(function (btn) {
   btn.addEventListener('click', function () { openScheduleEditModal(btn); });

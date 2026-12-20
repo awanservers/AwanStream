@@ -10,6 +10,7 @@ require('../src/scheduler');
 require('../src/audioManager');
 require('../src/youtubeManager');
 require('../src/youtubeUploader');
+require('../src/youtubeLive');
 require('../src/bandwidthManager');
 require('../src/auth');
 require('../src/routes/auth');

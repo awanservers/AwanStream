@@ -16,10 +16,23 @@ const {
 const { resolveRowIdentity } = require('./rowIdentity');
 
 // OAuth2 scopes — minimum needed for upload & live streaming.
+// youtube.force-ssl is required by the Live Streaming API
+// (liveBroadcasts/liveStreams insert/bind/transition, thumbnails.set
+// on a broadcast); upload+readonly alone cannot create a live event.
+// Channels linked before fase 2 lack it and must re-link (the stored
+// scope column is the detection source — see hasLiveScope).
+const LIVE_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
 const SCOPES = [
   'https://www.googleapis.com/auth/youtube.upload',
   'https://www.googleapis.com/auth/youtube.readonly',
+  LIVE_SCOPE,
 ];
+
+function hasLiveScope(scope) {
+  if (!scope) return false;
+  const parts = Array.isArray(scope) ? scope : String(scope).split(/\s+/);
+  return parts.includes(LIVE_SCOPE);
+}
 
 // How long a validation result is trusted before re-checking. The TTL
 // applies to EVERY state (valid, invalid, unknown): a channel whose
@@ -434,7 +447,7 @@ function getAccounts() {
           safe[key] = displayId(safe[key]);
         }
       }
-      return { ...safe, verified: isValidated(row) };
+      return { ...safe, verified: isValidated(row), liveReady: hasLiveScope(row.scope) };
     });
   } catch (e) {
     return [];
@@ -597,6 +610,16 @@ function getAuthedClient(id) {
   }
 
   return oauth2;
+}
+
+/**
+ * Authenticated YouTube Data API client for one account (live event
+ * service). Returns null when the account has no usable token.
+ */
+function getYoutubeClient(id) {
+  const auth = getAuthedClient(id);
+  if (!auth) return null;
+  return googleImpl.youtube({ version: 'v3', auth });
 }
 
 const ACCESS_TOKEN_TIMEOUT_MS = 30 * 1000;
@@ -975,6 +998,9 @@ function reconcileOnBoot() {
 
 module.exports = {
   SCOPES,
+  LIVE_SCOPE,
+  hasLiveScope,
+  getYoutubeClient,
   VALIDATION_TTL_MS,
   isConfigured,
   getAuthUrl,

@@ -16,6 +16,7 @@ const {
   markedLiveConflict: markedLiveConflictRow,
   STOP_FAILED_MARK, stopFailedMarkWhere,
 } = require('./stopFailedMark');
+const youtubeLive = require('./youtubeLive');
 
 const POLL_MS = 15 * 1000; // 15 seconds — good balance between accuracy and load
 const ERROR_RETENTION_MS = 30 * 60 * 1000; // 30 minutes retention for recurring error schedules without stop_at
@@ -342,12 +343,14 @@ function liveTargets(activeDb) {
   const identity = resolveRowIdentity(activeDb, 'schedules');
   const rows = activeDb.prepare(
     'SELECT ' + (identity ? identity.selectSql('sc.') + ', ' : '')
-    + `sc.id AS schedule_id, sc.stream_id, st.rtmp_url, st.stream_key
+    + `sc.*, sc.id AS schedule_id, st.rtmp_url, st.stream_key
     FROM schedules sc JOIN streams st ON st.id = sc.stream_id
     WHERE sc.status IN ('started', 'stopping', 'finishing')
   `).safeIntegers(true).all().map(normalizeRow);
   return rows.map((r) => {
-    const key = decryptSecret(r.stream_key) || '';
+    // Jadwal event otomatis push ke ingestion event-nya sendiri;
+    // stream key manual tersimpan bukan target bersama.
+    const key = r.auto_youtube_event ? '' : (decryptSecret(r.stream_key) || '');
     return {
       scheduleId: r.schedule_id,
       scheduleKey: scheduleRowKey(r, identity),
@@ -356,7 +359,7 @@ function liveTargets(activeDb) {
       key,
       // Round 26: undecryptable live key = unknown target key,
       // not proven different from the candidate's.
-      keyUnknown: !key && isEncrypted(r.stream_key),
+      keyUnknown: !r.auto_youtube_event && !key && isEncrypted(r.stream_key),
     };
   });
 }
@@ -364,6 +367,97 @@ function liveTargets(activeDb) {
 function isRecurringSchedule(sch) {
   return (sch.schedule_type === 'daily' || sch.schedule_type === 'days')
     && Boolean(sch.daily_time_start);
+}
+
+// ---- Fase 2: event otomatis YouTube -------------------------------------
+// tick tetap sinkron untuk semua jalur lama; pembuatan event (async,
+// panggilan API) berjalan sebagai task terlacak per jadwal. Status
+// jadwal sudah di-claim 'started' sebelum task mulai, dan run
+// persisten di youtube_live_runs membuat tick/restart berikutnya
+// tidak membuat event dobel. Kegagalan event = jadwal error SEBELUM
+// RTMP jalan; tidak pernah fallback ke stream key manual.
+const inFlightEventTasks = new Map(); // scheduleRowKey -> Promise
+function trackEventTask(key, promise) {
+  const tracked = Promise.resolve(promise).catch((err) => {
+    console.error('[scheduler] Task event YouTube gagal: '
+      + (err && err.message ? err.message : String(err)));
+  });
+  inFlightEventTasks.set(key, tracked);
+  tracked.finally(() => {
+    if (inFlightEventTasks.get(key) === tracked) inFlightEventTasks.delete(key);
+  });
+  return tracked;
+}
+async function _whenEventIdle() {
+  while (inFlightEventTasks.size) {
+    await Promise.allSettled([...inFlightEventTasks.values()]);
+  }
+}
+function completeEventForSchedule(sch, identity) {
+  if (!sch || !sch.auto_youtube_event) return;
+  trackEventTask('complete:' + scheduleRowKey(sch, identity),
+    youtubeLive.completeActiveRunForSchedule(sch.id));
+}
+async function launchEventSchedule({ sch, stream, video, audioPath, sm, activeDb }) {
+  const failSchedule = (message) => {
+    // Hanya jadwal yang masih 'started' yang ditandai error; jadwal
+    // yang sudah di-pause/dibatalkan user selama event dibuat tidak
+    // ditimpa statusnya.
+    const fresh = activeDb.prepare('SELECT status, paused FROM schedules WHERE id=?')
+      .get(sch.id);
+    if (fresh && fresh.status === 'started' && !fresh.paused) {
+      updateScheduleRow(activeDb, sch,
+        "status='error', last_error=" + preserveMark('?'), [message]);
+    }
+  };
+  let prepared;
+  try {
+    prepared = await youtubeLive.prepareRun({
+      schedule: sch, stream, occurrenceStart: String(sch.start_at),
+    });
+  } catch (err) {
+    if (err && err.code === 'YT_LIVE_CANCELLED') return;
+    console.error('[scheduler] Event YouTube jadwal id=' + String(sch.id)
+      + ' gagal dibuat, RTMP tidak dijalankan: ' + err.message);
+    failSchedule(err.message);
+    return;
+  }
+  // Jadwal bisa di-pause/dibatalkan/lewat stop selama event dibuat:
+  // jangan push RTMP ke event yang sudah tidak diinginkan.
+  const fresh = activeDb.prepare('SELECT status, paused, stop_at FROM schedules WHERE id=?')
+    .get(sch.id);
+  const stopMs = fresh && fresh.stop_at ? parseScheduleTime(fresh.stop_at) : null;
+  if (!fresh || fresh.status !== 'started' || fresh.paused
+    || (stopMs !== null && stopMs <= Date.now())) {
+    try { await youtubeLive.completeRun(prepared.run.id); } catch (_) {}
+    return;
+  }
+  try {
+    sm.startStream(
+      stream,
+      video ? path.join(__dirname, '..', 'public', 'uploads', video.filename) : '',
+      audioPath,
+      { rtmpOverride: {
+        url: prepared.ingestion.address, key: prepared.ingestion.key,
+      } },
+    );
+  } catch (err) {
+    console.error('[scheduler] RTMP jadwal event id=' + String(sch.id)
+      + ' gagal jalan: ' + err.message);
+    try { await youtubeLive.failRun(prepared.run.id, err); } catch (_) {}
+    if (sm.clearRtmpOverride) sm.clearRtmpOverride(stream.id);
+    failSchedule('Stream gagal dijalankan: ' + err.message);
+    return;
+  }
+  try {
+    await youtubeLive.transitionToLive(prepared.run.id);
+  } catch (err) {
+    console.error('[scheduler] Event YouTube jadwal id=' + String(sch.id)
+      + ' gagal disiarkan: ' + err.message);
+    try { sm.stopStream(Number(sch.stream_id)); } catch (_) {}
+    try { await youtubeLive.failRun(prepared.run.id, err); } catch (_) {}
+    failSchedule(err.message);
+  }
 }
 
 function tickInner(customDb, customStreamManager, customTz, customNow) {
@@ -515,6 +609,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     if (ownsLive && streamStillRunning(activeDb, sch, sm)) {
       markStopFailed(activeDb, sch);
     }
+    completeEventForSchedule(sch, identity);
   }
 
   // 1. Start any pending schedule whose start_at has arrived.
@@ -556,8 +651,13 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     // trailing dot, default port) via the one shared helper,
     // so a respelled same endpoint is busy, not a double-push.
     const myUrl = canonicalRtmpUrl(sch.stream_rtmp_url);
-    const myKey = decryptSecret(sch.stream_key_enc) || '';
-    const myKeyUnknown = !myKey && isEncrypted(sch.stream_key_enc);
+    // Jadwal event otomatis push ke ingestion event-nya sendiri:
+    // key manual tersimpan bukan target bersama, jadi tidak
+    // memblokir/diblokir jadwal manual berkey sama di stream lain.
+    const myKey = sch.auto_youtube_event
+      ? '' : (decryptSecret(sch.stream_key_enc) || '');
+    const myKeyUnknown = !sch.auto_youtube_event
+      && !myKey && isEncrypted(sch.stream_key_enc);
     const busy = sm.isRunning(Number(sch.stream_id)) || live.some((t) =>
       t.scheduleKey !== scheduleRowKey(sch, identity) &&
       ((parseExactId(t.streamId) !== null
@@ -587,9 +687,9 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     try {
       markedRow = markedLiveConflictRow(activeDb, sm, {
         streamId: sch.stream_id,
-        rtmpUrl: myUrl,
+        rtmpUrl: sch.auto_youtube_event ? null : myUrl,
         plainKey: myKey,
-        keyEnc: sch.stream_key_enc,
+        keyEnc: sch.auto_youtube_event ? null : sch.stream_key_enc,
       });
     } catch (err) {
       // A failed check proves nothing: defer, never start blind.
@@ -820,6 +920,14 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
             ? Number(stream[col]) : null;
         }
       }
+      if (sch.auto_youtube_event) {
+        if (activeDb !== db) {
+          throw new Error('Event otomatis YouTube hanya jalan di database aplikasi.');
+        }
+        trackEventTask('launch:' + scheduleRowKey(sch, identity),
+          launchEventSchedule({ sch, stream, video, audioPath, sm, activeDb }));
+        continue;
+      }
       sm.startStream(
         stream,
         video ? path.join(__dirname, '..', 'public', 'uploads',
@@ -867,6 +975,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     }
 
     handleScheduleCompletion(sch, activeDb, tz, now);
+    completeEventForSchedule(sch, identity);
     // Round 24: a timed stop that failed leaves the mark on
     // the advanced/done row, so edit/delete/resume cannot
     // quietly proceed over a still-pushing stream; tick
@@ -899,6 +1008,12 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
 
   for (const sch of finishedStarted) {
     if (justStartedIds.has(scheduleRowKey(sch, identity))) continue;
+    // Event otomatis yang masih dibuat/disiarkan: RTMP memang belum
+    // jalan, itu bukan stream selesai. Tunggu task launch-nya.
+    if (sch.auto_youtube_event
+      && inFlightEventTasks.has('launch:' + scheduleRowKey(sch, identity))) {
+      continue;
+    }
     // No scheduleTimesValid gate (round 20 minor 1): the stream
     // already exited, so closing the schedule needs no valid
     // stop_at; a garbage stop must not leave it 'started'
@@ -912,6 +1027,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     if (!claimChanges) continue;
 
     handleScheduleCompletion(sch, activeDb, tz, now);
+    completeEventForSchedule(sch, identity);
   }
 
   // 4. Advance recurring schedules stuck in 'error' after their scheduled window has passed.
@@ -959,6 +1075,39 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
 
     if (stopTimePassed) {
       handleScheduleCompletion(sch, activeDb, tz, now);
+    }
+  }
+
+  // 5. Fase 2: run event aktif yang jadwalnya sudah tidak started
+  // (dihapus, selesai, error) diselesaikan di sini supaya broadcast
+  // tidak menggantung tanpa catatan. Run jadwal yang masih started
+  // tidak disentuh (launch/live memilikinya) — kecuali run
+  // pemulihan cleanup_failed/complete_failed, yang broadcast-nya
+  // belum bersih dan bukan milik launch yang sedang jalan. Retry
+  // pemulihan menghormati backoff persisten next_retry_at supaya
+  // tick 15 detik tidak menggerus kuota.
+  if (activeDb === db) {
+    try {
+      const orphanRuns = activeDb.prepare(
+        `SELECT r.id, r.schedule_id FROM youtube_live_runs r
+         LEFT JOIN schedules sc ON sc.id = r.schedule_id
+         WHERE ((r.status IN ('creating', 'ready', 'live', 'completing')
+                 AND (sc.id IS NULL OR sc.status NOT IN ('started', 'stopping',
+                                                         'finishing')
+                      OR sc.paused = 1))
+                OR (r.status IN ('complete_failed', 'cleanup_failed')
+                    AND (r.next_retry_at IS NULL OR r.next_retry_at <= ?)))`)
+        .all(now.toISOString());
+      for (const run of orphanRuns) {
+        const key = 'complete-run:' + run.id;
+        if (!inFlightEventTasks.has(key)) {
+          trackEventTask(key, youtubeLive.completeRun(run.id));
+        }
+      }
+    } catch (err) {
+      logOnce('yt-live-runs-scan',
+        '[scheduler] Pemeriksaan run event YouTube yatim gagal: '
+        + (err && err.message ? err.message : String(err)));
     }
   }
 }
@@ -1128,4 +1277,5 @@ module.exports = {
   reconcileOnBoot,
   handleScheduleCompletion,
   _parseScheduleTime: parseScheduleTime,
+  _whenEventIdle,
 };

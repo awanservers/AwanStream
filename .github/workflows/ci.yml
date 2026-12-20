@@ -189,6 +189,9 @@ jobs:
       - name: YouTube major regression tests (stubbed API, resumable upload)
         run: node scripts/test-youtube-major.js
 
+      - name: YouTube live event + asset rotation tests (stubbed API)
+        run: node scripts/test-youtube-live-rotation.js
+
       - name: Codec validation test (dry run)
         run: node scripts/test-codec.js || true
 
