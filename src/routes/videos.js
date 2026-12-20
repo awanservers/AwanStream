@@ -482,12 +482,14 @@ router.post('/folders/:id/rename', (req, res) => {
     return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedRename.error));
   }
   if (!name || !name.trim()) return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Name+is+required');
-  const folder = db.prepare('SELECT * FROM folders WHERE id=?').get(Number(req.params.id));
+  // Folder target must be a VIDEO folder: an audio/image folder id
+  // posted here is "not found", never renamed across types.
+  const folder = db.prepare("SELECT * FROM folders WHERE id=? AND type='video'").get(Number(req.params.id));
   if (!folder) return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Folder+not+found');
   if (assetGuard.folderNameTaken(db, name, folder.type, folder.id)) {
     return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent('Folder dengan nama itu sudah ada'));
   }
-  db.prepare('UPDATE folders SET name=? WHERE id=?').run(name.trim(), folder.id);
+  db.prepare("UPDATE folders SET name=? WHERE id=? AND type='video'").run(name.trim(), folder.id);
   const delim = redirect.includes('?') ? '&' : '?';
   res.redirect(redirect + delim + 'folder=' + req.params.id + '&notice=Folder+renamed');
 });
@@ -499,7 +501,7 @@ router.post('/folders/:id/delete', (req, res) => {
   if (postedDel.error) {
     return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedDel.error));
   }
-  const folder = db.prepare('SELECT id FROM folders WHERE id=?').get(folderId);
+  const folder = db.prepare("SELECT id FROM folders WHERE id=? AND type='video'").get(folderId);
   if (!folder) {
     return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Folder+not+found');
   }
@@ -507,7 +509,7 @@ router.post('/folders/:id/delete', (req, res) => {
   db.prepare('UPDATE videos SET folder_id=NULL WHERE folder_id=?').run(folderId);
   db.prepare('UPDATE audio_tracks SET folder_id=NULL WHERE folder_id=?').run(folderId);
   try { db.prepare('UPDATE images SET folder_id=NULL WHERE folder_id=?').run(folderId); } catch (_) {}
-  db.prepare('DELETE FROM folders WHERE id=?').run(folderId);
+  db.prepare("DELETE FROM folders WHERE id=? AND type='video'").run(folderId);
   res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'notice=Folder+deleted');
 });
 
@@ -518,7 +520,7 @@ router.post('/folders/:id/delete-videos', (req, res) => {
     return res.redirect('/videos?error=' + encodeURIComponent(postedDel.error));
   }
   const folderId = Number(req.params.id);
-  const folder = db.prepare('SELECT id FROM folders WHERE id=?').get(folderId);
+  const folder = db.prepare("SELECT id FROM folders WHERE id=? AND type='video'").get(folderId);
   if (!folder) return res.redirect('/videos?error=Folder+not+found');
   const videos = db.prepare('SELECT * FROM videos WHERE folder_id=?').all(folderId);
   let deleted = 0;

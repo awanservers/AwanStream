@@ -184,7 +184,9 @@ function parseLoopShuffle(body, defaults) {
 // a playlist of another type just because its id was posted directly.
 function getPlaylistOfType(req, id, types) {
   const playlist = getAccessiblePlaylist(req, id);
-  return playlist && types.includes(playlist.type) ? playlist : null;
+  // Legacy rows with type='' are video playlists (the pre-type
+  // default), same normalization edit/settings/sync use.
+  return playlist && types.includes(playlist.type || 'video') ? playlist : null;
 }
 
 // Duplicate-title key: same visible title in one group, regardless of
@@ -649,21 +651,24 @@ router.post('/:id/sync', express.json(), (req, res) => {
   const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body))
     ? req.body : null;
   if (!body) return fail('Data sync tidak valid');
+  const type = playlist.type || 'video';
   const postedSync = validatePostedFields(db, body, {
     includeType: true,
-    expectedType: playlist.type || 'video',
+    expectedType: type,
     req,
   });
   if (postedSync.error) return fail(postedSync.error);
-  if (playlist.type !== 'video' && playlist.type !== 'muxing') {
-    return fail(playlist.type === 'title'
+  if (type !== 'video' && type !== 'muxing') {
+    return fail(type === 'title'
       ? 'Grup judul tidak bisa di-sync dengan daftar video/audio'
-      : 'Grup thumbnail tidak bisa di-sync dengan daftar video/audio');
+      : type === 'thumbnail'
+        ? 'Grup thumbnail tidak bisa di-sync dengan daftar video/audio'
+        : `Tipe playlist tidak dikenal (${type}), tidak bisa di-sync`);
   }
   if (body.video_ids === undefined) {
     return fail('Daftar video_ids wajib dikirim untuk sync playlist');
   }
-  if (playlist.type === 'muxing' && body.audio_ids === undefined) {
+  if (type === 'muxing' && body.audio_ids === undefined) {
     return fail('Daftar audio_ids wajib dikirim untuk sync playlist muxing');
   }
   const videoCheck = validateIdList(body.video_ids, 'videos', 'Video');
@@ -672,10 +677,10 @@ router.post('/:id/sync', express.json(), (req, res) => {
   if (audioCheck.error) return fail(audioCheck.error + '. Isi playlist tidak diubah.');
   const requested = videoCheck.ids;
   const requestedAudio = audioCheck.ids;
-  if (playlist.type === 'video' && requestedAudio.length > 0) {
+  if (type === 'video' && requestedAudio.length > 0) {
     return fail('Playlist video tidak bisa diisi track audio. Gunakan playlist muxing untuk video + audio.');
   }
-  if (playlist.type === 'muxing' && (requested.length === 0 || requestedAudio.length === 0)) {
+  if (type === 'muxing' && (requested.length === 0 || requestedAudio.length === 0)) {
     return fail('Playlist muxing harus berisi minimal 1 video visual dan 1 track audio. Isi lama tidak diubah.');
   }
 
@@ -697,7 +702,7 @@ router.post('/:id/sync', express.json(), (req, res) => {
     );
     requested.forEach((vid, idx) => insertStmt.run(id, vid, idx + 1));
 
-    if (playlist.type === 'muxing') {
+    if (type === 'muxing') {
       db.prepare('DELETE FROM playlist_audio_items WHERE playlist_id=?').run(id);
       const insertAudioStmt = db.prepare(
         'INSERT INTO playlist_audio_items (playlist_id, audio_id, position) VALUES (?, ?, ?)'
@@ -712,7 +717,7 @@ router.post('/:id/sync', express.json(), (req, res) => {
     added: toAdd.length,
     removed: toRemove.length,
     videoCount: requested.length,
-    audioCount: playlist.type === 'muxing' ? requestedAudio.length : currentAudio.length,
+    audioCount: type === 'muxing' ? requestedAudio.length : currentAudio.length,
   });
 });
 
@@ -818,9 +823,10 @@ router.post('/:id/settings', (req, res) => {
   const back0 = refererPath(req, '/playlists');
   const failSettings = (errMsg) => res.redirect(
     back0 + (back0.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(errMsg));
+  const type = playlist.type || 'video';
   const posted = validatePostedFields(db, req.body, {
     includeType: true,
-    expectedType: playlist.type || 'video',
+    expectedType: type,
     req,
   });
   if (posted.error) return failSettings(posted.error);
@@ -828,8 +834,8 @@ router.post('/:id/settings', (req, res) => {
   // it. type[x]=video / repeated type is an enum error above, not
   // silently ignored behind a success notice.
   const postedType = posted.enums.type;
-  if (postedType && postedType !== playlist.type) {
-    return failSettings(`Tipe playlist tidak bisa diganti (sekarang: ${playlist.type}). Buat playlist baru bila perlu tipe lain.`);
+  if (postedType && postedType !== type) {
+    return failSettings(`Tipe playlist tidak bisa diganti (sekarang: ${type}). Buat playlist baru bila perlu tipe lain.`);
   }
   const loopShuffle = parseLoopShuffle(req.body, { loop: 0, shuffle: 0 });
   if (loopShuffle.error) return failSettings(loopShuffle.error);
