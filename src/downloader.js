@@ -15,6 +15,7 @@ const mediaProbe = require('./mediaProbe');
 const diskCheck = require('./diskCheck');
 const { parseImportUrl, safeGet } = require('./urlGuard');
 const assetGuard = require('./assetGuard');
+const { resolveRowIdentity } = require('./rowIdentity');
 const { scheduleReprobe, cancelReprobe } = require('./reprobe');
 
 const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
@@ -1008,10 +1009,16 @@ function reconcileOnBoot(options = {}) {
   // and its file was already deleted) are orphans: remove the row and
   // any partial file/thumbnail instead of leaving them in the library.
   let rows = [];
+  // Round 18: delete ONE physical row (rowid/PK identity).
+  // DELETE WHERE id=? also deleted a healthy row sharing a
+  // duplicate id, never matched a NULL id, and a lossy int64
+  // id matched nothing. safeIntegers keeps the logged id exact.
+  const identity = resolveRowIdentity(dbHandle, 'videos');
   try {
     rows = dbHandle.prepare(
-      "SELECT id, filename, thumbnail FROM videos WHERE status IN ('downloading', 'error')"
-    ).all();
+      'SELECT ' + (identity ? identity.selectSql() + ', ' : '')
+      + "id, filename, thumbnail FROM videos WHERE status IN ('downloading', 'error')"
+    ).safeIntegers(true).all();
   } catch (err) {
     rows = [];
     console.error('[downloader] Pemeriksaan import yatim saat boot '
@@ -1019,21 +1026,35 @@ function reconcileOnBoot(options = {}) {
       + '. Baris import terputus bisa tetap ada di library.');
   }
   for (const row of rows) {
+    if (!identity || !identity.isUnique(dbHandle, row)) {
+      // Cannot point at this row without risking another row:
+      // keep row AND files, say so, never guess.
+      console.error('[downloader] Baris import yatim videos id='
+        + String(row.id) + ' tidak dihapus: baris tidak bisa '
+        + 'ditunjuk satu per satu dengan aman (tabel videos tidak '
+        + 'punya rowid/primary key yang bisa dipakai atau id-nya '
+        + 'tidak unik), jadi baris dan file parsialnya dibiarkan '
+        + 'apa adanya sampai skema diperbaiki manual.');
+      continue;
+    }
     if (row.filename) unlinkQuiet(path.join(videoDir, path.basename(row.filename)));
     if (row.thumbnail) unlinkQuiet(path.join(videoDir, 'thumbs', path.basename(row.thumbnail)));
     try {
-      dbHandle.prepare('DELETE FROM videos WHERE id=?').run(row.id);
+      dbHandle.prepare('DELETE FROM videos WHERE ' + identity.whereSql())
+        .run(...identity.values(row));
       // Round 17: verify (RAISE(IGNORE) = silent no-op). The
       // partial file is already removed, so a surviving row
       // points at a missing file and must be said out loud.
       const left = dbHandle.prepare(
-        'SELECT COUNT(*) AS c FROM videos WHERE id=?').get(row.id).c;
+        'SELECT COUNT(*) AS c FROM videos WHERE ' + identity.whereSql())
+        .get(...identity.values(row)).c;
       if (left > 0) {
         console.error('[downloader] Baris import yatim videos id='
           + String(row.id) + ' tidak terhapus sesudah DELETE '
-          + '(mungkin diabaikan trigger RAISE(IGNORE)); file parsialnya '
-          + 'sudah dibuang, jadi baris itu menunjuk file yang hilang '
-          + 'sampai dihapus manual.');
+          + '(DELETE mungkin diabaikan trigger RAISE(IGNORE); '
+          + 'penyebab pastinya tidak terbukti dari sini); file '
+          + 'parsialnya sudah dibuang, jadi baris itu menunjuk file '
+          + 'yang hilang sampai dihapus manual.');
       }
     } catch (err) {
       console.error('[downloader] Penghapusan baris import yatim videos '
@@ -1053,9 +1074,26 @@ function reconcileOnBoot(options = {}) {
     try {
       const unverified = db.prepare(
         "SELECT id FROM videos WHERE status='unverified'",
-      ).all();
-      for (const r of unverified) scheduleVideoReprobe(Number(r.id), 0);
-    } catch (_) {}
+      ).safeIntegers(true).all();
+      for (const r of unverified) {
+        if (typeof r.id === 'bigint'
+          && (r.id > BigInt(Number.MAX_SAFE_INTEGER)
+            || r.id < BigInt(Number.MIN_SAFE_INTEGER))) {
+          console.error('[downloader] Video unverified id='
+            + r.id.toString() + ' tidak di-reprobe saat boot: id '
+            + 'melewati batas aman Number dan bisa menunjuk video '
+            + 'lain; perbaiki id video itu manual.');
+          continue;
+        }
+        scheduleVideoReprobe(Number(r.id), 0);
+      }
+    } catch (err) {
+      console.error('[downloader] Penjadwalan reprobe video '
+        + 'unverified saat boot gagal: '
+        + (err && err.message ? err.message : String(err))
+        + '. Video unverified bisa tetap tidak terverifikasi '
+        + 'sampai diperiksa manual.');
+    }
   }
 }
 

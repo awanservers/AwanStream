@@ -361,8 +361,76 @@ function ensureSchemaInner() {
     const m = /^\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s/.exec(segment)
       || /^\s*\[([^\]]+)\]\s/.exec(segment)
       || /^\s*`([^`]+)`\s/.exec(segment)
-      || /^\s*"([^"]+)"\s/.exec(segment);
-    return m ? m[1].toLowerCase() : null;
+      || /^\s*"((?:[^"]|"")+)"\s/.exec(segment)
+      || /^\s*'((?:[^']|'')+)'\s/.exec(segment);
+    return m ? m[1].replace(/""/g, '"').replace(/''/g, "'").toLowerCase()
+      : null;
+  };
+  // Round 18: collation names may be quoted identifiers in every
+  // form SQLite accepts — COLLATE "NOCASE", [NOCASE], `NOCASE`,
+  // 'NOCASE' — and the old bare-word regex read those as BINARY,
+  // so a real full unique index looked collation-mismatched,
+  // redundant indexes were created, and a false "unique index
+  // not installed / duplicates can enter" log was printed.
+  // Scan outside literals/quoted identifiers (a DEFAULT
+  // 'COLLATE RTRIM' literal or a quoted column named "collate"
+  // is data, not syntax), then parse the collation token in
+  // any quoted or bare form, case-insensitively.
+  const parseColumnCollation = (segment) => {
+    const sql = segment || '';
+    let i = 0;
+    const skipQuoted = () => {
+      const ch = sql[i];
+      if (ch === '[') {
+        while (i < sql.length && sql[i] !== ']') i++;
+        if (i < sql.length) i++;
+        return;
+      }
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === ch) {
+          if (sql[i + 1] === ch) { i += 2; continue; }
+          i++; break;
+        }
+        i++;
+      }
+    };
+    let depth = 0;
+    while (i < sql.length) {
+      const ch = sql[i];
+      if (ch === "'" || ch === '"' || ch === '`' || ch === '[') {
+        skipQuoted();
+        continue;
+      }
+      // COLLATE inside CHECK(...)/DEFAULT (...) is an expression
+      // collation, not the column's declared collation.
+      if (ch === '(') { depth++; i++; continue; }
+      if (ch === ')') { depth = Math.max(0, depth - 1); i++; continue; }
+      if (depth === 0 && /[A-Za-z_]/.test(ch)) {
+        let j = i;
+        while (j < sql.length && /[A-Za-z0-9_$]/.test(sql[j])) j++;
+        const word = sql.slice(i, j);
+        i = j;
+        if (word.toLowerCase() !== 'collate') continue;
+        let k = i;
+        while (k < sql.length && /\s/.test(sql[k])) k++;
+        const rest = sql.slice(k);
+        const m = /^"((?:[^"]|"")+)"/.exec(rest)
+          || /^\[([^\]]+)\]/.exec(rest)
+          || /^`((?:[^`]|``)+)`/.exec(rest)
+          || /^'((?:[^']|'')+)'/.exec(rest)
+          || /^([A-Za-z_][A-Za-z0-9_]*)/.exec(rest);
+        if (m) {
+          return m[1].replace(/""/g, '"').replace(/``/g, '`')
+            .replace(/''/g, "'").toUpperCase();
+        }
+        // COLLATE not followed by a name (e.g. a column named
+        // collate in a CHECK): keep scanning.
+        continue;
+      }
+      i++;
+    }
+    return 'BINARY';
   };
   const knownObjects = new Map(); // lower name -> {name, kind, withoutRowid}
   try {
@@ -651,9 +719,7 @@ function ensureSchemaInner() {
         const sql = obj && obj.sql ? obj.sql : '';
         for (const segment of columnSegments(sql)) {
           if (segmentColumnName(segment) !== 'id') continue;
-          const m = /\bCOLLATE\s+([A-Za-z_][A-Za-z0-9_]*)/i
-            .exec(blankSqlQuoted(segment));
-          return m ? m[1].toUpperCase() : 'BINARY';
+          return parseColumnCollation(segment);
         }
         return 'BINARY';
       })();
@@ -1334,23 +1400,78 @@ function ensureSchemaInner() {
   //   boot instead of being swallowed silently. Boot never crashes
   //   on it; the failed side's rows stay ''/NULL and are retried on
   //   the next boot once the schema is fixed.
+  // Round 18: boot UPDATEs must address ONE physical row.
+  // WHERE id=? overwrote every row sharing a duplicate id,
+  // never matched a NULL id, and a lossy Number id above 2^53
+  // matched nothing. Identity is an unshadowed rowid alias, or
+  // the WITHOUT ROWID primary key, or — only when neither
+  // exists — an id that provably matches exactly one row
+  // (checked per row before updating; ambiguous rows are
+  // skipped and counted, never guessed).
+  const rowIdentity = (table) => {
+    const xinfo = tableXinfo(table);
+    const names = new Set(xinfo.map((c) => String(c.name).toLowerCase()));
+    if (!withoutRowidTables.has(table)) {
+      const alias = ['rowid', '_rowid_', 'oid'].find((a) => !names.has(a));
+      if (alias) {
+        return { kind: 'rowid', cols: [{ name: alias, key: '__rid' }] };
+      }
+    } else {
+      const pk = xinfo.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk);
+      if (pk.length && pk.every((c) => c.hidden < 2)) {
+        return {
+          kind: 'pk',
+          cols: pk.map((c, i) => ({ name: c.name, key: '__pk' + i })),
+        };
+      }
+    }
+    const idCol = xinfo.find((c) => String(c.name).toLowerCase() === 'id');
+    if (idCol && idCol.hidden < 2) {
+      return { kind: 'id-unique', cols: [{ name: idCol.name, key: '__idmatch' }] };
+    }
+    return null;
+  };
+  const identitySelect = (identity) => identity.cols
+    .map((c) => quoteIdent(c.name) + ' AS ' + quoteIdent(c.key)).join(', ');
+  const identityWhere = (identity) => identity.cols
+    .map((c) => quoteIdent(c.name) + ' IS ?').join(' AND ');
+  const identityValues = (identity, row) =>
+    identity.cols.map((c) => row[c.key]);
+  // Returns false when the row must be skipped (ambiguous id).
+  const identityIsUnique = (table, identity, row) => {
+    if (identity.kind !== 'id-unique') return true;
+    const matches = db.prepare('SELECT COUNT(*) AS c FROM '
+      + quoteIdent(table) + ' WHERE ' + identityWhere(identity))
+      .safeIntegers(true).get(...identityValues(identity, row)).c;
+    return Number(matches) === 1;
+  };
+
   const inferLegacyFolderTypes = db.transaction(() => {
+    const identity = rowIdentity('folders');
+    if (!identity) return { skipped: -1 };
     const legacyFolders = db.prepare(
-      "SELECT id FROM folders WHERE type='' OR type IS NULL").all();
+      'SELECT ' + identitySelect(identity)
+      + ", id FROM folders WHERE type='' OR type IS NULL")
+      .safeIntegers(true).all();
     const folderKinds = db.prepare(`
       SELECT
         EXISTS(SELECT 1 FROM videos WHERE folder_id=?) AS has_video,
         EXISTS(SELECT 1 FROM audio_tracks WHERE folder_id=?) AS has_audio,
         EXISTS(SELECT 1 FROM images WHERE folder_id=?) AS has_image`);
     const setFolderType = db.prepare(
-      "UPDATE folders SET type=? WHERE id=? AND (type='' OR type IS NULL)");
-    for (const { id } of legacyFolders) {
-      const k = folderKinds.get(id, id, id);
+      "UPDATE folders SET type=? WHERE " + identityWhere(identity)
+      + " AND (type='' OR type IS NULL)");
+    let skipped = 0;
+    for (const row of legacyFolders) {
+      if (!identityIsUnique('folders', identity, row)) { skipped++; continue; }
+      const k = folderKinds.get(row.id, row.id, row.id);
       const kinds = [k.has_video && 'video', k.has_audio && 'audio',
         k.has_image && 'image'].filter(Boolean);
       setFolderType.run(kinds.length === 0 ? 'video'
-        : kinds.length === 1 ? kinds[0] : 'unknown', id);
+        : kinds.length === 1 ? kinds[0] : 'unknown',
+      ...identityValues(identity, row));
     }
+    return { skipped };
   });
   // Round 14: a GENERATED type column cannot be UPDATEd
   // ("cannot UPDATE generated column"). If it computes ''/NULL,
@@ -1373,15 +1494,25 @@ function ensureSchemaInner() {
       console.error('[db] Inferensi tipe folder lama dilewati: folders '
         + 'bukan tabel biasa, UPDATE type tidak bisa dilakukan.');
     } else if (!generatedTypeBlocks('folders')) {
-      inferLegacyFolderTypes();
-      // Round 16: RAISE(IGNORE) trigger = silent no-op; verify.
+      const inferResult = inferLegacyFolderTypes() || {};
+      // Round 16/18: RAISE(IGNORE) trigger = silent no-op, and
+      // ambiguous-id rows are skipped on purpose; verify and
+      // name both possibilities instead of asserting a trigger.
       const left = db.prepare(
         "SELECT COUNT(*) AS c FROM folders WHERE type='' OR type IS NULL").get().c;
       if (left > 0) {
         console.error('[db] Inferensi tipe folder lama tidak tuntas: '
           + left + ' folder masih type kosong sesudah UPDATE '
-          + '(mungkin diabaikan trigger RAISE(IGNORE)) dan tetap '
-          + 'tidak terlihat handler sampai skema diperbaiki manual.');
+          + '(UPDATE mungkin diabaikan trigger RAISE(IGNORE)'
+          + (inferResult.skipped > 0
+            ? ', dan ' + inferResult.skipped + ' baris dilewati karena '
+              + 'id-nya tidak menunjuk tepat satu baris' : '')
+          + (inferResult.skipped < 0
+            ? ', dan baris tidak bisa ditunjuk satu per satu karena '
+              + 'tabel tidak punya rowid/primary key/id yang bisa '
+              + 'dipakai' : '')
+          + ') dan tetap tidak terlihat handler sampai skema '
+          + 'diperbaiki manual.');
       }
     }
   } catch (err) {
@@ -1390,8 +1521,12 @@ function ensureSchemaInner() {
       + (err && err.message ? err.message : String(err)));
   }
   const inferLegacyPlaylistTypes = db.transaction(() => {
+    const identity = rowIdentity('playlists');
+    if (!identity) return { skipped: -1 };
     const legacyPlaylists = db.prepare(
-      "SELECT id FROM playlists WHERE type='' OR type IS NULL").all();
+      'SELECT ' + identitySelect(identity)
+      + ", id FROM playlists WHERE type='' OR type IS NULL")
+      .safeIntegers(true).all();
     const playlistKinds = db.prepare(`
       SELECT
         EXISTS(SELECT 1 FROM playlist_items WHERE playlist_id=?) AS has_video,
@@ -1399,9 +1534,12 @@ function ensureSchemaInner() {
         EXISTS(SELECT 1 FROM playlist_title_items WHERE playlist_id=?) AS has_title,
         EXISTS(SELECT 1 FROM playlist_thumbnail_items WHERE playlist_id=?) AS has_thumbnail`);
     const setPlaylistType = db.prepare(
-      "UPDATE playlists SET type=? WHERE id=? AND (type='' OR type IS NULL)");
-    for (const { id } of legacyPlaylists) {
-      const k = playlistKinds.get(id, id, id, id);
+      "UPDATE playlists SET type=? WHERE " + identityWhere(identity)
+      + " AND (type='' OR type IS NULL)");
+    let skipped = 0;
+    for (const row of legacyPlaylists) {
+      if (!identityIsUnique('playlists', identity, row)) { skipped++; continue; }
+      const k = playlistKinds.get(row.id, row.id, row.id, row.id);
       let type = 'unknown';
       if (!k.has_video && !k.has_audio && !k.has_title && !k.has_thumbnail) type = 'video';
       else if (k.has_video && !k.has_audio && !k.has_title && !k.has_thumbnail) type = 'video';
@@ -1409,22 +1547,31 @@ function ensureSchemaInner() {
       else if (k.has_video && k.has_audio && !k.has_title && !k.has_thumbnail) type = 'muxing';
       else if (k.has_title && !k.has_video && !k.has_audio && !k.has_thumbnail) type = 'title';
       else if (k.has_thumbnail && !k.has_video && !k.has_audio && !k.has_title) type = 'thumbnail';
-      setPlaylistType.run(type, id);
+      setPlaylistType.run(type, ...identityValues(identity, row));
     }
+    return { skipped };
   });
   try {
     if (nonTableTables.has('playlists')) {
       console.error('[db] Inferensi tipe playlist lama dilewati: playlists '
         + 'bukan tabel biasa, UPDATE type tidak bisa dilakukan.');
     } else if (!generatedTypeBlocks('playlists')) {
-      inferLegacyPlaylistTypes();
+      const inferResult = inferLegacyPlaylistTypes() || {};
       const left = db.prepare(
         "SELECT COUNT(*) AS c FROM playlists WHERE type='' OR type IS NULL").get().c;
       if (left > 0) {
         console.error('[db] Inferensi tipe playlist lama tidak tuntas: '
           + left + ' playlist masih type kosong sesudah UPDATE '
-          + '(mungkin diabaikan trigger RAISE(IGNORE)) dan tetap '
-          + 'tidak terlihat handler sampai skema diperbaiki manual.');
+          + '(UPDATE mungkin diabaikan trigger RAISE(IGNORE)'
+          + (inferResult.skipped > 0
+            ? ', dan ' + inferResult.skipped + ' baris dilewati karena '
+              + 'id-nya tidak menunjuk tepat satu baris' : '')
+          + (inferResult.skipped < 0
+            ? ', dan baris tidak bisa ditunjuk satu per satu karena '
+              + 'tabel tidak punya rowid/primary key/id yang bisa '
+              + 'dipakai' : '')
+          + ') dan tetap tidak terlihat handler sampai skema '
+          + 'diperbaiki manual.');
       }
     }
   } catch (err) {

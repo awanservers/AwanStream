@@ -23,6 +23,7 @@ const path = require('path');
 const { db } = require('./db');
 const { encryptSecret, decryptSecret } = require('./secretBox');
 const youtubeManager = require('./youtubeManager');
+const { resolveRowIdentity } = require('./rowIdentity');
 
 const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
 const logsDir = path.join(__dirname, '..', 'logs');
@@ -930,10 +931,16 @@ function getUpload(uploadId) {
  */
 function reconcileOnBoot({ autoResume = true } = {}) {
   let rows = [];
+  // Round 18: mark ONE physical row (rowid/PK identity).
+  // UPDATE WHERE id=? also errored a healthy upload sharing a
+  // duplicate id, never matched a NULL id, and a lossy int64
+  // id matched nothing. safeIntegers keeps the logged id exact.
+  const identity = resolveRowIdentity(db, 'youtube_uploads');
   try {
     rows = db.prepare(
-      `SELECT * FROM youtube_uploads WHERE status IN ('pending', 'uploading')`
-    ).all();
+      'SELECT ' + (identity ? identity.selectSql() + ', ' : '')
+      + `* FROM youtube_uploads WHERE status IN ('pending', 'uploading')`
+    ).safeIntegers(true).all();
   } catch (err) {
     console.error('[youtubeUploader] Pemeriksaan upload terputus saat '
       + 'boot gagal: ' + (err && err.message ? err.message : String(err))
@@ -942,33 +949,47 @@ function reconcileOnBoot({ autoResume = true } = {}) {
   }
   // Round 17: verify each status UPDATE landed (RAISE(IGNORE)
   // trigger = silent no-op, upload looks running forever).
-  const markError = (id, message) => {
+  const markError = (row, message) => {
+    if (!identity || !identity.isUnique(db, row)) {
+      console.error('[youtubeUploader] Upload terputus id='
+        + String(row.id) + ' tidak ditandai error: baris tidak bisa '
+        + 'ditunjuk satu per satu dengan aman (tabel youtube_uploads '
+        + 'tidak punya rowid/primary key yang bisa dipakai atau '
+        + 'id-nya tidak unik), jadi statusnya dibiarkan apa adanya '
+        + 'sampai skema diperbaiki manual.');
+      return;
+    }
     try {
-      db.prepare(`UPDATE youtube_uploads SET status='error', last_error=? WHERE id=?`)
-        .run(message, id);
-      const left = db.prepare(`SELECT COUNT(*) AS c FROM youtube_uploads
-        WHERE id=? AND status IN ('pending', 'uploading')`).get(id).c;
+      db.prepare("UPDATE youtube_uploads SET status='error', last_error=? WHERE "
+        + identity.whereSql())
+        .run(message, ...identity.values(row));
+      const left = db.prepare('SELECT COUNT(*) AS c FROM youtube_uploads '
+        + 'WHERE ' + identity.whereSql()
+        + " AND status IN ('pending', 'uploading')")
+        .get(...identity.values(row)).c;
       if (left > 0) {
         console.error('[youtubeUploader] Penandaan error upload id='
-          + String(id) + ' tidak tuntas: statusnya masih '
-          + 'pending/uploading sesudah UPDATE (mungkin diabaikan '
-          + 'trigger RAISE(IGNORE)) padahal tidak ada upload berjalan.');
+          + String(row.id) + ' tidak tuntas: statusnya masih '
+          + 'pending/uploading sesudah UPDATE (UPDATE mungkin '
+          + 'diabaikan trigger RAISE(IGNORE); penyebab pastinya '
+          + 'tidak terbukti dari sini) padahal tidak ada upload '
+          + 'berjalan.');
       }
     } catch (err) {
       console.error('[youtubeUploader] Penandaan error upload id='
-        + String(id) + ' gagal: '
+        + String(row.id) + ' gagal: '
         + (err && err.message ? err.message : String(err)));
     }
   };
   for (const row of rows) {
     if (autoResume && row.resumable_session_enc) {
-      resume(row.id).catch((err) => {
-        markError(row.id,
+      resume(Number(row.id)).catch((err) => {
+        markError(row,
           'Upload terputus restart dan gagal dilanjutkan: ' + err.message);
       });
       continue;
     }
-    markError(row.id,
+    markError(row,
       'Upload terputus restart server sebelum sesi resumable terbentuk. Mulai upload baru.');
   }
 }

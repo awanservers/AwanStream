@@ -171,9 +171,26 @@ function reconcileOnBoot() {
     const { db } = require('../db');
     const rows = db.prepare(
       "SELECT id FROM images WHERE status='unverified'",
-    ).all();
-    for (const r of rows) scheduleImageReprobe(Number(r.id), 0);
-  } catch (_) {}
+    ).safeIntegers(true).all();
+    for (const r of rows) {
+      if (typeof r.id === 'bigint'
+        && (r.id > BigInt(Number.MAX_SAFE_INTEGER)
+          || r.id < BigInt(Number.MIN_SAFE_INTEGER))) {
+        console.error('[images] Gambar unverified id=' + r.id.toString()
+          + ' tidak di-reprobe saat boot: id melewati batas aman '
+          + 'Number dan bisa menunjuk gambar lain; perbaiki id '
+          + 'gambar itu manual.');
+        continue;
+      }
+      scheduleImageReprobe(Number(r.id), 0);
+    }
+  } catch (err) {
+    console.error('[images] Penjadwalan reprobe gambar unverified '
+      + 'saat boot gagal: '
+      + (err && err.message ? err.message : String(err))
+      + '. Gambar unverified bisa tetap tidak terverifikasi sampai '
+      + 'diperiksa manual.');
+  }
 }
 
 // ── GET /images ──

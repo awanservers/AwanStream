@@ -24,7 +24,14 @@ function createSessionStore(session, options = {}) {
       const dir = opts.dir || path.join(__dirname, '..', 'db');
       const file = opts.db || 'sessions.db';
       this.db = new Database(path.join(dir, file));
-      try { fs.chmodSync(path.join(dir, file), 0o600); } catch (_) {}
+      try { fs.chmodSync(path.join(dir, file), 0o600); } catch (err) {
+        // Round 18: a silent chmod failure leaves the session DB
+        // with whatever permissions the filesystem gave it.
+        console.error('[session] Gagal membatasi izin file sesi ke '
+          + '0600 (' + (err && err.message ? err.message : String(err))
+          + '); file sesi bisa terbaca pengguna lain di mesin ini '
+          + 'sampai izinnya diperbaiki manual.');
+      }
       this.db.pragma('journal_mode = WAL');
       // Round 16: namespace detection BEFORE CREATE TABLE /
       // prepare. A pre-existing object named sessions may be a
@@ -136,7 +143,14 @@ function createSessionStore(session, options = {}) {
                 return true;
               }
             }
-          } catch (_) { /* fall through to manual upsert */ }
+          } catch (err) {
+            // Round 18: not silent — the manual upsert fallback
+            // still works, but say why the unique key check failed.
+            console.error('[session] Pemeriksaan unique index sid '
+              + 'gagal (' + (err && err.message
+                ? err.message : String(err)) + '); upsert sesi memakai '
+              + 'jalur manual UPDATE/INSERT.');
+          }
           return false;
         };
         try {
@@ -152,7 +166,11 @@ function createSessionStore(session, options = {}) {
               + 'destroy menghapus semuanya. Bersihkan duplikat manual '
               + 'agar unique index sid bisa dipasang.');
           }
-        } catch (_) { /* sid column problems surface below */ }
+        } catch (err) {
+          console.error('[session] Pemeriksaan sid duplikat gagal ('
+            + (err && err.message ? err.message : String(err))
+            + '); duplikat sid bisa tidak terdeteksi boot ini.');
+        }
         this.hasUniqueSid = findFullUniqueSid();
         if (!this.hasUniqueSid) {
           let lastErr = null;
@@ -240,10 +258,25 @@ function createSessionStore(session, options = {}) {
     }
 
     cleanup() {
+      // Broken store: already logged loudly at construction.
+      if (!this.stmtCleanup) return;
+      const now = Date.now();
       try {
-        if (!this.stmtCleanup) return;
-        const now = Date.now();
         this.stmtCleanup.run(now);
+      } catch (err) {
+        // Round 18: a RAISE(ABORT) trigger (or any SQL error)
+        // used to be swallowed whole — expired sessions survived
+        // with no log at all, while the RAISE(IGNORE) path below
+        // was logged. Periodic cleanup must never crash the app,
+        // but it must say so.
+        console.error('[session] Pembersihan sesi kedaluwarsa gagal: '
+          + (err && err.message ? err.message : String(err))
+          + '. Sesi kedaluwarsa bisa tetap tersimpan sampai '
+          + 'trigger/skema sessions diperbaiki manual; pembersihan '
+          + 'dicoba lagi berkala dan app tetap jalan.');
+        return;
+      }
+      try {
         // Round 17: a RAISE(IGNORE) trigger makes the DELETE a
         // silent no-op; expired sessions would survive forever.
         const left = this.db.prepare(
@@ -252,10 +285,17 @@ function createSessionStore(session, options = {}) {
         if (left > 0) {
           console.error('[session] Pembersihan sesi kedaluwarsa tidak '
             + 'tuntas: ' + left + ' sesi kedaluwarsa masih ada sesudah '
-            + 'DELETE (mungkin diabaikan trigger RAISE(IGNORE)).');
+            + 'DELETE (DELETE mungkin diabaikan trigger '
+            + 'RAISE(IGNORE); penyebab pastinya tidak terbukti dari '
+            + 'sini). Sesi kedaluwarsa itu tetap tersimpan sampai '
+            + 'trigger/skema sessions diperbaiki manual.');
         }
-      } catch (_) {
-        // Pembersihan berkala tidak boleh menjatuhkan app.
+      } catch (err) {
+        console.error('[session] Verifikasi pembersihan sesi '
+          + 'kedaluwarsa gagal: '
+          + (err && err.message ? err.message : String(err))
+          + '; tidak bisa dipastikan apakah sesi kedaluwarsa sudah '
+          + 'terhapus.');
       }
     }
 
@@ -348,12 +388,33 @@ function createSessionStore(session, options = {}) {
       try {
         const expired = this.expiryOf(sess);
         this.stmtTouch.run(expired, sid);
-        const row = this.db.prepare(
-          'SELECT expired FROM sessions WHERE sid = ?').get(sid);
-        if (row && row.expired !== expired) {
+        const rows = this.db.prepare(
+          'SELECT expired FROM sessions WHERE sid = ?').all(sid);
+        // Round 18: a legacy expired TEXT column stores the
+        // epoch-ms number as "1797748121204.0"; strict !==
+        // against the numeric value reported a false
+        // RAISE(IGNORE) error on every touch even though the
+        // UPDATE landed. Compare numeric equivalence across
+        // INTEGER/REAL/TEXT representations — but a stored
+        // value that is not numerically the new expiry (old
+        // value kept by an IGNORE trigger, NULL, garbage) is
+        // still an honest error. If the old value already
+        // equalled the new expiry, the stored state is correct
+        // either way.
+        const sameExpiry = (stored) => {
+          if (stored === expired) return true;
+          if (stored === null || stored === undefined) return false;
+          if (typeof stored === 'string' && !stored.trim()) return false;
+          if (Buffer.isBuffer(stored)) return false;
+          const numeric = Number(stored);
+          return Number.isFinite(numeric) && numeric === expired;
+        };
+        if (rows.some((row) => !sameExpiry(row.expired))) {
           return done(new Error('Perpanjangan sesi tidak tersimpan: '
-            + 'expired tidak berubah sesudah UPDATE (mungkin '
-            + 'diabaikan trigger RAISE(IGNORE)).'));
+            + 'expired tidak berubah menjadi nilai baru sesudah '
+            + 'UPDATE (UPDATE mungkin diabaikan trigger '
+            + 'RAISE(IGNORE); penyebab pastinya tidak terbukti dari '
+            + 'sini). Perbaiki skema sessions manual.'));
         }
         return done(null);
       } catch (err) {

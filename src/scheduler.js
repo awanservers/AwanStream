@@ -6,6 +6,7 @@ const streamManager = require('./streamManager');
 const { computeNextOccurrence } = require('./scheduler/occurrence');
 const { safeTz } = require('./timezone');
 const { decryptSecret } = require('./secretBox');
+const { resolveRowIdentity } = require('./rowIdentity');
 
 const POLL_MS = 15 * 1000; // 15 seconds — good balance between accuracy and load
 const ERROR_RETENTION_MS = 30 * 60 * 1000; // 30 minutes retention for recurring error schedules without stop_at
@@ -24,13 +25,79 @@ let timer = null;
  * @param {Date}   [now] Reference date
  * @returns {{ rescheduled: boolean, status: string, nextOcc?: object }}
  */
+
+// Round 18: schedule UPDATEs must address ONE physical row.
+// WHERE id=? transitioned every row sharing a duplicate id,
+// never matched a NULL id, and a lossy int64 id matched
+// nothing. Rows selected by tick/reconcile carry rowid/PK
+// identity values; a bare {id} caller falls back to an id
+// that provably matches exactly one row. Ambiguous rows are
+// skipped and logged, never guessed.
+function scheduleRowKey(sch) {
+  if (sch && sch.__rid !== undefined) return 'rid:' + sch.__rid;
+  if (sch && sch.__pk0 !== undefined) {
+    const parts = [];
+    for (let i = 0; sch['__pk' + i] !== undefined; i++) {
+      parts.push(String(sch['__pk' + i]));
+    }
+    return 'pk:' + parts.join('|');
+  }
+  return 'id:' + String(sch && sch.id);
+}
+
+function scheduleUpdateTarget(activeDb, sch) {
+  const identity = resolveRowIdentity(activeDb, 'schedules');
+  if (identity && identity.hasValues(sch)
+    && identity.isUnique(activeDb, sch)) {
+    return { where: identity.whereSql(), values: identity.values(sch) };
+  }
+  try {
+    const matches = activeDb.prepare(
+      'SELECT COUNT(*) AS c FROM schedules WHERE id IS ?')
+      .safeIntegers(true).get(sch.id).c;
+    if (Number(matches) === 1) {
+      return { where: 'id IS ?', values: [sch.id] };
+    }
+    console.error('[scheduler] Jadwal id=' + String(sch.id)
+      + ' tidak diubah: id itu cocok dengan ' + String(matches)
+      + ' baris dan barisnya tidak bisa ditunjuk satu per satu '
+      + 'dengan aman, jadi statusnya dibiarkan apa adanya sampai '
+      + 'skema schedules diperbaiki manual.');
+  } catch (err) {
+    console.error('[scheduler] Pemeriksaan identitas jadwal id='
+      + String(sch && sch.id) + ' gagal: '
+      + (err && err.message ? err.message : String(err))
+      + '; jadwal itu tidak diubah.');
+  }
+  return null;
+}
+
+function updateScheduleRow(activeDb, sch, setSql, params, extraWhere) {
+  const target = scheduleUpdateTarget(activeDb, sch);
+  if (!target) return null;
+  return activeDb.prepare('UPDATE schedules SET ' + setSql
+    + ' WHERE ' + target.where + (extraWhere || ''))
+    .run(...(params || []), ...target.values).changes;
+}
+
 function handleScheduleCompletion(sch, customDb = db, customTz, now = new Date()) {
   const activeDb = customDb || db;
   const tz = safeTz(customTz);
 
   // If schedule was explicitly paused by user, do not advance occurrence
   if (sch.paused === 1) {
-    activeDb.prepare(`UPDATE schedules SET status = 'cancelled' WHERE id = ?`).run(sch.id);
+    const changes = updateScheduleRow(activeDb, sch,
+      "status = 'cancelled'");
+    if (!changes) {
+      if (changes === 0) {
+        console.error('[scheduler] Jadwal id=' + String(sch.id)
+          + ' tidak berubah sesudah UPDATE (changes=0; UPDATE '
+          + 'mungkin diabaikan trigger RAISE(IGNORE), penyebab '
+          + 'pastinya tidak terbukti dari sini); statusnya '
+          + 'dibiarkan apa adanya sampai skema diperbaiki manual.');
+      }
+      return { rescheduled: false, status: sch.status || 'unchanged', skipped: true };
+    }
     return { rescheduled: false, status: 'cancelled' };
   }
 
@@ -38,7 +105,17 @@ function handleScheduleCompletion(sch, customDb = db, customTz, now = new Date()
 
   // If one-time schedule or manual-only run without daily time
   if (!isRecurring) {
-    activeDb.prepare(`UPDATE schedules SET status = 'done' WHERE id = ?`).run(sch.id);
+    const changes = updateScheduleRow(activeDb, sch, "status = 'done'");
+    if (!changes) {
+      if (changes === 0) {
+        console.error('[scheduler] Jadwal id=' + String(sch.id)
+          + ' tidak berubah sesudah UPDATE (changes=0; UPDATE '
+          + 'mungkin diabaikan trigger RAISE(IGNORE), penyebab '
+          + 'pastinya tidak terbukti dari sini); statusnya '
+          + 'dibiarkan apa adanya sampai skema diperbaiki manual.');
+      }
+      return { rescheduled: false, status: sch.status || 'unchanged', skipped: true };
+    }
     return { rescheduled: false, status: 'done' };
   }
 
@@ -57,18 +134,34 @@ function handleScheduleCompletion(sch, customDb = db, customTz, now = new Date()
   });
 
   if (nextOcc) {
-    activeDb.prepare(`
-      UPDATE schedules
-      SET status = 'pending',
-          start_at = ?,
-          stop_at = ?,
-          last_error = NULL
-      WHERE id = ?
-    `).run(nextOcc.startIso, nextOcc.stopIso, sch.id);
+    const changes = updateScheduleRow(activeDb, sch,
+      "status = 'pending', start_at = ?, stop_at = ?, last_error = NULL",
+      [nextOcc.startIso, nextOcc.stopIso]);
+    if (!changes) {
+      if (changes === 0) {
+        console.error('[scheduler] Jadwal id=' + String(sch.id)
+          + ' tidak berubah sesudah UPDATE (changes=0; UPDATE '
+          + 'mungkin diabaikan trigger RAISE(IGNORE), penyebab '
+          + 'pastinya tidak terbukti dari sini); statusnya '
+          + 'dibiarkan apa adanya sampai skema diperbaiki manual.');
+      }
+      return { rescheduled: false, status: sch.status || 'unchanged', skipped: true };
+    }
     return { rescheduled: true, status: 'pending', nextOcc };
   } else {
     // Reached date_range_end or no further valid occurrences
-    activeDb.prepare(`UPDATE schedules SET status = 'done', last_error = 'Rentang tanggal telah berakhir' WHERE id = ?`).run(sch.id);
+    const changes = updateScheduleRow(activeDb, sch,
+      "status = 'done', last_error = 'Rentang tanggal telah berakhir'");
+    if (!changes) {
+      if (changes === 0) {
+        console.error('[scheduler] Jadwal id=' + String(sch.id)
+          + ' tidak berubah sesudah UPDATE (changes=0; UPDATE '
+          + 'mungkin diabaikan trigger RAISE(IGNORE), penyebab '
+          + 'pastinya tidak terbukti dari sini); statusnya '
+          + 'dibiarkan apa adanya sampai skema diperbaiki manual.');
+      }
+      return { rescheduled: false, status: sch.status || 'unchanged', skipped: true };
+    }
     return { rescheduled: false, status: 'done' };
   }
 }
@@ -78,13 +171,16 @@ function handleScheduleCompletion(sch, customDb = db, customTz, now = new Date()
 // rows can carry the same key (duplicate, or created twice); starting both
 // would fight over one live event.
 function liveTargets(activeDb) {
-  const rows = activeDb.prepare(`
-    SELECT sc.id AS schedule_id, sc.stream_id, st.rtmp_url, st.stream_key
+  const identity = resolveRowIdentity(activeDb, 'schedules');
+  const rows = activeDb.prepare(
+    'SELECT ' + (identity ? identity.selectSql('sc.') + ', ' : '')
+    + `sc.id AS schedule_id, sc.stream_id, st.rtmp_url, st.stream_key
     FROM schedules sc JOIN streams st ON st.id = sc.stream_id
     WHERE sc.status IN ('started', 'stopping', 'finishing')
   `).all();
   return rows.map((r) => ({
     scheduleId: r.schedule_id,
+    scheduleKey: scheduleRowKey(r),
     streamId: r.stream_id,
     url: String(r.rtmp_url || '').trim().replace(/\/+$/, ''),
     key: decryptSecret(r.stream_key) || '',
@@ -93,6 +189,9 @@ function liveTargets(activeDb) {
 
 function tickInner(customDb, customStreamManager, customTz, customNow) {
   const activeDb = customDb || db;
+  const identity = resolveRowIdentity(activeDb, 'schedules');
+  const idSel = identity ? identity.selectSql() + ', ' : '';
+  const idSelS = identity ? identity.selectSql('s.') + ', ' : '';
   const sm = customStreamManager || streamManager;
   const tz = safeTz(customTz);
   const now = customNow || new Date();
@@ -104,7 +203,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   // reconcileOnBoot. Recurring ones jump to the next occurrence; one-time
   // ones are done. Paused rows are left alone (resume validates them).
   const expiredPending = activeDb.prepare(`
-    SELECT * FROM schedules
+    SELECT ${idSel}* FROM schedules
     WHERE status = 'pending'
       AND (paused = 0 OR paused IS NULL)
       AND stop_at IS NOT NULL
@@ -112,13 +211,13 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     ORDER BY start_at ASC
   `).all(nowIso);
   for (const sch of expiredPending) {
-    const claim = activeDb.prepare(`
-      UPDATE schedules SET status = 'finishing' WHERE id = ? AND status = 'pending'
-    `).run(sch.id);
-    if (claim.changes === 0) continue;
+    const claimChanges = updateScheduleRow(activeDb, sch,
+      "status = 'finishing'", [], " AND status = 'pending'");
+    if (!claimChanges) continue;
     const isRecurring = (sch.schedule_type === 'daily' || sch.schedule_type === 'days') && sch.daily_time_start;
     if (!isRecurring) {
-      activeDb.prepare(`UPDATE schedules SET status = 'done', last_error = 'Jendela jadwal terlewat' WHERE id = ?`).run(sch.id);
+      updateScheduleRow(activeDb, sch,
+        "status = 'done', last_error = 'Jendela jadwal terlewat'");
     } else {
       handleScheduleCompletion(sch, activeDb, tz, now);
     }
@@ -128,21 +227,25 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   // The routes stop it immediately; this is the safety net for rows paused
   // any other way, so RTMP never keeps pushing without a live schedule.
   const pausedStarted = activeDb.prepare(`
-    SELECT * FROM schedules WHERE status = 'started' AND paused = 1
+    SELECT ${idSel}* FROM schedules WHERE status = 'started' AND paused = 1
   `).all();
   for (const sch of pausedStarted) {
-    const claim = activeDb.prepare(`
-      UPDATE schedules SET status = 'stopping' WHERE id = ? AND status = 'started'
-    `).run(sch.id);
-    if (claim.changes === 0) continue;
-    try { sm.stopStream(sch.stream_id); } catch (_) {}
+    const claimChanges = updateScheduleRow(activeDb, sch,
+      "status = 'stopping'", [], " AND status = 'started'");
+    if (!claimChanges) continue;
+    try { sm.stopStream(sch.stream_id); } catch (err) {
+      console.error('[scheduler] Gagal menghentikan stream jadwal '
+        + 'paused id=' + String(sch.id) + ': '
+        + (err && err.message ? err.message : String(err))
+        + '; stream bisa tetap jalan sampai dihentikan manual.');
+    }
     handleScheduleCompletion(sch, activeDb, tz, now);
   }
 
   // 1. Start any pending schedule whose start_at has arrived.
   // Layer B protection: Ensure schedules with stop_at <= nowIso are NEVER started.
   const toStart = activeDb.prepare(`
-    SELECT s.*, st.video_id, st.status AS stream_status,
+    SELECT ${idSelS}s.*, st.video_id, st.status AS stream_status,
            st.rtmp_url AS stream_rtmp_url, st.stream_key AS stream_key_enc
     FROM schedules s
     JOIN streams st ON st.id = s.stream_id
@@ -166,7 +269,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     const myUrl = String(sch.stream_rtmp_url || '').trim().replace(/\/+$/, '');
     const myKey = decryptSecret(sch.stream_key_enc) || '';
     const busy = sm.isRunning(sch.stream_id) || live.some((t) =>
-      t.scheduleId !== sch.id &&
+      t.scheduleKey !== scheduleRowKey(sch) &&
       (t.streamId === sch.stream_id || (myKey && t.key === myKey && t.url === myUrl)));
     if (busy) continue;
 
@@ -196,8 +299,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
               ? 'Audio overlay berstatus error, stream ditunda' : null)));
       if (deferReason) {
         if (sch.last_error !== deferReason) {
-          activeDb.prepare('UPDATE schedules SET last_error=? WHERE id=?')
-            .run(deferReason, sch.id);
+          updateScheduleRow(activeDb, sch, 'last_error=?', [deferReason]);
         }
         continue;
       }
@@ -205,28 +307,26 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
 
     // ATOMIC CLAIM: Only one runner / process can transition pending -> started.
     // If another tick or callback already claimed it, claim.changes === 0.
-    const claim = activeDb.prepare(`
-      UPDATE schedules
-      SET status = 'started', last_error = NULL
-      WHERE id = ? AND status = 'pending'
-    `).run(sch.id);
+    const claimChanges = updateScheduleRow(activeDb, sch,
+      "status = 'started', last_error = NULL", [],
+      " AND status = 'pending'");
 
-    if (claim.changes === 0) {
+    if (!claimChanges) {
       continue;
     }
 
-    justStartedIds.add(sch.id);
+    justStartedIds.add(scheduleRowKey(sch));
 
     const stream = activeDb.prepare('SELECT * FROM streams WHERE id=?').get(sch.stream_id);
     if (!stream) {
-      activeDb.prepare(`UPDATE schedules SET status='error', last_error='stream not found' WHERE id=?`)
-        .run(sch.id);
+      updateScheduleRow(activeDb, sch,
+        "status='error', last_error='stream not found'");
       continue;
     }
     const video = activeDb.prepare('SELECT * FROM videos WHERE id=?').get(stream.video_id);
     if (!video) {
-      activeDb.prepare(`UPDATE schedules SET status='error', last_error='video not found' WHERE id=?`)
-        .run(sch.id);
+      updateScheduleRow(activeDb, sch,
+        "status='error', last_error='video not found'");
       continue;
     }
 
@@ -243,35 +343,39 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
         audioPath
       );
     } catch (e) {
-      activeDb.prepare(`UPDATE schedules SET status='error', last_error=? WHERE id=?`)
-        .run(e.message, sch.id);
+      updateScheduleRow(activeDb, sch,
+        "status='error', last_error=?", [e.message]);
     }
   }
 
   // 2. Stop any started schedule whose stop_at has passed.
   const toStop = activeDb.prepare(`
-    SELECT * FROM schedules
+    SELECT ${idSel}* FROM schedules
     WHERE status='started' AND stop_at IS NOT NULL AND stop_at <= ?
   `).all(nowIso);
 
   for (const sch of toStop) {
-    if (justStartedIds.has(sch.id)) continue;
+    if (justStartedIds.has(scheduleRowKey(sch))) continue;
     // Atomic claim for stopping
-    const claimStop = activeDb.prepare(`
-      UPDATE schedules SET status = 'stopping' WHERE id = ? AND status = 'started'
-    `).run(sch.id);
-    if (claimStop.changes === 0) continue;
+    const claimChanges = updateScheduleRow(activeDb, sch,
+      "status = 'stopping'", [], " AND status = 'started'");
+    if (!claimChanges) continue;
 
     try {
       sm.stopStream(sch.stream_id);
-    } catch (_) {}
+    } catch (err) {
+      console.error('[scheduler] Gagal menghentikan stream jadwal '
+        + 'id=' + String(sch.id) + ': '
+        + (err && err.message ? err.message : String(err))
+        + '; stream bisa tetap jalan sampai dihentikan manual.');
+    }
 
     handleScheduleCompletion(sch, activeDb, tz, now);
   }
 
   // 3. Mark done or advance any started schedule whose stream has exited on its own.
   const finishedStarted = activeDb.prepare(`
-    SELECT s.*
+    SELECT ${idSelS}s.*
     FROM schedules s
     JOIN streams st ON st.id = s.stream_id
     WHERE s.status = 'started'
@@ -279,14 +383,13 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   `).all();
 
   for (const sch of finishedStarted) {
-    if (justStartedIds.has(sch.id)) continue;
+    if (justStartedIds.has(scheduleRowKey(sch))) continue;
     // Stream may be running in the manager while its DB status lags; only
     // finish when the manager agrees it is not running.
     if (sm.isRunning && sm.isRunning(sch.stream_id)) continue;
-    const claim = activeDb.prepare(`
-      UPDATE schedules SET status = 'finishing' WHERE id = ? AND status = 'started'
-    `).run(sch.id);
-    if (claim.changes === 0) continue;
+    const claimChanges = updateScheduleRow(activeDb, sch,
+      "status = 'finishing'", [], " AND status = 'started'");
+    if (!claimChanges) continue;
 
     handleScheduleCompletion(sch, activeDb, tz, now);
   }
@@ -295,7 +398,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   // Retention policy: When stop_at is null, retain the error for at least ERROR_RETENTION_MS (30 mins)
   // after start_at so user can inspect last_error in UI before auto-rescheduling advances to next occurrence.
   const errorRecurring = activeDb.prepare(`
-    SELECT * FROM schedules
+    SELECT ${idSel}* FROM schedules
     WHERE status = 'error'
       AND (schedule_type = 'daily' OR schedule_type = 'days')
       AND daily_time_start IS NOT NULL
@@ -376,7 +479,13 @@ function reconcileInner(customDb, customTz, customNow) {
           + 'keadaan lama sesudah UPDATE (mungkin diabaikan trigger '
           + 'RAISE(IGNORE)) dan bisa salah jalan/terlihat aktif.');
       }
-    } catch (_) { /* schema problems surface in the UPDATE itself */ }
+    } catch (err) {
+      console.error('[scheduler] Verifikasi rekonsiliasi jadwal saat '
+        + 'boot (' + label + ') gagal: '
+        + (err && err.message ? err.message : String(err))
+        + '; tidak bisa dipastikan apakah jadwal sudah berpindah '
+        + 'ke keadaan yang benar.');
+    }
   };
 
   // 1. One-time schedules that were left 'started', 'stopping', or 'finishing' when server was down
@@ -408,8 +517,10 @@ function reconcileInner(customDb, customTz, customNow) {
 
   // 3. Active recurring schedules that were 'started', 'stopping', or 'finishing' when server restarted -> reschedule.
   // Paused ones land in 'cancelled' via handleScheduleCompletion.
+  const identity = resolveRowIdentity(activeDb, 'schedules');
+  const idSel = identity ? identity.selectSql() + ', ' : '';
   const activeRecurring = activeDb.prepare(`
-    SELECT * FROM schedules
+    SELECT ${idSel}* FROM schedules
     WHERE status IN ('started', 'stopping', 'finishing')
       AND (schedule_type = 'daily' OR schedule_type = 'days')
       AND daily_time_start IS NOT NULL
@@ -428,7 +539,7 @@ function reconcileInner(customDb, customTz, customNow) {
 
   // 4. Pending recurring schedules with missed start_at in the past -> advance without executing late
   const missedPending = activeDb.prepare(`
-    SELECT * FROM schedules
+    SELECT ${idSel}* FROM schedules
     WHERE status = 'pending'
       AND (schedule_type = 'daily' OR schedule_type = 'days')
       AND daily_time_start IS NOT NULL

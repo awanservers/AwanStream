@@ -826,9 +826,27 @@ function reconcileOnBoot() {
   try {
     const rows = db.prepare(
       "SELECT id FROM audio_tracks WHERE status='unverified'",
-    ).all();
-    for (const r of rows) scheduleAudioReprobe(Number(r.id), 0);
-  } catch (_) {}
+    ).safeIntegers(true).all();
+    for (const r of rows) {
+      // Round 18: Number() of an int64 id is lossy and would
+      // re-probe the wrong track; skip + log precisely.
+      if (typeof r.id === 'bigint'
+        && (r.id > BigInt(Number.MAX_SAFE_INTEGER)
+          || r.id < BigInt(Number.MIN_SAFE_INTEGER))) {
+        console.error('[audio] Track unverified id=' + r.id.toString()
+          + ' tidak di-reprobe saat boot: id melewati batas aman '
+          + 'Number dan bisa menunjuk track lain; perbaiki id track '
+          + 'itu manual.');
+        continue;
+      }
+      scheduleAudioReprobe(Number(r.id), 0);
+    }
+  } catch (err) {
+    console.error('[audio] Penjadwalan reprobe track unverified saat '
+      + 'boot gagal: ' + (err && err.message ? err.message : String(err))
+      + '. Track unverified bisa tetap di luar picker sampai '
+      + 'diperiksa manual.');
+  }
 }
 
 async function shutdown() {

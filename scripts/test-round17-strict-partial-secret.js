@@ -456,7 +456,11 @@ async function scenarioMigrateSecretsIgnore() {
   const joined = logs.join('\n');
   check('migrateSecrets RAISE(IGNORE): plaintext survival logged',
     logs.some((l) => /Migrasi enkripsi streams\.stream_key TIDAK tuntas/.test(l)
-      && /plaintext/.test(l) && /id: 1/.test(l)), joined);
+      && /plaintext/.test(l) && /id=1/.test(l)
+      // Round 18: per-row identity + changes=0, trigger only
+      // named as a possibility, never as proven fact.
+      && /rowid=1/.test(l) && /changes=0/.test(l)
+      && /kemungkinan trigger/.test(l)), joined);
   check('migrateSecrets RAISE(IGNORE): secret value never logged',
     !joined.includes(secret)
     && !joined.includes('plain-access-token-xyz')

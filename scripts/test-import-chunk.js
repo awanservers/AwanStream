@@ -601,16 +601,31 @@ async function runChecks() {
     const deletedIds = [];
     const fakeDb = {
       prepare(sql) {
+        // Round 18: reconcile resolves row identity first
+        // (sqlite_master + table_xinfo) and deletes by rowid.
+        if (sql.includes('sqlite_master')) {
+          return { get: () => ({ type: 'table', name: 'videos',
+            sql: 'CREATE TABLE videos(id INTEGER, filename TEXT, thumbnail TEXT, status TEXT)' }) };
+        }
+        if (sql.includes('table_xinfo')) {
+          return { all: () => ['id', 'filename', 'thumbnail', 'status']
+            .map((name) => ({ name, pk: 0, hidden: 0 })) };
+        }
         if (sql.includes('DELETE FROM videos')) {
-          return { run: (id) => deletedIds.push(id) };
+          return { run: (rid) => deletedIds.push(rid) };
+        }
+        if (sql.includes('COUNT(*)')) {
+          return { get: () => ({ c: 0 }) };
         }
         if (sql.includes('FROM videos')) {
           // Orphan-row query vs the root sweep's referenced-names query
           // (run after those rows are deleted, so only keep.mp4 remains).
-          return { all: () => (sql.includes('status IN') ? [
-            { id: 1, filename: 'orphan-downloading.mp4', thumbnail: null },
-            { id: 2, filename: 'orphan-error.mp4', thumbnail: null },
+          const stmt = { all: () => (sql.includes('status IN') ? [
+            { __rid: '1', id: 1, filename: 'orphan-downloading.mp4', thumbnail: null },
+            { __rid: '2', id: 2, filename: 'orphan-error.mp4', thumbnail: null },
           ] : [{ filename: 'keep.mp4' }]) };
+          stmt.safeIntegers = () => stmt;
+          return stmt;
         }
         if (sql.includes('FROM audio_tracks')) {
           return { all: () => [{ filename: 'keep.mp3' }] };
@@ -622,7 +637,8 @@ async function runChecks() {
       },
     };
     downloader.reconcileOnBoot({ db: fakeDb, uploadDir: videoDir, audioDir, imagesDir });
-    assert.deepStrictEqual(deletedIds, [1, 2]);
+    // Deleted by physical rowid (text-cast identity), not by id.
+    assert.deepStrictEqual(deletedIds, ['1', '2']);
     assert.strictEqual(fs.existsSync(files.orphanDl), false);
     assert.strictEqual(fs.existsSync(files.orphanErr), false);
     assert.strictEqual(fs.existsSync(files.keepVideo), true, 'real video deleted');
@@ -657,7 +673,9 @@ async function runChecks() {
         if (sql === 'SELECT filename FROM videos') {
           throw new Error('no such table: videos');
         }
-        return { all: () => [] };
+        const stmt = { all: () => [], get: () => null };
+        stmt.safeIntegers = () => stmt;
+        return stmt;
       },
     };
     downloader.reconcileOnBoot({

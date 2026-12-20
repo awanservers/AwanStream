@@ -71,6 +71,92 @@ function decryptSecret(stored) {
 // UPDATE a silent no-op and the plaintext secret survived at
 // rest with no log at all. Failures are logged with table,
 // column, count and row ids only — never the secret value.
+// Round 18: the UPDATE must address ONE physical row. The old
+// WHERE id=? overwrote every row sharing a duplicate id with
+// the last row's secret (keyA/keyC destroyed silently), never
+// matched a NULL id, and a lossy Number id (int64 max read as
+// 9223372036854776000) matched nothing while the log blamed a
+// trigger. Rows are now addressed by rowid (an unshadowed
+// rowid/_rowid_/oid alias, BigInt via safeIntegers) or, on a
+// WITHOUT ROWID table, by its primary key; when neither can
+// identify a row uniquely the row is skipped and logged
+// instead of guessed. Verification is per row: the decrypted
+// value afterwards must equal that row's own original
+// plaintext exactly. Failure logs distinguish SQL errors,
+// changes=0 with the old value still present, a vanished row,
+// and a value that changed to something else — a trigger is
+// named only as a possibility, never as proven fact.
+
+const quoteIdent = (name) => '"' + String(name).replace(/"/g, '""') + '"';
+
+function formatIdValue(value) {
+  if (value === null || value === undefined) return 'NULL';
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'string') {
+    const shown = value.length > 40 ? value.slice(0, 40) + '...' : value;
+    return JSON.stringify(shown);
+  }
+  if (Buffer.isBuffer(value)) return '<blob ' + value.length + ' byte>';
+  return String(value);
+}
+
+// Minimal CREATE TABLE tail scan (comments/literals/quoted
+// identifiers blanked) so a literal DEFAULT 'WITHOUT ROWID'
+// cannot fake a WITHOUT ROWID table. Mirrors src/db.js.
+function blankSqlQuoted(sql) {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (ch === '-' && sql[i + 1] === '-') {
+      while (i < sql.length && sql[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      i += 2;
+      while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i++;
+      i += 2;
+      out += ' ';
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === ch) {
+          if (sql[i + 1] === ch) { i += 2; continue; }
+          i++; break;
+        }
+        i++;
+      }
+      out += ch === "'" ? "''" : '""';
+      continue;
+    }
+    if (ch === '[') {
+      while (i < sql.length && sql[i] !== ']') i++;
+      if (i < sql.length) i++;
+      out += '""';
+      continue;
+    }
+    out += ch; i++;
+  }
+  return out;
+}
+
+function sqlIsWithoutRowid(sql) {
+  const bare = blankSqlQuoted(sql || '');
+  const open = bare.indexOf('(');
+  if (open < 0) return false;
+  let depth = 0;
+  for (let i = open; i < bare.length; i++) {
+    if (bare[i] === '(') depth++;
+    else if (bare[i] === ')') {
+      depth--;
+      if (depth === 0) return /\bWITHOUT\s+ROWID\b/i.test(bare.slice(i + 1));
+    }
+  }
+  return false;
+}
+
 function migrateSecrets(db) {
   const jobs = [
     ['streams', 'id', 'stream_key'],
@@ -79,76 +165,289 @@ function migrateSecrets(db) {
   ];
   const hasKey = !!deriveKey();
   for (const [table, idCol, col] of jobs) {
-    let rows;
+    const label = table + '.' + col;
+    const fail = (msg) => console.error('[secretBox] Migrasi enkripsi '
+      + label + ' ' + msg);
+    let obj = null;
     try {
-      rows = db.prepare(`SELECT ${idCol} AS id, ${col} AS v FROM ${table}`).all();
+      obj = db.prepare('SELECT type, name, sql FROM sqlite_master '
+        + 'WHERE name = ? COLLATE NOCASE AND type != \'trigger\'')
+        .get(table) || null;
     } catch (err) {
-      // Table/column missing or not a plain table: say so instead
-      // of silently assuming there is nothing to encrypt.
-      console.error('[secretBox] Migrasi enkripsi ' + table + '.' + col
-        + ' tidak bisa memeriksa baris (' + (err && err.message
-          ? err.message : String(err)) + '); bila tabel itu menyimpan '
+      fail('tidak bisa memeriksa skema (' + (err && err.message
+        ? err.message : String(err)) + '); bila tabel itu menyimpan '
         + 'secret plaintext, secret itu tetap plaintext sampai skema '
+        + 'diperbaiki manual lalu app direstart.');
+      continue;
+    }
+    if (!obj || obj.type !== 'table'
+      || /^\s*CREATE\s+VIRTUAL\s+TABLE\b/i.test(blankSqlQuoted(obj.sql || ''))) {
+      // View / virtual table / index / missing: rows cannot be
+      // addressed safely, so never UPDATE through it. Count
+      // readable plaintext when possible so the risk is honest.
+      let countNote = '';
+      try {
+        const rows = db.prepare('SELECT ' + quoteIdent(col) + ' AS v FROM '
+          + quoteIdent(table)).all();
+        const n = rows.filter((r) => r.v && !isEncrypted(r.v)).length;
+        if (n) countNote = ' ' + n + ' secret plaintext terbaca di sana;';
+      } catch (_) { /* unreadable: the schema note below covers it */ }
+      fail('dilewati: ' + table + ' '
+        + (!obj ? 'tidak ada' : obj.type !== 'table'
+          ? 'adalah ' + obj.type.toUpperCase() + ', bukan tabel biasa'
+          : 'adalah VIRTUAL TABLE, bukan tabel biasa')
+        + ', jadi barisnya tidak bisa ditunjuk satu per satu dengan '
+        + 'aman.' + countNote + ' secret plaintext di sana tetap '
+        + 'plaintext (risiko plaintext at-rest) sampai skema dibangun '
+        + 'ulang sebagai tabel biasa secara manual lalu app direstart, '
+        + 'atau secret dimasukkan ulang lewat panel. Objek yang ada '
+        + 'tidak dihapus/diubah otomatis.');
+      continue;
+    }
+    const actual = obj.name;
+    let xinfo;
+    try {
+      xinfo = db.prepare('PRAGMA table_xinfo(' + quoteIdent(actual) + ')').all();
+    } catch (err) {
+      fail('tidak bisa membaca kolom tabel (' + (err && err.message
+        ? err.message : String(err)) + '); secret plaintext di sana '
+        + 'tetap plaintext sampai skema diperbaiki manual.');
+      continue;
+    }
+    const findCol = (name) => xinfo.find(
+      (c) => String(c.name).toLowerCase() === name) || null;
+    const secretCol = findCol(col);
+    if (!secretCol) {
+      fail('dilewati: kolom ' + col + ' tidak ada di tabel ' + table
+        + '; tidak ada yang bisa dienkripsi sampai skema diperbaiki '
+        + 'manual.');
+      continue;
+    }
+    if (secretCol.hidden === 2 || secretCol.hidden === 3) {
+      fail('dilewati: kolom ' + col + ' adalah kolom GENERATED dan '
+        + 'tidak bisa di-UPDATE; secret plaintext yang dihasilkannya '
+        + 'tetap plaintext (risiko plaintext at-rest) sampai skema '
         + 'diperbaiki manual.');
       continue;
     }
-    const plaintext = rows.filter((r) => r.v && !isEncrypted(r.v));
-    if (!plaintext.length) continue;
-    if (!hasKey) {
-      console.error('[secretBox] ' + plaintext.length + ' secret di '
-        + table + '.' + col + ' masih plaintext dan tidak bisa '
-        + 'dienkripsi karena SESSION_SECRET/ENCRYPTION_KEY kosong. '
-        + 'Set secret itu lalu restart agar migrasi berjalan; selama '
-        + 'itu secret tersimpan plaintext di database.');
+    const idColumn = findCol(idCol);
+    const withoutRowid = sqlIsWithoutRowid(obj.sql || '');
+    const colNames = new Set(xinfo.map((c) => String(c.name).toLowerCase()));
+    // Physical row identity: unshadowed rowid alias first, then
+    // the WITHOUT ROWID primary key, then a provably-unique id.
+    let identityCols = null; // [{name, key}] key = row alias
+    let identityKind = null;
+    if (!withoutRowid) {
+      const alias = ['rowid', '_rowid_', 'oid']
+        .find((a) => !colNames.has(a));
+      if (alias) {
+        identityCols = [{ name: alias, key: '__rid' }];
+        identityKind = 'rowid';
+      }
+    }
+    if (!identityCols && withoutRowid) {
+      const pk = xinfo.filter((c) => c.pk > 0)
+        .sort((a, b) => a.pk - b.pk);
+      if (pk.length && pk.every((c) => c.hidden !== 2 && c.hidden !== 3)) {
+        identityCols = pk.map((c, i) => ({ name: c.name, key: '__pk' + i }));
+        identityKind = 'pk';
+      }
+    }
+    if (!identityCols && idColumn
+      && idColumn.hidden !== 2 && idColumn.hidden !== 3) {
+      identityCols = [{ name: idColumn.name, key: '__idmatch' }];
+      identityKind = 'id-unique';
+    }
+    const selectCols = [];
+    if (identityCols) {
+      for (const ic of identityCols) {
+        selectCols.push(quoteIdent(ic.name) + ' AS ' + quoteIdent(ic.key));
+      }
+    }
+    selectCols.push(idColumn
+      ? quoteIdent(idColumn.name) + ' AS __id' : 'NULL AS __id');
+    selectCols.push(quoteIdent(secretCol.name) + ' AS __v');
+    let rows;
+    try {
+      rows = db.prepare('SELECT ' + selectCols.join(', ') + ' FROM '
+        + quoteIdent(actual)).safeIntegers(true).all();
+    } catch (err) {
+      fail('tidak bisa memeriksa baris (' + (err && err.message
+        ? err.message : String(err)) + '); bila tabel itu menyimpan '
+        + 'secret plaintext, secret itu tetap plaintext sampai skema '
+        + 'diperbaiki manual lalu app direstart.');
       continue;
     }
-    let failed = 0;
-    const upd = (() => {
-      try {
-        return db.prepare(`UPDATE ${table} SET ${col}=? WHERE ${idCol}=?`);
-      } catch (err) {
-        console.error('[secretBox] Migrasi enkripsi ' + table + '.' + col
-          + ' tidak bisa menyiapkan UPDATE (' + (err && err.message
-            ? err.message : String(err)) + '); ' + plaintext.length
-          + ' secret tetap plaintext sampai skema diperbaiki manual.');
-        return null;
+    const plaintext = rows.filter((r) => r.__v && !isEncrypted(r.__v));
+    if (!plaintext.length) continue;
+    if (!hasKey) {
+      fail('tidak jalan: ' + plaintext.length + ' secret masih '
+        + 'plaintext dan tidak bisa dienkripsi karena '
+        + 'SESSION_SECRET/ENCRYPTION_KEY kosong. Set secret itu lalu '
+        + 'restart agar migrasi berjalan; selama itu secret tersimpan '
+        + 'plaintext di database.');
+      continue;
+    }
+    if (!identityCols) {
+      fail('dilewati untuk ' + plaintext.length + ' secret plaintext: '
+        + 'tabel ' + table + ' tidak punya rowid yang bisa dipakai, '
+        + 'primary key, atau kolom id, jadi baris tidak bisa ditunjuk '
+        + 'satu per satu tanpa risiko menimpa baris lain. Secret itu '
+        + 'tetap plaintext (risiko plaintext at-rest) sampai skema '
+        + 'dibangun ulang manual lalu app direstart.');
+      continue;
+    }
+    const identityWhere = identityCols
+      .map((ic) => quoteIdent(ic.name) + ' IS ?').join(' AND ');
+    let upd;
+    let reread;
+    let countMatch;
+    try {
+      // The old-value guard (col IS ?) means a secret changed
+      // concurrently is never overwritten by the migration.
+      upd = db.prepare('UPDATE ' + quoteIdent(actual) + ' SET '
+        + quoteIdent(secretCol.name) + ' = ? WHERE ' + identityWhere
+        + ' AND ' + quoteIdent(secretCol.name) + ' IS ?');
+      reread = db.prepare('SELECT ' + quoteIdent(secretCol.name)
+        + ' AS __v FROM ' + quoteIdent(actual) + ' WHERE ' + identityWhere)
+        .safeIntegers(true);
+      countMatch = db.prepare('SELECT COUNT(*) AS c FROM '
+        + quoteIdent(actual) + ' WHERE ' + identityWhere)
+        .safeIntegers(true);
+    } catch (err) {
+      fail('tidak bisa menyiapkan UPDATE per baris (' + (err && err.message
+        ? err.message : String(err)) + '); ' + plaintext.length
+        + ' secret tetap plaintext sampai skema diperbaiki manual.');
+      continue;
+    }
+    const rowLabel = (row) => {
+      let text = 'id=' + formatIdValue(row.__id);
+      if (identityKind === 'rowid') {
+        text += ', rowid=' + formatIdValue(row.__rid);
+      } else if (identityKind === 'pk') {
+        text += ', pk=(' + identityCols
+          .map((ic) => formatIdValue(row[ic.key])).join(', ') + ')';
       }
-    })();
-    if (!upd) continue;
+      return text;
+    };
+    // Failure buckets: [count, sample labels, explanation]
+    const buckets = new Map();
+    const noteFailure = (kind, row, explanation) => {
+      if (!buckets.has(kind)) {
+        buckets.set(kind, { count: 0, samples: [], explanation });
+      }
+      const bucket = buckets.get(kind);
+      bucket.count++;
+      if (bucket.samples.length < 10) bucket.samples.push(rowLabel(row));
+    };
     for (const row of plaintext) {
+      const original = row.__v;
+      if (typeof original !== 'string' && typeof original !== 'number'
+        && typeof original !== 'bigint') {
+        noteFailure('blob', row, 'nilai secret bukan teks/angka '
+          + '(mis. blob) dan tidak dienkripsi agar tidak rusak; '
+          + 'secret itu tetap apa adanya sampai dimasukkan ulang '
+          + 'lewat panel');
+        continue;
+      }
+      const originalText = String(original);
+      const identityValues = identityCols.map((ic) => row[ic.key]);
+      if (identityKind === 'id-unique') {
+        // No rowid/PK: only touch the row when the id provably
+        // matches exactly one physical row right now.
+        let matches = null;
+        try {
+          matches = Number(countMatch.get(...identityValues).c);
+        } catch (err) {
+          noteFailure('sql', row, 'pemeriksaan keunikan id gagal ('
+            + (err && err.message ? err.message : String(err))
+            + '); secret baris itu tetap plaintext');
+          continue;
+        }
+        if (matches !== 1) {
+          noteFailure('ambiguous', row, 'id tidak menunjuk tepat satu '
+            + 'baris (' + matches + ' baris cocok) dan tabel tidak '
+            + 'punya rowid/primary key yang bisa dipakai, jadi baris '
+            + 'dilewati agar secret baris lain tidak tertimpa; secret '
+            + 'itu tetap plaintext sampai skema dibangun ulang manual '
+            + 'lalu app direstart');
+          continue;
+        }
+      }
+      let changes = null;
       try {
-        upd.run(encryptSecret(row.v), row.id);
+        changes = upd.run(encryptSecret(originalText),
+          ...identityValues, original).changes;
       } catch (err) {
-        failed++;
-        console.error('[secretBox] Enkripsi secret ' + table + '.' + col
-          + ' baris id=' + String(row.id) + ' gagal: '
+        noteFailure('sql', row, 'UPDATE gagal dengan error SQL ('
           + (err && err.message ? err.message : String(err))
-          + '. Secret baris itu tetap plaintext.');
+          + '); secret baris itu tetap plaintext sampai penyebabnya '
+          + 'diperbaiki manual lalu app direstart');
+        continue;
+      }
+      // Verify THIS row: decrypted value must equal its own
+      // original plaintext, whatever changes reported.
+      let afterRows;
+      try {
+        afterRows = reread.all(...identityValues);
+      } catch (err) {
+        noteFailure('verify-sql', row, 'verifikasi sesudah UPDATE '
+          + 'gagal (' + (err && err.message ? err.message : String(err))
+          + '); tidak bisa dipastikan apakah secret baris itu sudah '
+          + 'terenkripsi');
+        continue;
+      }
+      if (!afterRows.length) {
+        noteFailure('vanished', row, 'baris tidak ditemukan lagi '
+          + 'sesudah UPDATE (changes=' + changes + '); secret baris '
+          + 'itu tidak terenkripsi oleh migrasi ini');
+        continue;
+      }
+      if (afterRows.length > 1) {
+        noteFailure('ambiguous-after', row, 'identitas baris cocok '
+          + 'dengan ' + afterRows.length + ' baris sesudah UPDATE '
+          + '(changes=' + changes + '); hasil enkripsi baris itu '
+          + 'tidak bisa dipastikan satu per satu');
+        continue;
+      }
+      const after = afterRows[0].__v;
+      if (isEncrypted(after) && decryptSecret(after) === originalText) {
+        if (changes !== 1) {
+          noteFailure('changes-odd', row, 'secret terenkripsi dan '
+            + 'terverifikasi sama, tetapi UPDATE melaporkan changes='
+            + changes + ' (bukan 1); periksa trigger/skema tabel ini '
+            + 'manual');
+        }
+        continue;
+      }
+      if (after === original || String(after) === originalText) {
+        noteFailure('unchanged', row, 'UPDATE tidak mengubah baris '
+          + '(changes=' + changes + ') dan nilai lama masih '
+          + 'plaintext; kemungkinan trigger RAISE(IGNORE) atau baris '
+          + 'berubah bersamaan — penyebab pastinya tidak terbukti '
+          + 'dari sini. Secret itu tersimpan plaintext (risiko '
+          + 'plaintext at-rest) sampai trigger/skema diperbaiki '
+          + 'manual lalu app direstart, atau secret dimasukkan ulang '
+          + 'lewat panel');
+      } else if (isEncrypted(after)) {
+        noteFailure('mismatch', row, 'nilai sesudah UPDATE '
+          + 'terenkripsi tetapi hasil dekripsinya TIDAK sama dengan '
+          + 'secret asal baris itu (changes=' + changes + '); secret '
+          + 'asal bisa sudah tertimpa — masukkan ulang secret baris '
+          + 'itu lewat panel');
+      } else {
+        noteFailure('changed-plain', row, 'nilai sesudah UPDATE '
+          + 'berubah tetapi tetap plaintext dan tidak sama dengan '
+          + 'secret asal (changes=' + changes + '); secret asal bisa '
+          + 'sudah tertimpa — masukkan ulang secret baris itu lewat '
+          + 'panel');
       }
     }
-    // Verify the final state, not the absence of an error:
-    // RAISE(IGNORE) reports success with changes=0.
-    try {
-      const left = db.prepare(`SELECT ${idCol} AS id, ${col} AS v FROM ${table}`)
-        .all().filter((r) => r.v && !isEncrypted(r.v));
-      if (left.length) {
-        const ids = left.slice(0, 10).map((r) => String(r.id)).join(', ');
-        console.error('[secretBox] Migrasi enkripsi ' + table + '.' + col
-          + ' TIDAK tuntas: ' + left.length + ' dari ' + plaintext.length
-          + ' secret masih plaintext sesudah UPDATE (id: ' + ids
-          + (left.length > 10 ? ', ...' : '')
-          + '; UPDATE mungkin diabaikan trigger RAISE(IGNORE)'
-          + (failed ? ' atau gagal di atas' : '')
-          + '). Secret itu tersimpan plaintext di database (risiko '
-          + 'plaintext at-rest) sampai trigger/skema diperbaiki manual '
-          + 'lalu app direstart, atau secret dimasukkan ulang lewat '
-          + 'panel.');
-      }
-    } catch (err) {
-      console.error('[secretBox] Verifikasi migrasi enkripsi ' + table
-        + '.' + col + ' gagal (' + (err && err.message
-          ? err.message : String(err)) + '); tidak bisa dipastikan '
-        + 'apakah secret di kolom itu sudah terenkripsi.');
+    for (const bucket of buckets.values()) {
+      fail('TIDAK tuntas untuk ' + bucket.count + ' dari '
+        + plaintext.length + ' secret (' + bucket.samples.join('; ')
+        + (bucket.count > bucket.samples.length ? '; ...' : '')
+        + '): ' + bucket.explanation + '.');
     }
   }
 }
