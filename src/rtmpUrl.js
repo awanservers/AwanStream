@@ -63,87 +63,181 @@
 // exact, and a '#' inside a numeric entity is not a
 // fragment (healthy embedded entity forms stay exact
 // instead of being rejected/truncated at the '#').
-// Still ambiguous / out of scope, declared consistently
-// on every surface: entities without the trailing
-// semicolon, triple-percent encodings, unicode
-// lookalikes beyond the tables below, and anything
-// beyond the 16K writer cap — no decoder in this stack
-// resolves those, and widening further would start
-// eating prose.
+// Round 35: numeric entities may carry any number of
+// leading zeros (&#058; &#x003a; &#0114;tmp r&#009;tmp)
+// in EVERY grammar position — delimiter, scheme letter /
+// colon / separator, interleave — and the two encoding
+// layers may cross (entity-percent &#37;3A / &#x25;40 /
+// &percnt;3A, percent-entity %26colon%3B / %26#58; /
+// %26%2358%3B, entity-entity &#38;colon; / &amp;#64;,
+// entity with a percent semicolon &colon%3B / &#58%3B,
+// percent hash &%2358;). One table-driven slot builder
+// generates every form for a character, so assert /
+// canonical / sanitize / redact / targets / writer /
+// holdback cannot drift. A healthy entity/cross scheme
+// or alt-colon port (incl. outer [::1]%3A1935) stays
+// exact and accepted, matching the embedded form.
+// Whitespace (any literal delimiter form) around a
+// credential colon/@ is part of the credential composite
+// (u2 %3A PASS %40 h3, one-sided variants, a fragment
+// that is exactly the @ delimiter after a colon-bearing
+// fragment); whitespace adjacent to a path separator
+// before the key is part of the target composite
+// (host/live/ KEY, host /live/KEY). Whitespace as the
+// sole separator replacing a delimiter (host/live KEY,
+// host word) is a prose boundary, declared consistently
+// on every surface, as are entities without ';', triple
+// encodings, lookalikes beyond the tables, and anything
+// beyond the 16K writer cap.
 function pctUtf8(ch) {
   return [...Buffer.from(ch, 'utf8')]
     .map((b) => '%' + b.toString(16).padStart(2, '0')).join('');
 }
-function letterAlts(letter, fullLower, fullUpper) {
-  const lo = letter.charCodeAt(0);
-  const hi = letter.toUpperCase().charCodeAt(0);
-  const hex = (n) => n.toString(16);
-  return [
-    letter, fullLower, fullUpper,
-    '%' + hex(lo), '%' + hex(hi),
-    pctUtf8(fullLower), pctUtf8(fullUpper),
-    '&#' + lo + ';', '&#x' + hex(lo) + ';',
-    '&#' + hi + ';', '&#x' + hex(hi) + ';',
-    '%25' + hex(lo), '%25' + hex(hi),
-  ];
-}
-const RTMP_LETTER_ALTS = {
-  r: letterAlts('r', '\uFF52', '\uFF32'),
-  t: letterAlts('t', '\uFF54', '\uFF34'),
-  m: letterAlts('m', '\uFF4D', '\uFF2D'),
-  p: letterAlts('p', '\uFF50', '\uFF30'),
-  s: letterAlts('s', '\uFF53', '\uFF33'),
-};
-const RTMP_COLON_ALTS = [
-  ':', '\uFF1A', pctUtf8('\uFF1A'), '%3a',
-  '\uFE55', pctUtf8('\uFE55'),
-  '\uA789', pctUtf8('\uA789'),
-  '\u2236', pctUtf8('\u2236'),
-  '&#58;', '&#x3a;', '&colon;', '%253a',
-];
-const RTMP_SLASH_ALTS = [
-  '/', '\uFF0F', pctUtf8('\uFF0F'), '%2f',
-  '\u2215', pctUtf8('\u2215'),
-  '\u2044', pctUtf8('\u2044'),
-  '&#47;', '&#x2f;', '&sol;', '%252f',
-];
-const RTMP_BACKSLASH_ALTS = [
-  '\\', '\uFF3C', pctUtf8('\uFF3C'), '%5c',
-  '\u29F5', pctUtf8('\u29F5'),
-  '&#92;', '&#x5c;', '&bsol;', '%255c',
-];
-const RTMP_SEPARATOR_ALTS = [
-  ...RTMP_SLASH_ALTS, ...RTMP_BACKSLASH_ALTS,
-];
-// Round 34: '@' delimiter alternatives, mirroring the
-// colon table (fullwidth, percent, percent-encoded
-// fullwidth, small commercial at, entities, double-
-// percent).
-const RTMP_AT_ALTS = [
-  '@', '\uFF20', pctUtf8('\uFF20'), '%40',
-  '\uFE6B', pctUtf8('\uFE6B'),
-  '&#64;', '&#x40;', '&commat;', '%2540',
-];
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
-function altsSource(alts) {
-  return '(?:' + alts.map(escapeRegExp).join('|') + ')';
-}
-// Non-literal colon/@ alternatives, longest first so a
-// double-percent form wins over any shorter overlap.
-const RTMP_COLON_ALT_SET = new Set(
-  RTMP_COLON_ALTS.slice(1).map((a) => a.toLowerCase()));
-const RTMP_DELIM_ALT_RE = new RegExp(altsSource(
-  [...RTMP_COLON_ALTS.slice(1), ...RTMP_AT_ALTS.slice(1)]
-    .sort((a, b) => b.length - a.length)), 'gi');
-function delimAltLengthAt(s, pos, alts) {
-  for (const alt of [...alts].sort((a, b) => b.length - a.length)) {
-    if (pos + alt.length <= s.length
-      && s.slice(pos, pos + alt.length).toLowerCase()
-        === alt.toLowerCase()) return alt.length;
+// Regex source for one grammar slot character: literal,
+// lookalikes (literal / percent-UTF8 / numeric entity),
+// percent, double-percent, numeric entity with leading
+// zeros, named entity, and the cross-encoding forms.
+// Longest / cross forms first so a composite wins over
+// any shorter overlap at the same start.
+function slotSource(spec, includeLiteral) {
+  const cp = spec.ch.codePointAt(0);
+  const dec = String(cp);
+  const hex = cp.toString(16);
+  const hex2 = hex.padStart(2, '0');
+  const named = spec.named || null;
+  const parts = [
+    '(?:&#0*37;|&#x0*25;|&percnt;)' + hex2,
+    '%26(?:' + (named ? named + '|' : '')
+      + '#0*' + dec + '|#x0*' + hex
+      + '|%230*' + dec + '|%23x0*' + hex + ')(?:%3b|;)',
+    '(?:&#0*38;|&#x0*26;|&amp;)(?:'
+      + (named ? named + ';|' : '')
+      + '#0*' + dec + ';|#x0*' + hex + ';)',
+    '&(?:' + (named ? named + '|' : '')
+      + '#0*' + dec + '|#x0*' + hex + ')%3b',
+    '&%23(?:0*' + dec + '|x0*' + hex + ')(?:;|%3b)',
+    '&#0*' + dec + ';',
+    '&#x0*' + hex + ';',
+  ];
+  if (named) parts.push('&' + named + ';');
+  parts.push('%25' + hex2, '%' + hex2);
+  for (const look of spec.lookalikes || []) {
+    const lcp = look.codePointAt(0);
+    parts.push(escapeRegExp(look), pctUtf8(look),
+      '&#0*' + lcp + ';', '&#x0*' + lcp.toString(16) + ';');
   }
-  return 1;
+  for (const namedLook of spec.namedLookalikes || []) {
+    parts.push('&' + namedLook + ';');
+  }
+  if (includeLiteral) parts.push(escapeRegExp(spec.ch));
+  return '(?:' + parts.join('|') + ')';
+}
+function makeSlot(spec) {
+  const source = slotSource(spec, true);
+  return {
+    source,
+    altSource: slotSource(spec, false),
+    sticky: new RegExp(source, 'iy'),
+    namedEntities: [
+      ...(spec.named ? [spec.named] : []),
+      ...(spec.namedLookalikes || []), 'amp', 'percnt',
+    ],
+  };
+}
+function letterSlot(letter, fullLower, fullUpper) {
+  const lower = makeSlot({ ch: letter, lookalikes: [fullLower] });
+  const upper = makeSlot({
+    ch: letter.toUpperCase(), lookalikes: [fullUpper],
+  });
+  const source = '(?:' + lower.source + '|' + upper.source + ')';
+  return {
+    source, sticky: new RegExp(source, 'iy'),
+    namedEntities: ['amp', 'percnt'],
+  };
+}
+const RTMP_LETTER_SLOTS = {
+  r: letterSlot('r', '\uFF52', '\uFF32'),
+  t: letterSlot('t', '\uFF54', '\uFF34'),
+  m: letterSlot('m', '\uFF4D', '\uFF2D'),
+  p: letterSlot('p', '\uFF50', '\uFF30'),
+  s: letterSlot('s', '\uFF53', '\uFF33'),
+};
+const RTMP_COLON_SLOT = makeSlot({
+  ch: ':', named: 'colon',
+  lookalikes: ['\uFF1A', '\uFE55', '\uA789', '\u2236'],
+  namedLookalikes: ['ratio'],
+});
+const RTMP_AT_SLOT = makeSlot({
+  ch: '@', named: 'commat',
+  lookalikes: ['\uFF20', '\uFE6B'],
+});
+const RTMP_SLASH_SLOT = makeSlot({
+  ch: '/', named: 'sol',
+  lookalikes: ['\uFF0F', '\u2215', '\u2044'],
+  namedLookalikes: ['frasl'],
+});
+const RTMP_BACKSLASH_SLOT = makeSlot({
+  ch: '\\', named: 'bsol',
+  lookalikes: ['\uFF3C', '\u29F5'],
+});
+const RTMP_SEPARATOR_SOURCE = '(?:' + RTMP_SLASH_SLOT.source
+  + '|' + RTMP_BACKSLASH_SLOT.source + ')';
+const RTMP_SEPARATOR_SLOT = {
+  source: RTMP_SEPARATOR_SOURCE,
+  sticky: new RegExp(RTMP_SEPARATOR_SOURCE, 'iy'),
+  namedEntities: ['sol', 'bsol', 'frasl', 'amp', 'percnt'],
+};
+// Non-literal colon/@ alternatives with classification.
+const RTMP_DELIM_ALT_RE = new RegExp(
+  '(?<colon>' + RTMP_COLON_SLOT.altSource + ')'
+  + '|(?<at>' + RTMP_AT_SLOT.altSource + ')', 'gi');
+// Every alt form (colon/@/separator) plus generic
+// entities, for the position index and query scanning:
+// a '#' inside any of these is not a fragment.
+const RTMP_ALT_SOURCE =
+  '(?<colon>' + RTMP_COLON_SLOT.altSource + ')'
+  + '|(?<at>' + RTMP_AT_SLOT.altSource + ')'
+  + '|(?<sep>' + RTMP_SEPARATOR_SOURCE + ')'
+  + '|(?<entity>&#0*(?:[0-9]+|x[0-9a-f]+)(?:;|%3b)'
+  + '|&[a-z]+(?:;|%3b)'
+  + '|%26#0*(?:[0-9]+|x[0-9a-f]+)(?:;|%3b)'
+  + '|%26[a-z]+(?:;|%3b)'
+  + '|(?:&#0*38;|&#x0*26;|&amp;)#0*(?:[0-9]+|x[0-9a-f]+);)';
+const RTMP_ALT_RE = new RegExp(RTMP_ALT_SOURCE, 'gi');
+const RTMP_QUERY_SCAN_RE = new RegExp(
+  RTMP_ALT_SOURCE + '|(?<query>[?#])', 'gi');
+function stickyLengthAt(sticky, s, pos) {
+  sticky.lastIndex = pos;
+  const m = sticky.exec(s);
+  return m ? m[0].length : 0;
+}
+function colonLengthAt(s, pos) {
+  return stickyLengthAt(RTMP_COLON_SLOT.sticky, s, pos) || 1;
+}
+function sepLengthAt(s, pos) {
+  if (pos >= s.length) return 0;
+  const ch = s[pos];
+  if (!'/\\\uFF0F\uFF3C\u2215\u2044\u29F5%&'.includes(ch)) return 0;
+  return stickyLengthAt(RTMP_SEPARATOR_SLOT.sticky, s, pos);
+}
+// Delimiter (colon/@, literal or alt) starting at pos:
+// { kind, len } or null.
+function delimAt(s, pos) {
+  if (pos >= s.length) return null;
+  if (s[pos] === ':') return { kind: 'colon', len: 1 };
+  if (s[pos] === '@') return { kind: 'at', len: 1 };
+  const ch = s[pos];
+  if (!'%&\uFF1A\uFE55\uA789\u2236\uFF20\uFE6B'.includes(ch)) {
+    return null;
+  }
+  const colonLen = stickyLengthAt(RTMP_COLON_SLOT.sticky, s, pos);
+  if (colonLen) return { kind: 'colon', len: colonLen };
+  const atLen = stickyLengthAt(RTMP_AT_SLOT.sticky, s, pos);
+  if (atLen) return { kind: 'at', len: atLen };
+  return null;
 }
 // First '@' (literal or alt) in a short chunk, or -1.
 function firstAtIn(chunk) {
@@ -152,7 +246,7 @@ function firstAtIn(chunk) {
   let m;
   while ((m = RTMP_DELIM_ALT_RE.exec(chunk)) !== null) {
     if (best !== -1 && m.index >= best) break;
-    if (!RTMP_COLON_ALT_SET.has(m[0].toLowerCase())) {
+    if (m.groups.at !== undefined) {
       best = m.index;
       break;
     }
@@ -169,7 +263,7 @@ function lastAtBefore(s, bound) {
   let m;
   while ((m = RTMP_DELIM_ALT_RE.exec(s)) !== null) {
     if (m.index >= bound) break;
-    if (!RTMP_COLON_ALT_SET.has(m[0].toLowerCase())
+    if (m.groups.at !== undefined
       && (!found || m.index > found.pos)) {
       found = { pos: m.index, len: m[0].length };
     }
@@ -178,30 +272,50 @@ function lastAtBefore(s, bound) {
 }
 // Interleave unit: one literal whitespace/control/ZWSP
 // character, or its percent / double-percent / HTML
-// entity encoding. Runs of units may be any length
-// (round 33: a >64-char tab run inside a partial scheme
-// is held whole, up to the writer cap).
+// entity (leading zeros allowed) / cross-encoding form.
+// Runs of units may be any length (round 33: a >64-char
+// tab run inside a partial scheme is held whole, up to
+// the writer cap).
+const RTMP_IL_DEC =
+  '(?:[0-9]|[12][0-9]|3[0-2]|12[7-9]|1[3-5][0-9]'
+  + '|160|5760|819[2-9]|820[0-7]|823[239]|8287|12288|65279)';
+const RTMP_IL_HEX =
+  '(?:[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f]'
+  + '|a0|1680|200[0-9a-f]|202[89f]|205f|3000|feff)';
+const RTMP_IL_NAMED =
+  '(?:Tab|NewLine|nbsp|ensp|emsp|thinsp|zwnj|zwj)';
+const RTMP_IL_ASCII_HEX2 =
+  '(?:0[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f])';
 const RTMP_INTERLEAVE_UNIT_SOURCE =
   '(?:[\\s\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200d\\u2060]'
+  + '|(?:&#0*37;|&#x0*25;|&percnt;)' + RTMP_IL_ASCII_HEX2
+  + '|%26(?:' + RTMP_IL_NAMED + '|#0*' + RTMP_IL_DEC
+  + '|#x0*' + RTMP_IL_HEX + '|%230*' + RTMP_IL_DEC
+  + '|%23x0*' + RTMP_IL_HEX + ')(?:%3b|;)'
+  + '|(?:&#0*38;|&#x0*26;|&amp;)(?:' + RTMP_IL_NAMED + ';'
+  + '|#0*' + RTMP_IL_DEC + ';|#x0*' + RTMP_IL_HEX + ';)'
+  + '|&(?:' + RTMP_IL_NAMED + '|#0*' + RTMP_IL_DEC
+  + '|#x0*' + RTMP_IL_HEX + ')%3b'
+  + '|&%23(?:0*' + RTMP_IL_DEC + '|x0*' + RTMP_IL_HEX
+  + ')(?:;|%3b)'
   + '|%(?:0[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f]'
   + '|e2%80%8[bcd]|e2%81%a0|ef%bb%bf|c2%a0|e1%9a%80'
   + '|e2%80%8[0-9a]|e2%80%a[89f]|e2%81%9f|e3%80%80)'
   + '|%25(?:0[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f])'
-  + '|&#(?:[0-9]|[12][0-9]|3[0-2]|12[7-9]|1[3-5][0-9]);'
-  + '|&#x(?:[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f]);'
-  + '|&(?:Tab|NewLine|nbsp|ensp|emsp|thinsp|zwnj|zwj);)';
+  + '|&#0*' + RTMP_IL_DEC + ';'
+  + '|&#x0*' + RTMP_IL_HEX + ';'
+  + '|&' + RTMP_IL_NAMED + ';)';
 const RTMP_INTERLEAVE_SOURCE =
   '(?:' + RTMP_INTERLEAVE_UNIT_SOURCE + '*)';
-const RTMP_SEPARATOR_SOURCE = altsSource(RTMP_SEPARATOR_ALTS);
 const RTMP_SCHEME_LIKE_SOURCE =
-  altsSource(RTMP_LETTER_ALTS.r) + RTMP_INTERLEAVE_SOURCE
-  + altsSource(RTMP_LETTER_ALTS.t) + RTMP_INTERLEAVE_SOURCE
-  + altsSource(RTMP_LETTER_ALTS.m) + RTMP_INTERLEAVE_SOURCE
-  + altsSource(RTMP_LETTER_ALTS.p)
+  RTMP_LETTER_SLOTS.r.source + RTMP_INTERLEAVE_SOURCE
+  + RTMP_LETTER_SLOTS.t.source + RTMP_INTERLEAVE_SOURCE
+  + RTMP_LETTER_SLOTS.m.source + RTMP_INTERLEAVE_SOURCE
+  + RTMP_LETTER_SLOTS.p.source
   + '(?:' + RTMP_INTERLEAVE_SOURCE
-  + altsSource(RTMP_LETTER_ALTS.s) + ')?'
+  + RTMP_LETTER_SLOTS.s.source + ')?'
   + RTMP_INTERLEAVE_SOURCE
-  + '(?:' + altsSource(RTMP_COLON_ALTS)
+  + '(?:' + RTMP_COLON_SLOT.source
   + '(?:' + RTMP_INTERLEAVE_SOURCE + RTMP_SEPARATOR_SOURCE + ')*'
   + '|' + RTMP_SEPARATOR_SOURCE
   + '(?:' + RTMP_INTERLEAVE_SOURCE + RTMP_SEPARATOR_SOURCE + ')*)'
@@ -232,37 +346,60 @@ function buildRtmpIndex(s) {
     slash: [], at: [], colon: [], query: [], close: [],
     delim: [], backslash: [], exactStarts: [],
     colonLen: new Map(), atLen: new Map(),
+    sepEnds: new Set(), sepStarts: [], altEndKind: new Map(),
+    altStarts: [], altEnds: [],
     nextNonDigit: null,
+    compMemo: new Map(), compFailFrom: Infinity, compFailUntil: 0,
+  };
+  // Alt colon/@/separator positions (with lengths) join
+  // the same index, so every bearing / analysis / split
+  // query sees encoded delimiters (round 34/35). Spans
+  // also mark '#' characters that belong to an entity /
+  // cross form and are not fragment starts.
+  RTMP_ALT_RE.lastIndex = 0;
+  let m;
+  while ((m = RTMP_ALT_RE.exec(s)) !== null) {
+    const end = m.index + m[0].length;
+    index.altStarts.push(m.index);
+    index.altEnds.push(end);
+    if (m.groups.colon !== undefined) {
+      index.colon.push(m.index);
+      index.colonLen.set(m.index, m[0].length);
+      index.altEndKind.set(end, 'colon');
+    } else if (m.groups.at !== undefined) {
+      index.at.push(m.index);
+      index.atLen.set(m.index, m[0].length);
+      index.altEndKind.set(end, 'at');
+    } else if (m.groups.sep !== undefined) {
+      index.sepStarts.push(m.index);
+      index.sepEnds.add(end);
+      index.altEndKind.set(end, 'sep');
+    }
+  }
+  const inAltSpan = (pos) => {
+    let lo = 0;
+    let hi = index.altStarts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (index.altStarts[mid] <= pos) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo > 0 && pos < index.altEnds[lo - 1];
   };
   RTMP_SPECIAL_RE.lastIndex = 0;
-  let m;
   while ((m = RTMP_SPECIAL_RE.exec(s)) !== null) {
     const ch = m[0];
     if (ch === '/') index.slash.push(m.index);
     else if (ch === '@') index.at.push(m.index);
     else if (ch === ':') index.colon.push(m.index);
     else if (ch === '?' || ch === '#') {
-      // '#' inside an HTML entity is not a fragment start.
-      const entityHash = ch === '#' && s[m.index - 1] === '&'
-        && /^&#x?[0-9a-f]+;/i.test(s.slice(m.index - 1, m.index + 12));
-      if (!entityHash) index.query.push(m.index);
+      if (ch === '?' || !inAltSpan(m.index)) {
+        index.query.push(m.index);
+      }
     }
     else if (ch === ']') index.close.push(m.index);
     else if (ch === '\\') index.backslash.push(m.index);
     else index.delim.push(m.index);
-  }
-  // Round 34: alt colon/@ delimiter positions join the
-  // same index (with their lengths), so every bearing /
-  // analysis / split query sees encoded delimiters.
-  RTMP_DELIM_ALT_RE.lastIndex = 0;
-  while ((m = RTMP_DELIM_ALT_RE.exec(s)) !== null) {
-    if (RTMP_COLON_ALT_SET.has(m[0].toLowerCase())) {
-      index.colon.push(m.index);
-      index.colonLen.set(m.index, m[0].length);
-    } else {
-      index.at.push(m.index);
-      index.atLen.set(m.index, m[0].length);
-    }
   }
   index.colon.sort((a, b) => a - b);
   index.at.sort((a, b) => a - b);
@@ -272,20 +409,16 @@ function buildRtmpIndex(s) {
   }
   return index;
 }
-// First '?'/'#' that is really query/fragment, not the '#'
-// inside an HTML entity (&#47; &#114; &colon; has no '#').
+// First '?'/'#' that is really query/fragment, not the
+// '#' inside an entity / cross-encoding form (&#058;,
+// %26#58;, &#38;#64;, &%2358; — round 35).
 function findRtmpQueryStart(s, from) {
-  let i = from || 0;
-  for (;;) {
-    const q = s.slice(i).search(/[?#]/);
-    if (q === -1) return -1;
-    const at = i + q;
-    if (s[at] === '#' && at > 0 && s[at - 1] === '&') {
-      const ent = /^&#x?[0-9a-f]+;/i.exec(s.slice(at - 1, at + 12));
-      if (ent) { i = at - 1 + ent[0].length; continue; }
-    }
-    return at;
+  RTMP_QUERY_SCAN_RE.lastIndex = from || 0;
+  let m;
+  while ((m = RTMP_QUERY_SCAN_RE.exec(s)) !== null) {
+    if (m.groups.query !== undefined) return m.index;
   }
+  return -1;
 }
 function firstPosAtLeast(arr, x) {
   let lo = 0;
@@ -326,7 +459,7 @@ function digitsRange(s, start, end, index) {
 // [v6]:port form (colon is a port colon, not userinfo)?
 function hostPortRange(s, e, authEnd, colon, index) {
   const colonLen = (pos) => (index && index.colonLen.get(pos))
-    || delimAltLengthAt(s, pos, RTMP_COLON_ALTS);
+    || colonLengthAt(s, pos);
   if (s[e] === '[') {
     const close = index
       ? firstPosAtLeast(index.close, e)
@@ -348,32 +481,41 @@ function hostPortRange(s, e, authEnd, colon, index) {
   if (second < authEnd) return false;
   return digitsRange(s, colon + colonLen(colon), authEnd, index);
 }
-const SEPARATOR_BY_END_CHAR = new Map();
-for (const alt of RTMP_SEPARATOR_ALTS) {
-  const key = alt[alt.length - 1].toLowerCase();
-  if (!SEPARATOR_BY_END_CHAR.has(key)) {
-    SEPARATOR_BY_END_CHAR.set(key, []);
-  }
-  SEPARATOR_BY_END_CHAR.get(key).push(alt.toLowerCase());
-}
 // Does a path separator (any encoding) end right before
 // `start`? A syntactic scheme-like form there is a path
 // segment (host/rtmp/live/key@foo), not a target.
-function prevIsSeparator(s, start) {
+function prevIsSeparator(s, start, index) {
   if (start <= 0) return false;
+  if (index) return index.sepEnds.has(start);
   const prev = s[start - 1];
   if ('/\\\uFF0F\uFF3C\u2215\u2044\u29F5'.includes(prev)) {
     return true;
   }
-  const alts = SEPARATOR_BY_END_CHAR.get(prev.toLowerCase());
-  if (!alts) return false;
-  for (const alt of alts) {
-    if (alt.length > 1 && start >= alt.length
-      && s.slice(start - alt.length, start).toLowerCase() === alt) {
+  for (let i = Math.max(0, start - 160); i < start; i++) {
+    if ('%&'.includes(s[i]) && sepLengthAt(s, i) === start - i) {
       return true;
     }
   }
   return false;
+}
+// Delimiter kind ending exactly at `end` ('colon'/'at'/
+// 'sep'), or null. Index-backed for alt forms.
+function delimKindEndingAt(s, end, index) {
+  if (end <= 0) return null;
+  const prev = s[end - 1];
+  if (prev === ':') return 'colon';
+  if (prev === '@') return 'at';
+  if ('/\\\uFF0F\uFF3C\u2215\u2044\u29F5'.includes(prev)) {
+    return 'sep';
+  }
+  if (index) return index.altEndKind.get(end) || null;
+  for (let i = Math.max(0, end - 160); i < end; i++) {
+    if (!'%&'.includes(s[i])) continue;
+    const d = delimAt(s, i);
+    if (d && i + d.len === end) return d.kind;
+    if (sepLengthAt(s, i) === end - i) return 'sep';
+  }
+  return null;
 }
 // Token right after a scheme-like match carries a
 // credential or query (user:pass@host, host?token=...)?
@@ -392,7 +534,7 @@ function schemeLikeTokenBearing(s, matchEnd, matchText, queryCounts, index) {
   const hasColon = colon < authEnd;
   const exact = isExactRtmpScheme(matchText);
   const syntactic = !exact && !isNonSyntacticSchemeLike(matchText);
-  if (syntactic && prevIsSeparator(s, e - matchText.length)) {
+  if (syntactic && prevIsSeparator(s, e - matchText.length, idx)) {
     // Path segment: only a user:pass@ pair counts, so a
     // segment named rtmp with a key@foo after it, or a
     // username-only segment, stays exact.
@@ -402,8 +544,312 @@ function schemeLikeTokenBearing(s, matchEnd, matchText, queryCounts, index) {
   // its own target (start, glue, prose): any credential
   // counts, including user@host and an incomplete
   // user:pass with no '@' yet (writer composite).
-  return hasAt
-    || (hasColon && !hostPortRange(s, e, authEnd, colon, idx));
+  if (hasAt
+    || (hasColon && !hostPortRange(s, e, authEnd, colon, idx))) {
+    return true;
+  }
+  // Round 35: whitespace around the credential colon/@
+  // (u2 %3A PASS %40 h3) splits the authority into
+  // fragments; the composite state machine decides.
+  if (chunkEnd >= s.length || firstSlash < chunkEnd) return false;
+  const comp = compositeTokenInfo(s, e, idx);
+  return comp.credential
+    || (queryCounts !== false && comp.query);
+}
+// Round 35 composite token: whitespace/delimiter runs
+// around a credential colon/@ (u2 %3A PASS %40 h3/live,
+// one-sided variants, a fragment that is exactly the @
+// delimiter after a colon-bearing fragment) or adjacent
+// to a path separator before the key (host/live/ KEY,
+// host /live/KEY, h3 : 1935/live/KEY, ***@ h3/live/KEY)
+// are part of the token, not a prose boundary. One state
+// machine feeds bearing, scan extension, holdback and
+// target pieces. structuralEnd is the delimiter/
+// separator-adjacent extent (target key blanking); end
+// is the credential/query extent (redaction). A healthy
+// whitespace port (h3 : 1935/live) is complete and exact;
+// whitespace replacing a delimiter (host/live KEY) is a
+// prose boundary. Linear: fragment lookups are index
+// binary searches, results memoised per index, and a
+// failed bare/password lookahead records its horizon so
+// later candidates inside it do not rescan the tail.
+function relevantColonIn(s, start, end, idx) {
+  let from = start;
+  if (s[start] === '[') {
+    const close = firstPosAtLeast(idx.close, start);
+    if (close < end) from = close + 1;
+    else return -1;
+  }
+  const colon = firstPosAtLeast(idx.colon, from);
+  return colon < end ? colon : -1;
+}
+function compositeTokenInfo(s, e, idx) {
+  const index = idx || buildRtmpIndex(s);
+  if (index.compMemo.has(e)) return index.compMemo.get(e);
+  const chunkEnd = Math.min(
+    firstPosAtLeast(index.delim, e), s.length);
+  const firstSlash = firstPosAtLeast(index.slash, e);
+  const firstSep = firstPosAtLeast(index.sepStarts, e);
+  const pathStart = Math.min(
+    firstSlash < chunkEnd ? firstSlash : Infinity,
+    firstSep < chunkEnd ? firstSep : Infinity);
+  const authEnd = pathStart === Infinity ? chunkEnd : pathStart;
+  const atPos = firstPosAtLeast(index.at, e);
+  const atSeen0 = atPos < authEnd;
+  const colonPos = relevantColonIn(s, e, authEnd, index);
+  const queryPos = firstPosAtLeast(index.query, e);
+  const query0 = queryPos < chunkEnd;
+  const finish = (info) => {
+    index.compMemo.set(e, info);
+    return info;
+  };
+  if (pathStart !== Infinity) {
+    // Authority closed inside the chunk; only separator-
+    // adjacent fragments extend the structural extent.
+    let structuralEnd = chunkEnd;
+    let pos = chunkEnd;
+    let prevEndsSep = delimKindEndingAt(s, chunkEnd, index) === 'sep';
+    while (pos < s.length && isRtmpDelim(s[pos])) {
+      const dEnd = rtmpDelimEnd(s, pos);
+      if (dEnd >= s.length) break;
+      const cEnd = Math.min(
+        firstPosAtLeast(index.delim, dEnd), s.length);
+      if (/^rtmps?:\/\//i.test(s.slice(dEnd, dEnd + 9))) break;
+      if (!prevEndsSep && !sepLengthAt(s, dEnd)) break;
+      structuralEnd = cEnd;
+      prevEndsSep = delimKindEndingAt(s, cEnd, index) === 'sep';
+      pos = cEnd;
+    }
+    const credential = atSeen0
+      || (colonPos !== -1
+        && !hostPortRange(s, e, authEnd, colonPos, index));
+    return finish({
+      credential, query: query0, complete: true,
+      structuralEnd, end: structuralEnd,
+    });
+  }
+  // Failed-lookahead horizon: a bare initial chunk inside
+  // a previously scanned prose tail cannot find a
+  // credential before the horizon either.
+  if (!atSeen0 && colonPos === -1 && !query0
+    && e >= index.compFailFrom && chunkEnd <= index.compFailUntil) {
+    return finish({
+      credential: false, query: false, complete: false,
+      structuralEnd: chunkEnd, end: chunkEnd,
+    });
+  }
+  let phase;
+  let credential = false;
+  if (atSeen0) {
+    credential = true;
+    phase = delimKindEndingAt(s, chunkEnd, index) === 'at'
+      ? 'at' : 'host';
+  } else if (colonPos !== -1) {
+    const afterStart = colonPos + colonLengthAt(s, colonPos);
+    if (afterStart >= chunkEnd) phase = 'colon';
+    else if (digitsRange(s, afterStart, chunkEnd, index)) {
+      phase = 'portDigits';
+    } else {
+      phase = 'password';
+      credential = true;
+    }
+  } else {
+    phase = 'bare';
+  }
+  let query = query0;
+  let structuralEnd = chunkEnd;
+  let end = chunkEnd;
+  let complete = false;
+  let horizon = -1;
+  let pos = chunkEnd;
+  // Process the content after a colon inside a fragment:
+  // returns the phase after it. `fragEnd` bounds digits.
+  const afterColonPhase = (colonAt, fragEnd, pathAt) => {
+    const afterStart = colonAt + colonLengthAt(s, colonAt);
+    const afterEnd = pathAt === -1 ? fragEnd : pathAt;
+    if (afterStart >= afterEnd) {
+      return pathAt === -1 ? 'colon' : 'path';
+    }
+    if (digitsRange(s, afterStart, afterEnd, index)) {
+      return pathAt === -1 ? 'portDigits' : 'path';
+    }
+    credential = true;
+    return pathAt === -1 ? 'password' : 'path';
+  };
+  while (pos < s.length && isRtmpDelim(s[pos])) {
+    const dEnd = rtmpDelimEnd(s, pos);
+    if (dEnd >= s.length) { pos = s.length; break; }
+    const cEnd = Math.min(
+      firstPosAtLeast(index.delim, dEnd), s.length);
+    if (/^rtmps?:\/\//i.test(s.slice(dEnd, dEnd + 9))) {
+      horizon = dEnd;
+      break;
+    }
+    const fragAt = firstPosAtLeast(index.at, dEnd);
+    const hasAt = fragAt < cEnd;
+    const fragSlash = firstPosAtLeast(index.slash, dEnd);
+    const fragSep = firstPosAtLeast(index.sepStarts, dEnd);
+    const pathAt = Math.min(
+      fragSlash < cEnd ? fragSlash : Infinity,
+      fragSep < cEnd ? fragSep : Infinity);
+    const hasPath = pathAt !== Infinity;
+    const fragQuery = firstPosAtLeast(index.query, dEnd);
+    const startsDelim = delimAt(s, dEnd);
+    const startsSep = sepLengthAt(s, dEnd) > 0;
+    const prevEndsSep = delimKindEndingAt(s, pos, index) === 'sep';
+    // Query fragment: whitespace before '?' is still the
+    // query delimiter of this token.
+    if (fragQuery === dEnd && phase !== 'path') {
+      query = true;
+      structuralEnd = cEnd;
+      end = cEnd;
+      complete = true;
+      pos = cEnd;
+      break;
+    }
+    if (phase === 'path') {
+      if (!prevEndsSep && !startsSep) { complete = true; break; }
+      structuralEnd = cEnd;
+      if (credential) end = cEnd;
+      pos = cEnd;
+      continue;
+    }
+    if (phase === 'host') {
+      if (startsSep) {
+        structuralEnd = cEnd;
+        end = cEnd;
+        phase = 'path';
+        complete = true;
+        pos = cEnd;
+        continue;
+      }
+      if (startsDelim && startsDelim.kind === 'colon') {
+        structuralEnd = cEnd;
+        end = cEnd;
+        phase = afterColonPhase(dEnd, cEnd, hasPath ? pathAt : -1);
+        if (phase === 'path') complete = true;
+        pos = cEnd;
+        continue;
+      }
+      complete = true;
+      break;
+    }
+    if (phase === 'at') {
+      // Host fragment after the @ delimiter.
+      structuralEnd = cEnd;
+      end = cEnd;
+      phase = hasPath ? 'path' : 'host';
+      if (hasPath) complete = true;
+      pos = cEnd;
+      continue;
+    }
+    // bare / colon / portDigits / password: an '@' in the
+    // fragment (before any path separator) closes a
+    // credential, unless it is a bare @mention with no
+    // colon before it and no host/path after it.
+    if (hasAt && (!hasPath || fragAt < pathAt)) {
+      const mention = phase === 'bare' && fragAt === dEnd
+        && !hasPath;
+      if (mention) { horizon = dEnd; break; }
+      credential = true;
+      structuralEnd = cEnd;
+      end = cEnd;
+      const endsAt = delimKindEndingAt(s, cEnd, index) === 'at';
+      phase = endsAt ? 'at' : (hasPath ? 'path' : 'host');
+      if (hasPath) complete = true;
+      pos = cEnd;
+      continue;
+    }
+    if (startsSep) {
+      // Path fragment: host /live/KEY, h3: /live, or a
+      // password path. Structural in every phase except
+      // bare prose lookahead, where a separator-starting
+      // fragment still continues the target structure.
+      structuralEnd = cEnd;
+      if (phase === 'password' || phase === 'colon') {
+        if (phase === 'password') end = cEnd;
+      }
+      if (credential) end = cEnd;
+      phase = 'path';
+      complete = true;
+      pos = cEnd;
+      continue;
+    }
+    if (startsDelim && startsDelim.kind === 'colon') {
+      structuralEnd = cEnd;
+      phase = afterColonPhase(dEnd, cEnd, hasPath ? pathAt : -1);
+      if (phase === 'path') complete = true;
+      if (credential) end = cEnd;
+      pos = cEnd;
+      continue;
+    }
+    if (startsDelim && startsDelim.kind === 'at') {
+      // @-starting fragment without a path (hasAt handled
+      // above when a path follows); colon/password phases
+      // already handled by hasAt, bare is a mention.
+      horizon = dEnd;
+      break;
+    }
+    if (hasPath) {
+      if (phase === 'colon' || phase === 'portDigits'
+        || phase === 'password') {
+        // Password/port fragment carrying the path slash.
+        structuralEnd = cEnd;
+        if (phase === 'password') {
+          credential = true;
+          end = cEnd;
+        } else if (phase === 'colon'
+          && !digitsRange(s, dEnd, pathAt, index)) {
+          credential = true;
+          end = cEnd;
+        }
+        phase = 'path';
+        complete = true;
+        pos = cEnd;
+        continue;
+      }
+      // Bare prose fragment with a slash: keep looking
+      // for an '@' fragment (extension parity), but it is
+      // not structural.
+      pos = cEnd;
+      continue;
+    }
+    // Plain fragment.
+    if (phase === 'colon') {
+      structuralEnd = cEnd;
+      if (digitsRange(s, dEnd, cEnd, index)) {
+        phase = 'portDigits';
+      } else {
+        phase = 'password';
+        credential = true;
+        end = cEnd;
+      }
+      pos = cEnd;
+      continue;
+    }
+    if (phase === 'portDigits') {
+      // Prose after a port: complete and healthy. (An
+      // '@' fragment would have closed a numeric-password
+      // credential above.)
+      complete = true;
+      break;
+    }
+    // bare / password lookahead fragment: consumed only
+    // if a later '@' fragment proves the credential.
+    pos = cEnd;
+  }
+  if (pos >= s.length && horizon === -1) horizon = s.length;
+  if (horizon > e && (phase === 'bare' || phase === 'password')) {
+    if (horizon > index.compFailUntil) {
+      index.compFailFrom = Math.min(index.compFailFrom, e);
+      index.compFailUntil = horizon;
+    }
+  }
+  if (phase === 'path') complete = true;
+  return finish({
+    credential, query, complete, structuralEnd,
+    end: Math.max(end, credential || query ? structuralEnd : end),
+  });
 }
 // First scheme-like match in `s` at/after `from` that must
 // be treated as an embedded scheme: an exact scheme, a
@@ -444,27 +890,20 @@ function nestedAuthorityScheme(raw) {
   if (boundary !== -1 && m.index >= boundary) return null;
   return m;
 }
-// Outer authority credential scan (round 34): an '@'
-// (literal or alt) or a non-host:port colon (literal or
-// alt) in the authority of an exact-scheme value.
-// altDelim marks an encoded delimiter, which WHATWG
-// assembly cannot be trusted with. Null when the value
-// has no exact outer scheme.
+// Outer authority credential scan (round 34/35): an '@'
+// or a non-host:port colon (literal, alt, cross, or with
+// whitespace around the delimiter) in the authority of
+// an exact-scheme value, via the composite state
+// machine. altDelim marks an encoded delimiter, which
+// WHATWG assembly cannot be trusted with. Null when the
+// value has no exact outer scheme.
 function outerAuthorityCredential(raw) {
   const outerM = /^rtmps?:\/\//i.exec(raw);
   if (!outerM) return null;
   const authStart = outerM[0].length;
-  const slashAt = raw.indexOf('/', authStart);
-  const queryAt = findRtmpQueryStart(raw, authStart);
-  let authEnd = raw.length;
-  if (slashAt !== -1) authEnd = Math.min(authEnd, slashAt);
-  if (queryAt !== -1) authEnd = Math.min(authEnd, queryAt);
   const idx = buildRtmpIndex(raw);
-  const at = firstPosAtLeast(idx.at, authStart);
-  const colon = firstPosAtLeast(idx.colon, authStart);
-  const credential = at < authEnd
-    || (colon < authEnd
-      && !hostPortRange(raw, authStart, authEnd, colon, idx));
+  const comp = compositeTokenInfo(raw, authStart, idx);
+  const authEnd = comp.structuralEnd;
   let altDelim = false;
   for (const pos of idx.atLen.keys()) {
     if (pos >= authStart && pos < authEnd) altDelim = true;
@@ -472,7 +911,35 @@ function outerAuthorityCredential(raw) {
   for (const pos of idx.colonLen.keys()) {
     if (pos >= authStart && pos < authEnd) altDelim = true;
   }
-  return { credential, altDelim, authStart, authEnd };
+  return {
+    credential: comp.credential, altDelim, authStart, authEnd, comp,
+  };
+}
+// Healthy outer IPv6 alt-colon port ([::1]%3A1935,
+// [::1]&#058;1935, cross forms) does not parse through
+// WHATWG, while the embedded form is healthy and exact
+// (round 35 minor: equalise). Normalise only that colon
+// span for validation; the raw value is kept elsewhere.
+function normalizeAltPortOuter(raw) {
+  const outerM = /^rtmps?:\/\//i.exec(raw);
+  if (!outerM) return null;
+  const authStart = outerM[0].length;
+  if (raw[authStart] !== '[') return null;
+  const close = raw.indexOf(']', authStart);
+  if (close === -1) return null;
+  const d = delimAt(raw, close + 1);
+  if (!d || d.kind !== 'colon') return null;
+  const portStart = close + 1 + d.len;
+  const slashAt = raw.indexOf('/', portStart);
+  const queryAt = findRtmpQueryStart(raw, portStart);
+  let portEnd = raw.length;
+  if (slashAt !== -1) portEnd = Math.min(portEnd, slashAt);
+  if (queryAt !== -1) portEnd = Math.min(portEnd, queryAt);
+  if (portEnd <= portStart
+    || !/^[0-9]+$/.test(raw.slice(portStart, portEnd))) {
+    return null;
+  }
+  return raw.slice(0, close + 1) + ':' + raw.slice(portStart);
 }
 function assertValidRtmpUrl(rtmpUrl) {
   const raw = String(rtmpUrl || '').trim();
@@ -480,7 +947,15 @@ function assertValidRtmpUrl(rtmpUrl) {
   try {
     url = new URL(raw);
   } catch (_) {
-    throw new Error('RTMP URL tidak valid. Gunakan rtmp:// atau rtmps://');
+    const normalized = normalizeAltPortOuter(raw);
+    if (!normalized) {
+      throw new Error('RTMP URL tidak valid. Gunakan rtmp:// atau rtmps://');
+    }
+    try {
+      url = new URL(normalized);
+    } catch (_) {
+      throw new Error('RTMP URL tidak valid. Gunakan rtmp:// atau rtmps://');
+    }
   }
   if ((url.protocol !== 'rtmp:' && url.protocol !== 'rtmps:') || !url.hostname) {
     throw new Error('RTMP URL harus rtmp:// atau rtmps:// dengan host yang valid.');
@@ -574,11 +1049,11 @@ function sanitizeRtmpUrl(rtmpUrl) {
   // ***@host placeholder is then dropped by assembly /
   // the entity manual path below). A healthy alt-colon
   // port is not a credential and stays exact.
-  {
-    const outerCred = outerAuthorityCredential(preRedacted);
-    if (outerCred && outerCred.credential && outerCred.altDelim) {
-      preRedacted = redactRtmpCredentials(preRedacted);
-    }
+  let outerCred = outerAuthorityCredential(preRedacted);
+  if (outerCred && outerCred.credential
+    && (outerCred.altDelim || /\s/.test(preRedacted))) {
+    preRedacted = redactRtmpCredentials(preRedacted);
+    outerCred = outerAuthorityCredential(preRedacted);
   }
   // Round 34 minor: a numeric entity in a healthy value
   // (rtmp://host/live/rtmp&#58;//h3/live) was truncated
@@ -589,7 +1064,12 @@ function sanitizeRtmpUrl(rtmpUrl) {
   // rest byte-exact. Embedded credentials were already
   // redacted above; an outer alt credential likewise
   // arrives here as ***@host and its userinfo is dropped.
-  if (/&#x?[0-9a-f]+;/i.test(preRedacted)) {
+  const wsDelim = /\s(?:[:@\\/]|%3a|%40|&#0*58;|&#0*64;|&colon;|&commat;)|(?:[:@\\/]|%3a|%40|&#0*58;|&#0*64;|&colon;|&commat;)\s/i
+    .test(preRedacted);
+  if (/&#x?[0-9a-f]+;/i.test(preRedacted) || wsDelim
+    || (outerCred && outerCred.altDelim)
+    || (preRedacted.includes('#')
+      && findRtmpQueryStart(preRedacted, 0) === -1)) {
     const flat = preRedacted.replace(/[\t\r\n]/g, '');
     const outerM = /^(rtmps?:\/\/)/i.exec(flat);
     if (!outerM) return '';
@@ -601,8 +1081,19 @@ function sanitizeRtmpUrl(rtmpUrl) {
     if (queryAt !== -1) authEnd = Math.min(authEnd, queryAt);
     let authority = flat.slice(authStart, authEnd);
     const atInfo = lastAtBefore(authority, authority.length);
-    if (atInfo) authority = authority.slice(atInfo.pos + atInfo.len);
-    if (!authority || /\s/.test(authority)) return '';
+    if (atInfo) {
+      authority = authority.slice(atInfo.pos + atInfo.len)
+        .replace(/^\s+/, '');
+    }
+    if (!authority) return '';
+    if (/\s/.test(authority)) {
+      // Only a healthy whitespace port (h3 : 1935) keeps
+      // its authority exact; other whitespace authority
+      // forms are garbage and display as ''.
+      const comp = compositeTokenInfo(
+        flat, authStart, buildRtmpIndex(flat));
+      if (comp.credential || !comp.complete) return '';
+    }
     const tailEnd = queryAt === -1 ? flat.length : queryAt;
     const tail = slashAt === -1 || slashAt > tailEnd
       ? '' : flat.slice(slashAt, tailEnd);
@@ -792,9 +1283,9 @@ function makeScanCtx() {
 // candidate) reuses the result instead of rescanning.
 function rtmpExtensionEnd(text, pos, allowAtStart, ctx, index) {
   const slot = allowAtStart ? 1 : 0;
-  const memoKey = (p) => p * 2 + slot;
-  if (ctx && ctx.extMemo.has(memoKey(pos))) {
-    return ctx.extMemo.get(memoKey(pos));
+  const memoKey = (p, st) => p * 2 + st;
+  if (ctx && ctx.extMemo.has(memoKey(pos, slot))) {
+    return ctx.extMemo.get(memoKey(pos, slot));
   }
   if (ctx && pos >= ctx.failFrom[slot] && pos < ctx.failUntil[slot]) {
     return -1;
@@ -802,14 +1293,17 @@ function rtmpExtensionEnd(text, pos, allowAtStart, ctx, index) {
   const visited = [];
   const finish = (result) => {
     if (ctx) {
-      for (const p of visited) ctx.extMemo.set(memoKey(p), result);
-      ctx.extMemo.set(memoKey(pos), result);
+      for (const [p, st] of visited) {
+        ctx.extMemo.set(memoKey(p, st), result);
+      }
+      ctx.extMemo.set(memoKey(pos, slot), result);
     }
     return result;
   };
+  let colonSeen = false;
   const fail = (horizon, atStartOnly) => {
     if (ctx) {
-      const slots = atStartOnly ? [slot] : [0, 1];
+      const slots = atStartOnly && !colonSeen ? [slot] : [0, 1];
       for (const sl of slots) {
         if (horizon > ctx.failUntil[sl]) {
           ctx.failFrom[sl] = Math.min(ctx.failFrom[sl], pos);
@@ -819,12 +1313,20 @@ function rtmpExtensionEnd(text, pos, allowAtStart, ctx, index) {
     }
     return finish(-1);
   };
+  // Round 35: a colon-bearing fragment (u2 %3A PASS %40 h3)
+  // makes the token credential-bearing mid-scan, so a
+  // following fragment that is exactly / starts with the
+  // '@' delimiter counts even though the initial chunk
+  // (u2) was not bearing yet. An '@'-starting fragment
+  // carrying a host/path (@h3/live) also counts; a bare
+  // @mention after a healthy host does not.
+  let state = slot;
   let p = pos;
   for (;;) {
-    if (ctx && p !== pos && ctx.extMemo.has(memoKey(p))) {
-      return finish(ctx.extMemo.get(memoKey(p)));
+    if (ctx && p !== pos && ctx.extMemo.has(memoKey(p, state))) {
+      return finish(ctx.extMemo.get(memoKey(p, state)));
     }
-    visited.push(p);
+    visited.push([p, state]);
     const dEnd = rtmpDelimEnd(text, p);
     if (dEnd === p) return fail(p, false);
     if (dEnd >= text.length) return fail(text.length, false);
@@ -837,11 +1339,19 @@ function rtmpExtensionEnd(text, pos, allowAtStart, ctx, index) {
     if (at !== -1) {
       const sep = chunk.indexOf('://');
       if (sep !== -1 && sep < at) return fail(dEnd, false);
-      // '@' starting the chunk only continues a token that is
-      // already credential/query-bearing (pa'@host); a healthy
-      // host followed by '@mention' is not userinfo.
-      if (at === 0 && !allowAtStart) return fail(dEnd, true);
+      if (at === 0 && !state) {
+        const atLen = (delimAt(chunk, 0) || {}).len || 1;
+        const slash = chunk.indexOf('/', at + atLen);
+        if (!(slash > at + atLen)) return fail(dEnd, true);
+      }
       return finish(cEnd);
+    }
+    const colonInChunk = index
+      ? firstPosAtLeast(index.colon, dEnd) < cEnd
+      : chunk.includes(':');
+    if (colonInChunk) {
+      colonSeen = true;
+      state = 1;
     }
     p = cEnd;
     if (p >= text.length) return fail(text.length, false);
@@ -937,6 +1447,18 @@ function scanRtmpToken(text, schemeStart, schemeEnd, ctx, index) {
   // blank it too. A delimiter run longer than one character
   // (closing quote + '>', quote + space) is surrounding
   // markup/prose, not a joiner, and is preserved.
+  // Round 35: consume the whitespace-delimiter composite
+  // extent (credential fragments without an '@' yet, the
+  // host fragment after an '@' delimiter fragment, a
+  // whitespace query) that the '@'-extension alone stops
+  // short of.
+  {
+    const comp = compositeTokenInfo(text, schemeEnd, idx);
+    if ((comp.credential || comp.query) && comp.end > pos) {
+      if (extendedDelim === -1) extendedDelim = pos - schemeEnd;
+      pos = comp.end;
+    }
+  }
   let tokenEnd = pos;
   if (pos < text.length && isRtmpDelim(text[pos])
     && rtmpDelimEnd(text, pos) === pos + 1
@@ -1117,70 +1639,79 @@ function redactEmbeddedRtmpSchemes(s) {
 // exceeds the cap, so emitting an over-cap token redacted
 // as-is cannot also emit the partial scheme that would let
 // the next chunk's credential through unrecognised.
-const RTMP_INTERLEAVE_UNIT_RE =
-  new RegExp('^(?:' + RTMP_INTERLEAVE_UNIT_SOURCE + ')', 'i');
+const RTMP_INTERLEAVE_UNIT_STICKY =
+  new RegExp(RTMP_INTERLEAVE_UNIT_SOURCE, 'iy');
 const RTMP_INTERLEAVE_CHAR_RE =
   /[\s\u0000-\u001f\u007f-\u009f\u200b-\u200d\u2060]/;
-const RTMP_INTERLEAVE_TEMPLATES = (() => {
-  const out = [];
-  const codes = [];
-  for (let c = 0; c <= 32; c++) codes.push(c);
-  for (let c = 127; c <= 159; c++) codes.push(c);
-  for (const c of codes) {
-    const hex = c.toString(16).padStart(2, '0');
-    out.push('%' + hex, '%25' + hex,
-      '&#' + c + ';', '&#x' + c.toString(16) + ';');
-  }
-  out.push(
-    '%e2%80%8b', '%e2%80%8c', '%e2%80%8d', '%e2%81%a0',
-    '%ef%bb%bf', '%c2%a0', '%e1%9a%80', '%e2%80%a8',
-    '%e2%80%a9', '%e2%80%af', '%e2%81%9f', '%e3%80%80',
-    '&Tab;', '&NewLine;', '&nbsp;', '&ensp;', '&emsp;',
-    '&thinsp;', '&zwnj;', '&zwj;');
-  for (let c = 0x80; c <= 0x8a; c++) {
-    out.push('%e2%80%' + c.toString(16));
-  }
-  return out.map((t) => t.toLowerCase());
-})();
-// Remaining text s[pos..] is a proper prefix of an
-// interleave unit (split inside %20 / &#32; / &Tab;)?
-function partialInterleaveToEnd(s, pos) {
+// Remaining text s[pos..] could still complete into an
+// encoded grammar form (split inside %20 / &#0009; /
+// &Tab; / &#37;3 / %26colon%3)? Deliberately a shape
+// check: over-holding a tail that turns out to be prose
+// only delays emission, under-holding leaks. A long
+// tail is only plausible with a leading-zero run.
+function partialEncodedToEnd(s, pos, namedEntities) {
   const rem = s.length - pos;
-  if (rem <= 0 || rem >= 10) return false;
-  const tail = s.slice(pos).toLowerCase();
-  return RTMP_INTERLEAVE_TEMPLATES.some(
-    (t) => t.length > rem && t.startsWith(tail));
+  if (rem <= 0) return false;
+  const ch = s[pos];
+  if (ch !== '%' && ch !== '&') return false;
+  const namedPrefix = (letters, hasPct) => {
+    const low = letters.toLowerCase();
+    return (namedEntities || []).some((n) => {
+      const name = n.toLowerCase();
+      return hasPct ? low === name : name.startsWith(low);
+    });
+  };
+  if (rem <= 128) {
+    const tail = s.slice(pos);
+    if (ch === '%') {
+      if (/^%[0-9a-f%]*$/i.test(tail)) return true;
+      if (/^%26(?:#[0-9a-fx]*|%2[0-9a-f]?|%23[0-9a-fx]*)(?:%[0-9a-f]?)?$/i
+        .test(tail)) return true;
+      const m = /^%26([a-z]*)(%[0-9a-f]?)?$/i.exec(tail);
+      return !!m && namedPrefix(m[1], m[2] !== undefined);
+    }
+    if (/^&(?:#[0-9a-fx]*(?:%[0-9a-f]?)?|%2[0-9a-f]?|%23[0-9a-fx]*(?:;|%[0-9a-f]?)?)$/i
+      .test(tail)) return true;
+    if (/^(?:&#0*37;|&#x0*25;|&percnt;)[0-9a-f]?$/i.test(tail)) {
+      return true;
+    }
+    if (/^(?:&#0*38;|&#x0*26;|&amp;)[#a-z0-9]*$/i.test(tail)) {
+      return true;
+    }
+    const m = /^&([a-z]*)(%[0-9a-f]?)?$/i.exec(tail);
+    return !!m && namedPrefix(m[1], m[2] !== undefined);
+  }
+  const head = s.slice(pos, pos + 6).toLowerCase();
+  if (!head.startsWith('&#') && !head.startsWith('%26#')
+    && !head.startsWith('%26%23') && !head.startsWith('&%23')) {
+    return false;
+  }
+  return /^(?:&#0+|&#x0+|&#0*[0-9]+;?[0-9a-f]?|&#x0*[0-9a-f]+;?[0-9a-f]?|%26(?:#0+|%230+|#x0+|%23x0+)|&%23(?:0+|x0+))$/i
+    .test(s.slice(pos));
+}
+function partialInterleaveToEnd(s, pos) {
+  return partialEncodedToEnd(s, pos, [
+    'Tab', 'NewLine', 'nbsp', 'ensp', 'emsp', 'thinsp',
+    'zwnj', 'zwj', 'amp', 'percnt',
+  ]);
 }
 function consumeInterleave(s, pos) {
   let p = pos;
   while (p < s.length) {
     if (RTMP_INTERLEAVE_CHAR_RE.test(s[p])) { p++; continue; }
     if (s[p] !== '%' && s[p] !== '&') break;
-    const m = RTMP_INTERLEAVE_UNIT_RE.exec(s.slice(p, p + 16));
-    if (!m) break;
-    p += m[0].length;
+    const len = stickyLengthAt(RTMP_INTERLEAVE_UNIT_STICKY, s, p);
+    if (!len) break;
+    p += len;
   }
   return p;
 }
-// Match one grammar slot at pos: full alternative length,
-// 'partial' when the text ends inside an alternative, or
-// null on mismatch.
-function matchSchemeSlot(s, pos, alts) {
-  for (const alt of alts) {
-    if (pos + alt.length <= s.length
-      && s.slice(pos, pos + alt.length).toLowerCase()
-        === alt.toLowerCase()) {
-      return alt.length;
-    }
-  }
-  const rem = s.length - pos;
-  if (rem > 0 && rem < 13) {
-    const tail = s.slice(pos).toLowerCase();
-    if (alts.some((alt) => alt.length > rem
-      && alt.toLowerCase().startsWith(tail))) {
-      return 'partial';
-    }
-  }
+// Match one grammar slot at pos: full form length,
+// 'partial' when the text ends inside a form, or null.
+function matchSchemeSlot(s, pos, slot) {
+  const len = stickyLengthAt(slot.sticky, s, pos);
+  if (len) return len;
+  if (partialEncodedToEnd(s, pos, slot.namedEntities)) return 'partial';
   return null;
 }
 function parseSchemeSepLoop(s, pos) {
@@ -1188,17 +1719,17 @@ function parseSchemeSepLoop(s, pos) {
   for (;;) {
     p = consumeInterleave(s, p);
     if (p >= s.length || partialInterleaveToEnd(s, p)) return true;
-    const sep = matchSchemeSlot(s, p, RTMP_SEPARATOR_ALTS);
+    const sep = matchSchemeSlot(s, p, RTMP_SEPARATOR_SLOT);
     if (sep === 'partial') return true;
     if (sep === null) return false;
     p += sep;
   }
 }
 function parseSchemeSepPart(s, pos) {
-  const colon = matchSchemeSlot(s, pos, RTMP_COLON_ALTS);
+  const colon = matchSchemeSlot(s, pos, RTMP_COLON_SLOT);
   if (colon === 'partial') return true;
   if (colon !== null) return parseSchemeSepLoop(s, pos + colon);
-  const sep = matchSchemeSlot(s, pos, RTMP_SEPARATOR_ALTS);
+  const sep = matchSchemeSlot(s, pos, RTMP_SEPARATOR_SLOT);
   if (sep === 'partial') return true;
   if (sep !== null) return parseSchemeSepLoop(s, pos + sep);
   return false;
@@ -1208,7 +1739,7 @@ function parseSchemeSepPart(s, pos) {
 function isSchemeLikePrefix(s, start) {
   let pos = start;
   for (const letter of ['r', 't', 'm', 'p']) {
-    const m = matchSchemeSlot(s, pos, RTMP_LETTER_ALTS[letter]);
+    const m = matchSchemeSlot(s, pos, RTMP_LETTER_SLOTS[letter]);
     if (m === 'partial') return true;
     if (m === null) return false;
     pos = consumeInterleave(s, pos + m);
@@ -1216,7 +1747,7 @@ function isSchemeLikePrefix(s, start) {
       return true;
     }
   }
-  const sAlt = matchSchemeSlot(s, pos, RTMP_LETTER_ALTS.s);
+  const sAlt = matchSchemeSlot(s, pos, RTMP_LETTER_SLOTS.s);
   if (sAlt === 'partial') return true;
   if (sAlt !== null) {
     pos = consumeInterleave(s, pos + sAlt);
@@ -1239,11 +1770,23 @@ function partialSchemeLikeSuffixLength(s, cap) {
   return 0;
 }
 
+function compositeComplete(s, schemeEnd, scan, index) {
+  const comp = compositeTokenInfo(s, schemeEnd, index);
+  return comp.complete
+    && comp.structuralEnd > scan.tokenEnd
+    && comp.structuralEnd < s.length
+    && isRtmpDelim(s[comp.structuralEnd]);
+}
 function rtmpTokenHoldLength(s, schemeStart, schemeEnd, limit, ctx, index) {
   const scan = scanRtmpToken(s, schemeStart, schemeEnd, ctx, index);
   let holdFrom = -1;
   if (scan.end >= s.length) {
     holdFrom = schemeStart;
+  } else if (compositeComplete(s, schemeEnd, scan, index)) {
+    // Round 35: a whitespace composite that already closed
+    // (healthy h3 : 1935/live/KEY done) is safe to emit;
+    // holding it as a bare authority would buffer prose.
+    return 0;
   } else if (rtmpShouldExtendAnalysis(analyzeRtmpRange(
     s, schemeEnd, scan.tokenEnd, scan.extendedDelim, index))) {
     // Delimiter run to the end, or delimiter+fragment
@@ -1308,7 +1851,7 @@ function rtmpHoldbackLength(text, cap) {
     const schemeEnd = m.index + m[0].length;
     if (!isExactRtmpScheme(m[0])
       && !isNonSyntacticSchemeLike(m[0])
-      && prevIsSeparator(s, m.index)
+      && prevIsSeparator(s, m.index, index)
       && !schemeLikeTokenBearing(s, schemeEnd, m[0], true, index)) {
       continue;
     }
@@ -1566,7 +2109,7 @@ module.exports = {
   canonicalRtmpUrl, sameRtmpTarget, rtmpHoldbackLength,
   rtmpSchemeLikeRe, RTMP_SCHEME_LIKE_SOURCE, isExactRtmpScheme,
   isNonSyntacticSchemeLike, schemeLikeTokenBearing,
-  RTMP_SEPARATOR_SOURCE, RTMP_SEPARATOR_ALTS, RTMP_AT_ALTS,
+  RTMP_SEPARATOR_SOURCE, sepLengthAt, delimAt, compositeTokenInfo,
   buildRtmpIndex,
   findRtmpQueryStart,
   partialSchemeLikeSuffixLength,

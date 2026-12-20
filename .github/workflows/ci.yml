@@ -144,6 +144,9 @@ jobs:
       - name: Round 34 regression tests (encoded credential delimiters, interleaved embedded target key, healthy entity exact)
         run: node scripts/test-round34-encoded-delimiters-interleave.js
 
+      - name: Round 35 regression tests (leading-zero entities, whitespace credential delimiters, cross-encoding, whitespace key)
+        run: node scripts/test-round35-leading-zero-whitespace-delimiters.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

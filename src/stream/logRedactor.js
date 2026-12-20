@@ -6,7 +6,8 @@ const {
   redactRtmpCredentials, rtmpHoldbackLength, rtmpSchemeLikeRe,
   RTMP_SCHEME_LIKE_SOURCE, isExactRtmpScheme,
   isNonSyntacticSchemeLike, schemeLikeTokenBearing,
-  RTMP_SEPARATOR_SOURCE, RTMP_SEPARATOR_ALTS, buildRtmpIndex,
+  RTMP_SEPARATOR_SOURCE, sepLengthAt, compositeTokenInfo,
+  buildRtmpIndex,
   findRtmpQueryStart,
 } = require('../rtmpUrl');
 
@@ -60,7 +61,6 @@ const TARGET_SUFFIX_RE = /[,.;:!?\])}"'<>`\u0000-\u001f\u007f-\u009f]/;
 // target (see redactRtmpTargets).
 const TARGET_SEP_GLOBAL_RE = new RegExp(
   RTMP_SEPARATOR_SOURCE, 'gi');
-const TARGET_SEP_FIRST_CHARS = '/\\\uFF0F\uFF3C\u2215\u2044\u29F5%&';
 // Cached: compiling the 4K scheme grammar per target piece
 // dominated redactRtmpTargets on many-target logs.
 const TARGET_SCHEME_ANCHORED_RE = new RegExp(
@@ -72,12 +72,7 @@ function targetSchemeEnd(piece) {
   return m ? m[0].length : piece.indexOf('://') + 3;
 }
 function targetSepLength(piece, i) {
-  if (!TARGET_SEP_FIRST_CHARS.includes(piece[i])) return 0;
-  for (const alt of RTMP_SEPARATOR_ALTS) {
-    if (piece.slice(i, i + alt.length).toLowerCase()
-      === alt.toLowerCase()) return alt.length;
-  }
-  return 0;
+  return sepLengthAt(piece, i);
 }
 
 const targetQueryStart = findRtmpQueryStart;
@@ -183,6 +178,51 @@ function redactTargetPiece(piece) {
   return blankTargetPiece(piece);
 }
 
+// Round 35: a target piece may continue across
+// whitespace that is adjacent to a credential/path
+// delimiter (***@ h3/live/KEY, host/live/ KEY,
+// host /live/KEY, h3 : 1935/live/KEY). Extend the piece
+// to the composite structural extent, but stop at the
+// fragment that completes the key segment so following
+// prose is never blanked instead of the key, and never
+// extend a piece that already carries a complete key.
+const TARGET_DELIM_RE =
+  /[\s\u0000-\u001f\u007f-\u009f"'<>`\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+function targetKeyComplete(piece) {
+  const schemeEnd = targetSchemeEnd(piece);
+  const q = targetQueryStart(piece, schemeEnd);
+  const main = q === -1 ? piece : piece.slice(0, q);
+  const parts = main.slice(schemeEnd).split(TARGET_SEP_SPLIT_RE);
+  const segments = parts.filter((_, idx) => idx % 2 === 0);
+  let last = segments.length - 1;
+  while (last > 0 && segments[last] === '') last--;
+  if (segments[segments.length - 1] === '') return false;
+  if (last >= 2) return true;
+  return last === 1 && segments[0].startsWith('***@')
+    && !/^(live2?|app|stream|ingest)$/i.test(segments[1].trim());
+}
+function extendedTargetEnd(cleaned, start, schemeEnd, runEnd, index) {
+  const comp = compositeTokenInfo(cleaned, schemeEnd, index);
+  const cand = Math.max(runEnd, comp.structuralEnd,
+    comp.credential || comp.query ? comp.end : 0);
+  if (cand <= runEnd) return runEnd;
+  if (targetKeyComplete(cleaned.slice(start, runEnd))) {
+    return runEnd;
+  }
+  let pos = runEnd;
+  while (pos < cand) {
+    let dEnd = pos;
+    while (dEnd < cleaned.length && TARGET_DELIM_RE.test(cleaned[dEnd])) dEnd++;
+    if (dEnd >= cand) break;
+    let cEnd = dEnd;
+    while (cEnd < cleaned.length && !TARGET_DELIM_RE.test(cleaned[cEnd])) cEnd++;
+    const end = Math.min(cEnd, cand);
+    if (targetKeyComplete(cleaned.slice(start, end))) return end;
+    pos = cEnd;
+  }
+  return cand;
+}
+
 function redactRtmpTargets(text) {
   const cleaned = redactRtmpCredentials(text);
   // Round 34: scan scheme-like candidates over the whole
@@ -246,9 +286,11 @@ function redactRtmpTargets(text) {
         continue;
       }
       prev.end = m.index;
-      pieces.push({ start: m.index, schemeEnd, end: tokenEnd });
+      pieces.push({ start: m.index, schemeEnd,
+        end: extendedTargetEnd(cleaned, m.index, schemeEnd, tokenEnd, index) });
     } else if (!prev || m.index >= prev.end) {
-      pieces.push({ start: m.index, schemeEnd, end: tokenEnd });
+      pieces.push({ start: m.index, schemeEnd,
+        end: extendedTargetEnd(cleaned, m.index, schemeEnd, tokenEnd, index) });
     }
   }
   let out = '';
