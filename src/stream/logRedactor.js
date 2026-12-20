@@ -8,7 +8,7 @@ const {
   isNonSyntacticSchemeLike, schemeLikeTokenBearing,
   RTMP_SEPARATOR_SOURCE, sepLengthAt, compositeTokenInfo,
   buildRtmpIndex,
-  findRtmpQueryStart, RTMP_AT_SOURCE,
+  findRtmpQueryStart, RTMP_AT_SOURCE, RTMP_COLON_ALT_SOURCE,
 } = require('../rtmpUrl');
 
 function redact(text, secret) {
@@ -67,6 +67,11 @@ const TARGET_SCHEME_ANCHORED_RE = new RegExp(
   '^(?:' + RTMP_SCHEME_LIKE_SOURCE + ')', 'i');
 const TARGET_SEP_SPLIT_RE = new RegExp(
   '(' + RTMP_SEPARATOR_SOURCE + ')', 'gi');
+// Alt/cross '@' or colon fragment in the key region
+// (round 36/37, see blankTargetPiece). Cached: the
+// grammar is large and pieces are many on dense logs.
+const TARGET_KEY_DELIM_RE = new RegExp(
+  RTMP_AT_SOURCE + '|' + RTMP_COLON_ALT_SOURCE, 'i');
 function targetSchemeEnd(piece) {
   const m = TARGET_SCHEME_ANCHORED_RE.exec(piece);
   return m ? m[0].length : piece.indexOf('://') + 3;
@@ -134,9 +139,13 @@ function blankTargetPiece(piece) {
   // (host/live/KEY@frag/x, host/live/KEY/@x, encoded @
   // forms) means the key is not the last segment:
   // blanking only the last segment leaked it. Blank the
-  // whole key region from segment 2 onward.
-  const atRe = new RegExp(RTMP_AT_SOURCE, 'i');
-  if (segments.slice(2).some((seg) => atRe.test(seg))) {
+  // whole key region from segment 2 onward. Round 37:
+  // an alt/cross colon fragment in the key region
+  // (KEY/%26colon;frag, KEY%3A/frag) is the same split
+  // key — a literal ':' is a prose boundary handled in
+  // redactTargetPiece, an encoded one is content.
+  if (segments.slice(2)
+    .some((seg) => TARGET_KEY_DELIM_RE.test(seg))) {
     for (let i = 2; i <= last; i++) parts[i * 2] = '***REDACTED***';
   } else {
     parts[last * 2] = '***REDACTED***';
@@ -145,6 +154,24 @@ function blankTargetPiece(piece) {
     + query + suffix;
 }
 
+// Round 37: one entity / cross-encoding unit inside a
+// segment is content, never a log delimiter: the ';'
+// (or '&') inside %26#65312; / &#38;commat; /
+// &amp;#64; / &%2364; / a long leading-zero entity
+// must not cut the piece before blankTargetPiece can
+// see the cross '@' and blank the whole key region
+// (host/live/KEY/%26#65312;frag leaked KEY: the piece
+// was cut at the inner ';', so only the truncated
+// tail segment was blanked). A bare ';' / '&' that is
+// not part of such a unit stays a prose boundary
+// (KEY;contact, KEY,admin@example.com preserved).
+const TARGET_ENTITY_RE = new RegExp(
+  '%26(?:[a-z]+|#0*(?:[0-9]+|x[0-9a-f]+)'
+  + '|%230*(?:[0-9]+|x[0-9a-f]+))(?:;|%3b)'
+  + '|(?:&#0*38;|&#x0*26;|&amp;)'
+  + '(?:[a-z]+;|#0*(?:[0-9]+|x[0-9a-f]+);)'
+  + '|&(?:[a-z]+|#0*(?:[0-9]+|x[0-9a-f]+))(?:;|%3b)'
+  + '|&%230*(?:[0-9]+|x[0-9a-f]+)(?:;|%3b)', 'iy');
 function redactTargetPiece(piece) {
   const schemeEnd = targetSchemeEnd(piece);
   const q = targetQueryStart(piece, schemeEnd);
@@ -168,12 +195,13 @@ function redactTargetPiece(piece) {
       i += sepLen - 1;
       continue;
     }
-    if (ch === '&') {
-      // An HTML entity inside a segment is content, not a
-      // log delimiter (its ';' must not cut the key either).
-      const ent = /^&(?:#x?[0-9a-f]+|[a-z]+);/i
-        .exec(piece.slice(i, i + 12));
-      if (ent) {
+    if (ch === '&' || ch === '%') {
+      // An entity / cross-encoding unit inside a segment
+      // is content, not a log delimiter (round 37: its
+      // inner '&' / ';' must not cut the key region).
+      TARGET_ENTITY_RE.lastIndex = i;
+      const ent = TARGET_ENTITY_RE.exec(piece);
+      if (ent && i + ent[0].length <= mainEnd) {
         segmentLen += ent[0].length;
         i += ent[0].length - 1;
         continue;

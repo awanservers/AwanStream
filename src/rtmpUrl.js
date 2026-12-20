@@ -106,6 +106,19 @@
 // and embedded) stays exact and accepted. A healthy
 // entity-amp scheme (&#38;#114;tmp://) is exact: the
 // '#' of the inner entity is not a fragment.
+// Round 37: healthy whitespace authority forms that
+// were exact embedded but rejected / drifted outer —
+// empty port (h3 :/live, h3:&#32;/live), trailing
+// whitespace after the host ([::1]&#32;/live), a
+// percent-encoded host letter with a whitespace port
+// (h%33 : 1935), leading whitespace before the host —
+// share one healthy-authority parser, so assert /
+// canonical / sanitize / redact / targets match the
+// embedded form byte-exact; a literal ZWSP (or kin)
+// in a healthy port/host/path no longer percent-
+// encodes in sanitize. Credential companions
+// (u2 : PASS @h3, h3 : PASS, h3:19<ZWSP>35) still
+// reject / hide on every surface.
 function pctUtf8(ch) {
   return [...Buffer.from(ch, 'utf8')]
     .map((b) => '%' + b.toString(16).padStart(2, '0')).join('');
@@ -1022,13 +1035,21 @@ function outerAuthorityCredential(raw) {
     authStart, authEnd, comp,
   };
 }
-// Healthy outer port authority: host/[v6], interleave*
-// (literal or encoded whitespace), colon (literal or any
-// alt/cross form), interleave*, digits, interleave*.
+// Healthy outer authority: interleave* (literal or
+// encoded whitespace), host/[v6], interleave*, then
+// either the end of the authority or a colon (literal
+// or any alt/cross form), interleave*, digits*
+// (empty port counts), interleave*.
 // Round 35: [::1]%3A1935; round 36: h3 : 1935,
-// h3&#32;:&#32;1935, h3%20:%201935, [::1]&#32;:&#32;1935
-// — all healthy and exact embedded, so outer must match
+// h3&#32;:&#32;1935, h3%20:%201935, [::1]&#32;:&#32;1935;
+// round 37: h3 :/live, h3:&#32;/live, [::1]&#32;/live,
+// h%33 : 1935 (percent-encoded host byte, never an
+// encoded delimiter/whitespace), leading whitespace —
+// all healthy and exact embedded, so outer must match
 // (assert accepts, sanitize/canonical keep exact).
+// Anything else after the host/colon (a password
+// fragment, an '@') is not this shape and stays a
+// credential for the composite scan to reject/hide.
 function parseOuterPortAuthority(raw) {
   const outerM = /^rtmps?:\/\//i.exec(raw);
   if (!outerM) return null;
@@ -1038,7 +1059,8 @@ function parseOuterPortAuthority(raw) {
   let authEnd = raw.length;
   if (slashAt !== -1) authEnd = Math.min(authEnd, slashAt);
   if (queryAt !== -1) authEnd = Math.min(authEnd, queryAt);
-  let pos = authStart;
+  let pos = skipInterleave(raw, authStart, authEnd);
+  let hasInterleave = pos !== authStart;
   let host;
   if (raw[pos] === '[') {
     const close = raw.indexOf(']', pos);
@@ -1046,37 +1068,56 @@ function parseOuterPortAuthority(raw) {
     host = raw.slice(pos, close + 1);
     pos = close + 1;
   } else {
-    const m = /^[A-Za-z0-9._~-]+/.exec(raw.slice(pos, authEnd));
-    if (!m) return null;
-    host = m[0];
-    pos += m[0].length;
+    const hostStart = pos;
+    while (pos < authEnd) {
+      const ch = raw[pos];
+      if (/[A-Za-z0-9._~-]/.test(ch)) { pos++; continue; }
+      if (ch === '%' && pos + 3 <= authEnd
+        && /^[0-9a-f]{2}$/i.test(raw.slice(pos + 1, pos + 3))) {
+        const byte = parseInt(raw.slice(pos + 1, pos + 3), 16);
+        const decoded = String.fromCharCode(byte);
+        if (byte >= 0x80 || /[A-Za-z0-9._~-]/.test(decoded)) {
+          pos += 3;
+          continue;
+        }
+      }
+      break;
+    }
+    if (pos === hostStart) return null;
+    host = raw.slice(hostStart, pos);
   }
   let next = skipInterleave(raw, pos, authEnd);
-  const hasInterleave = next !== pos;
+  hasInterleave = hasInterleave || next !== pos;
   pos = next;
+  if (pos === authEnd) {
+    return {
+      host, port: '', hasColon: false,
+      authStart, authEnd, hasInterleave,
+    };
+  }
   const d = delimAt(raw, pos);
   if (!d || d.kind !== 'colon') return null;
   pos += d.len;
   next = skipInterleave(raw, pos, authEnd);
-  const interleaveAfter = next !== pos;
+  hasInterleave = hasInterleave || next !== pos;
   pos = next;
   const digitStart = pos;
   while (pos < authEnd && raw[pos] >= '0' && raw[pos] <= '9') pos++;
-  if (pos === digitStart) return null;
   const port = raw.slice(digitStart, pos);
   next = skipInterleave(raw, pos, authEnd);
+  hasInterleave = hasInterleave || next !== pos;
   if (next !== authEnd) return null;
   return {
-    host, port, authStart, authEnd,
-    hasInterleave: hasInterleave || interleaveAfter
-      || next !== pos,
+    host, port, hasColon: true,
+    authStart, authEnd, hasInterleave,
   };
 }
 function normalizeAltPortOuter(raw) {
   const parsed = parseOuterPortAuthority(raw);
   if (!parsed) return null;
   return raw.slice(0, parsed.authStart) + parsed.host
-    + ':' + parsed.port + raw.slice(parsed.authEnd);
+    + (parsed.hasColon ? ':' + parsed.port : '')
+    + raw.slice(parsed.authEnd);
 }
 function assertValidRtmpUrl(rtmpUrl) {
   const raw = String(rtmpUrl || '').trim();
@@ -1205,7 +1246,15 @@ function sanitizeRtmpUrl(rtmpUrl) {
   const wsDelim = /\s(?:[:@\\/]|%3a|%40|&#0*58;|&#0*64;|&colon;|&commat;)|(?:[:@\\/]|%3a|%40|&#0*58;|&#0*64;|&colon;|&commat;)\s/i
     .test(preRedacted);
   const outerPort = parseOuterPortAuthority(preRedacted);
+  // Round 37: a literal ZWSP/ZWNJ/ZWJ/word-joiner is
+  // interleave whitespace WHATWG assembly percent-
+  // encodes (embedded healthy port h3:<ZWSP>1935
+  // drifted while the percent form and the outer form
+  // stayed exact); assemble manually like the entity
+  // forms so every surface keeps it byte-exact.
+  const zwspDelim = /[\u200b-\u200d\u2060]/.test(preRedacted);
   if (/&#x?[0-9a-f]+;/i.test(preRedacted) || wsDelim
+    || zwspDelim
     || (outerPort && outerPort.hasInterleave)
     || (outerCred && (outerCred.altDelim || outerCred.encodedWs))
     || (preRedacted.includes('#')
@@ -1226,10 +1275,11 @@ function sanitizeRtmpUrl(rtmpUrl) {
         .replace(/^\s+/, '');
     }
     if (!authority) return '';
-    if (/\s/.test(authority)) {
-      // Only a healthy whitespace port (h3 : 1935) keeps
-      // its authority exact; other whitespace authority
-      // forms are garbage and display as ''.
+    if (/[\s\u200b-\u200d\u2060]/.test(authority)) {
+      // Only a healthy whitespace authority (h3 : 1935,
+      // h3:<ZWSP>1935) keeps its authority exact; other
+      // whitespace authority forms (a password fragment
+      // h3:19<ZWSP>35) are garbage and display as ''.
       const comp = compositeTokenInfo(
         flat, authStart, buildRtmpIndex(flat));
       const flatPort = parseOuterPortAuthority(flat);
@@ -2265,6 +2315,7 @@ module.exports = {
   isNonSyntacticSchemeLike, schemeLikeTokenBearing,
   RTMP_SEPARATOR_SOURCE, sepLengthAt, delimAt, compositeTokenInfo,
   RTMP_AT_SOURCE: RTMP_AT_SLOT.source,
+  RTMP_COLON_ALT_SOURCE: RTMP_COLON_SLOT.altSource,
   buildRtmpIndex,
   findRtmpQueryStart,
   partialSchemeLikeSuffixLength,
