@@ -80,6 +80,25 @@ function sanitizeRtmpUrl(rtmpUrl) {
 //  - Query/fragment credentials are blanked, including a '?'
 //    or '#' inside the password itself (pa?ss@x/y@host/live
 //    -> ***@host/live, not ***?*** with the host lost).
+// Round 30 minor: the extension lookahead stopped after 4
+// fragment chunks, so a many-word passphrase (or a query
+// value) split by space/tab/newline/quote delimiters into
+// more than 4 fragments leaked intact, in the log writer,
+// tail, canonical fallback and across chunk splits (the
+// holdback had the same 4-chunk cap). The fragment-count
+// cap is gone: extension scans chunk by chunk until a chunk
+// carrying the '@' delimiter is proven (or a new scheme /
+// end of text proves there is none), however many fragments
+// that takes. The scan stays linear: successful extensions
+// partition the text, a failed scan caches its horizon so
+// later tokens inside it fail fast instead of rescanning
+// the tail (no quadratic blowup on many glued tokens), the
+// token is analysed once (after the first extension the
+// token is always still extendable), and an embedded second
+// scheme after a complete first URL is a boundary whatever
+// character glues it on. The streaming holdback keeps its
+// byte cap (a longer held token is emitted redacted rather
+// than buffering unboundedly); fragment count is uncapped.
 const RTMP_DELIM_RE =
   /[\s\u0000-\u001f\u007f-\u009f"'<>`\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
 const RTMP_SCHEME_RE = /rtmps?:\/\//gi;
@@ -134,8 +153,7 @@ function analyzeRtmpToken(token, extendedDelim) {
 // query-bearing tokens, and for a bare authority with no path
 // yet (username fragment: user'name@host). A healthy URL with
 // a path and no query is complete: never extend it.
-function rtmpShouldExtend(token, extendedDelim) {
-  const a = analyzeRtmpToken(token, extendedDelim);
+function rtmpShouldExtendAnalysis(a) {
   if (a.invalid) return true;
   if (a.credential) {
     if (a.firstAt === -1) return true;
@@ -146,73 +164,132 @@ function rtmpShouldExtend(token, extendedDelim) {
   if (a.firstSlash === -1) return true;
   return a.queryIdx !== -1;
 }
+function rtmpShouldExtend(token, extendedDelim) {
+  return rtmpShouldExtendAnalysis(
+    analyzeRtmpToken(token, extendedDelim));
+}
 
 // Look ahead from a delimiter run for a chunk carrying '@'.
-// Intermediate fragment chunks (pa'ss"tt@host) are consumed
-// too, bounded so log prose after a garbage URL is not
-// swallowed whole. Returns the end offset to consume, or -1.
-function rtmpExtensionEnd(text, pos, token) {
-  const a = analyzeRtmpToken(token, -1);
+// Intermediate fragment chunks are consumed too, however
+// many there are (round 30: no fragment-count cap, so a
+// many-word passphrase / query value cannot leak past an
+// arbitrary bound); the scan stops only when a chunk
+// carrying the '@' delimiter is proven, a new scheme chunk
+// starts, or the text ends. Returns the end offset to
+// consume, or -1. Linear: each chunk is examined once per
+// scan, successful extensions partition the text, and a
+// failed scan records its horizon in ctx (keyed by whether
+// an '@'-starting chunk would have counted) so a later
+// token starting inside the proven no-'@' region fails
+// fast instead of rescanning the tail — many glued
+// incomplete tokens over a long prose tail stay linear,
+// not quadratic.
+function rtmpExtensionEnd(text, pos, allowAtStart, ctx) {
+  const slot = allowAtStart ? 1 : 0;
+  if (ctx && pos >= ctx.failFrom[slot] && pos < ctx.failUntil[slot]) {
+    return -1;
+  }
+  const fail = (horizon, atStartOnly) => {
+    if (ctx) {
+      const slots = atStartOnly ? [slot] : [0, 1];
+      for (const sl of slots) {
+        if (horizon > ctx.failUntil[sl]) {
+          ctx.failFrom[sl] = Math.min(ctx.failFrom[sl], pos);
+          ctx.failUntil[sl] = horizon;
+        }
+      }
+    }
+    return -1;
+  };
   let p = pos;
-  for (let iter = 0; iter < 4; iter++) {
+  for (;;) {
     const dEnd = rtmpDelimEnd(text, p);
-    if (dEnd === p || dEnd >= text.length) return -1;
+    if (dEnd === p) return fail(p, false);
+    if (dEnd >= text.length) return fail(text.length, false);
     const cEnd = rtmpChunkEnd(text, dEnd);
     const chunk = text.slice(dEnd, cEnd);
-    if (!chunk || /^rtmps?:\/\//i.test(chunk)) return -1;
+    if (/^rtmps?:\/\//i.test(chunk)) return fail(dEnd, false);
     const at = chunk.indexOf('@');
     if (at !== -1) {
-      if (chunk.slice(0, at).includes('://')) return -1;
+      const sep = chunk.indexOf('://');
+      if (sep !== -1 && sep < at) return fail(dEnd, false);
       // '@' starting the chunk only continues a token that is
       // already credential/query-bearing (pa'@host); a healthy
       // host followed by '@mention' is not userinfo.
-      if (at === 0 && !a.credential && a.queryIdx === -1
-        && !a.invalid) return -1;
+      if (at === 0 && !allowAtStart) return fail(dEnd, true);
       return cEnd;
     }
-    if (cEnd - pos > 16384) return -1;
     p = cEnd;
-    if (p >= text.length) return -1;
+    if (p >= text.length) return fail(text.length, false);
   }
-  return -1;
 }
 
 // Scan one RTMP token starting at schemeStart. Returns the
 // consumed end (including extensions / a blanked fragment
 // chunk), the token text after the scheme, and where the
 // first extension delimiter sits inside it.
-function scanRtmpToken(text, schemeStart, schemeEnd) {
-  let pos = rtmpChunkEnd(text, schemeEnd);
-  // A second scheme glued on by punctuation after a complete
-  // first URL (host/live/key,rtmp://user:pass@host2/live) is
+function scanRtmpToken(text, schemeStart, schemeEnd, ctx) {
+  // A second scheme glued on after a complete first URL
+  // (host/live/key,rtmp://user:pass@host2/live, and equally
+  // with ; | ) ] } ( [ { = : . / or no separator at all) is
   // a separate URL, not password content; after an incomplete
-  // credential it is password content and stays in the token.
-  const core = text.slice(schemeEnd, pos);
-  const embedded = /rtmps?:\/\//gi;
-  let m;
-  while ((m = embedded.exec(core)) !== null) {
-    if (m.index === 0) continue;
-    const prefix = core.slice(0, m.index);
-    if (!/[,;|)\]}]$/.test(prefix)) continue;
-    const bare = prefix.slice(0, -1);
-    const pa = analyzeRtmpToken(bare, -1);
-    const complete = pa.firstSlash !== -1
-      && (!pa.credential
-        || (pa.firstAt !== -1 && pa.firstAt < pa.firstSlash));
-    if (complete) {
-      return {
-        end: schemeEnd + m.index, token: prefix, extendedDelim: -1,
-      };
+  // credential it is password content and stays in the token
+  // (and is redacted with it). Complete = a path slash exists
+  // and the authority is healthy or its '@' delimiter sits
+  // inside the authority.
+  // Linear even with many URLs glued into one non-space run:
+  // the chunk end is only scanned when no embedded scheme
+  // splits the token first (scanning the whole run per glued
+  // token would be quadratic), the authority slice is bounded
+  // by the first slash, and the delimiter check over the
+  // prefix partitions the run between successive tokens.
+  const firstSlash = text.indexOf('/', schemeEnd);
+  if (firstSlash !== -1) {
+    const authority = text.slice(schemeEnd, firstSlash);
+    const hostPort = /^\[[^\]]*\](:\d*)?$/.test(authority)
+      || /^[^:@]+:\d*$/.test(authority);
+    const credential = authority.includes('@')
+      || (authority.includes(':') && !hostPort);
+    if (!credential || authority.includes('@')) {
+      const embedded = /rtmps?:\/\//gi;
+      embedded.lastIndex = schemeEnd;
+      const m = embedded.exec(text);
+      if (m && m.index > schemeEnd && firstSlash < m.index) {
+        let glued = true;
+        for (let k = schemeEnd; k < m.index; k++) {
+          if (isRtmpDelim(text[k])) { glued = false; break; }
+        }
+        if (glued) {
+          return {
+            end: m.index,
+            token: text.slice(schemeEnd, m.index),
+            extendedDelim: -1,
+          };
+        }
+      }
     }
   }
+  let pos = rtmpChunkEnd(text, schemeEnd);
   let extendedDelim = -1;
-  while (pos < text.length && isRtmpDelim(text[pos])) {
-    const token = text.slice(schemeEnd, pos);
-    if (!rtmpShouldExtend(token, extendedDelim)) break;
-    const extEnd = rtmpExtensionEnd(text, pos, token);
-    if (extEnd === -1) break;
-    if (extendedDelim === -1) extendedDelim = pos - schemeEnd;
-    pos = extEnd;
+  if (pos < text.length && isRtmpDelim(text[pos])) {
+    const a0 = analyzeRtmpToken(text.slice(schemeEnd, pos), -1);
+    if (rtmpShouldExtendAnalysis(a0)) {
+      // '@' starting a fragment chunk counts only for an
+      // already credential/query-bearing token. After the
+      // first extension the token is always still extendable
+      // (invalid, or credential+query), so the growing token
+      // is never re-analysed per fragment — a many-word
+      // passphrase stays linear, not quadratic.
+      let allowAtStart = a0.credential || a0.queryIdx !== -1
+        || a0.invalid;
+      while (pos < text.length && isRtmpDelim(text[pos])) {
+        const extEnd = rtmpExtensionEnd(text, pos, allowAtStart, ctx);
+        if (extEnd === -1) break;
+        if (extendedDelim === -1) extendedDelim = pos - schemeEnd;
+        pos = extEnd;
+        allowAtStart = true;
+      }
+    }
   }
   // No '@' ever arrived but a quote/control delimiter joins a
   // fragment chunk to a credential/query token (user:pa'ss,
@@ -244,8 +321,12 @@ function scanRtmpToken(text, schemeStart, schemeEnd) {
 function blankRtmpQuery(s) {
   const q = s.search(/[?#]/);
   if (q === -1) return s;
-  const suffix = /[,.;:!?)\]}]+$/.exec(s.slice(q + 1));
-  return s.slice(0, q + 1) + '***' + (suffix ? suffix[0] : '');
+  // Trailing sentence punctuation is prose, not query value.
+  // Manual backward scan: a $-anchored regex over a long
+  // punctuation tail can backtrack quadratically.
+  let end = s.length;
+  while (end > q + 1 && ',.;:!?)]}'.includes(s[end - 1])) end--;
+  return s.slice(0, q + 1) + '***' + s.slice(end);
 }
 
 function redactRtmpToken(scheme, token, extendedDelim) {
@@ -278,7 +359,10 @@ function redactRtmpToken(scheme, token, extendedDelim) {
     delim = token.slice(0, bound).lastIndexOf('@');
   } else {
     const lastSlash = token.lastIndexOf('/');
-    const slashesAfterAt = token.slice(a.firstAt).split('/').length - 1;
+    let slashesAfterAt = 0;
+    for (let k = a.firstAt; k < token.length; k++) {
+      if (token[k] === '/') slashesAfterAt++;
+    }
     if (lastSlash !== -1 && slashesAfterAt >= 2) {
       delim = token.slice(0, lastSlash).lastIndexOf('@');
       if (delim === -1) delim = token.lastIndexOf('@');
@@ -293,12 +377,15 @@ function redactRtmpCredentials(text) {
   const s = String(text === undefined || text === null ? '' : text);
   let out = '';
   let i = 0;
+  const ctx = {
+    failFrom: [Infinity, Infinity], failUntil: [0, 0],
+  };
   RTMP_SCHEME_RE.lastIndex = 0;
   let m;
   while ((m = RTMP_SCHEME_RE.exec(s)) !== null) {
     if (m.index < i) continue;
     const schemeEnd = m.index + m[0].length;
-    const scan = scanRtmpToken(s, m.index, schemeEnd);
+    const scan = scanRtmpToken(s, m.index, schemeEnd, ctx);
     out += s.slice(i, m.index)
       + redactRtmpToken(m[0], scan.token, scan.extendedDelim);
     i = scan.end;
@@ -328,16 +415,19 @@ function rtmpHoldbackLength(text, cap) {
   while ((m = RTMP_SCHEME_RE.exec(s)) !== null) last = m;
   if (last) {
     const schemeEnd = last.index + last[0].length;
-    const scan = scanRtmpToken(s, last.index, schemeEnd);
+    const scan = scanRtmpToken(s, last.index, schemeEnd, {
+      failFrom: [Infinity, Infinity], failUntil: [0, 0],
+    });
     let holdFrom = -1;
     if (scan.end >= s.length) {
       holdFrom = last.index;
     } else if (rtmpShouldExtend(scan.token, scan.extendedDelim)) {
-      const rest = s.slice(scan.end);
-      // Delimiter run to the end, or delimiter+fragment chunks
-      // (within the extension lookahead) reaching the end:
+      // Delimiter run to the end, or delimiter+fragment
+      // chunks reaching the end however many fragments
+      // there are (round 30: no 4-chunk cap, a many-word
+      // passphrase split across chunks must be held whole):
       // the next chunk may still supply the '@'.
-      if (/^[\s\u0000-\u001f\u007f-\u009f"'<>`]+$/.test(rest)) {
+      if (rtmpDelimEnd(s, scan.end) >= s.length) {
         holdFrom = last.index;
       } else {
         let p = scan.end;
@@ -354,7 +444,6 @@ function rtmpHoldbackLength(text, cap) {
             incomplete = false; break;
           }
           chunks++;
-          if (chunks > 4) { incomplete = false; break; }
           p = cEnd;
         }
         if (incomplete && chunks > 0) holdFrom = last.index;

@@ -26,47 +26,126 @@ function redact(text, secret) {
 // segment (host/li've/oldkey, host/live/old'frag@x) stays inside
 // the segment and is blanked with it; surrounding markup
 // ('...oldkey' for, href="...oldkey">click) is preserved.
+//
+// Round 30 minor: two URLs glued by a comma/semicolon (or any
+// log delimiter) were matched as one non-space run, so only
+// the LAST key was blanked and the first key leaked
+// (host/live/key1,rtmp://host2/live/key2). Now every embedded
+// scheme inside a run is a URL boundary whatever glues it on
+// (, ; | ) ] } ( [ { = : . / quote angle backtick control, or
+// nothing), and each piece blanks its own old key. A comma /
+// semicolon / pipe / bracket / colon / equals / control log
+// delimiter after the key segment likewise ends the URL, so
+// following prose or an e-mail address glued on with one
+// (key1,admin@example.com, key1;contact) is preserved, while
+// the same character inside the authority/app segment
+// (host/li,ve/key) is not a boundary and the key after it is
+// still blanked. All scans are single-pass over the piece:
+// no $-anchored suffix regexes that can backtrack on a long
+// punctuation/quote tail.
+const TARGET_BOUNDARY_RE = /[,;|()[\]{}:=&+~*!\\\u0000-\u001f\u007f-\u009f]/;
+const TARGET_SUFFIX_RE = /[,.;:!?\])}"'<>`\u0000-\u001f\u007f-\u009f]/;
+
+function blankTargetPiece(piece) {
+  const schemeEnd = piece.indexOf('://') + 3;
+  // Suffix: markup delimiter run (>= 2 quote/angle/backtick)
+  // in the tail after the last slash (href="...oldkey">click),
+  // then trailing sentence punctuation / delimiters. A single
+  // quote inside the segment (old'frag@x) is not markup and
+  // stays in the segment that gets blanked.
+  let end = piece.length;
+  const tailStart = piece.lastIndexOf('/') + 1;
+  for (let i = tailStart; i < end; i++) {
+    if ("\"'<>`".includes(piece[i])) {
+      let j = i + 1;
+      while (j < end && "\"'<>`".includes(piece[j])) j++;
+      if (j - i >= 2) { end = i; break; }
+      i = j - 1;
+    }
+  }
+  while (end > schemeEnd && TARGET_SUFFIX_RE.test(piece[end - 1])) {
+    end--;
+  }
+  if (end <= schemeEnd) return piece;
+  const core = piece.slice(0, end);
+  const suffix = piece.slice(end);
+  const q = core.search(/[?#]/);
+  const main = q === -1 ? core : core.slice(0, q);
+  const query = q === -1 ? '' : core.slice(q);
+  const segments = main.slice(schemeEnd).split('/');
+  // authority/app only (or authority alone): no key segment.
+  let last = segments.length - 1;
+  while (last > 0 && segments[last] === '') last--;
+  if (last < 2) {
+    // Credential redaction can collapse authority+app into
+    // ***@x when '@' sat in a non-last path segment
+    // (user:pass@host/live@x/oldkey -> ***@x/oldkey), leaving
+    // the key looking like an app segment. Blank that lone
+    // segment unless it is a well-known app name (live/live2
+    // from a plain ***@host/live): over-redacting a custom
+    // app name is safe, leaking the key is not.
+    if (last === 1 && segments[0].startsWith('***@')
+      && !/^(live2?|app|stream|ingest)$/i.test(segments[1])) {
+      segments[1] = '***REDACTED***';
+      return piece.slice(0, schemeEnd) + segments.join('/')
+        + query + suffix;
+    }
+    return piece;
+  }
+  segments[last] = '***REDACTED***';
+  return piece.slice(0, schemeEnd) + segments.join('/')
+    + query + suffix;
+}
+
+function redactTargetPiece(piece) {
+  const schemeEnd = piece.indexOf('://') + 3;
+  const q = piece.search(/[?#]/);
+  const mainEnd = q === -1 ? piece.length : q;
+  // First log-delimiter boundary at or after the key segment:
+  // authority is segment 0, app 1, key 2+. A boundary inside
+  // authority/app is URL content, not a separator.
+  // A redacted-credential authority (***@host) may already
+  // have collapsed authority+app (see blankTargetPiece), so
+  // its first path segment can be the key segment.
+  let segment = piece.startsWith('***@', schemeEnd) ? 1 : 0;
+  let segmentLen = 0;
+  let completedKey = false;
+  for (let i = schemeEnd; i < mainEnd; i++) {
+    const ch = piece[i];
+    if (ch === '/') {
+      if (segment >= 2 && segmentLen > 0) completedKey = true;
+      segment++;
+      segmentLen = 0;
+      continue;
+    }
+    if (TARGET_BOUNDARY_RE.test(ch)
+      && (completedKey || (segment >= 2 && segmentLen > 0))) {
+      return blankTargetPiece(piece.slice(0, i)) + piece.slice(i);
+    }
+    segmentLen++;
+  }
+  return blankTargetPiece(piece);
+}
+
 function redactRtmpTargets(text) {
   const cleaned = redactRtmpCredentials(text);
   return cleaned.replace(/rtmps?:\/\/[^\s]+/gi, (whole) => {
-    const schemeEnd = whole.indexOf('://') + 3;
-    const scheme = whole.slice(0, schemeEnd);
-    let rest = whole.slice(schemeEnd);
-    // Trailing markup/prose suffix: a delimiter run that is not
-    // a single quote/'<'/'>'/backtick between segment chars,
-    // plus sentence punctuation.
-    let suffix = '';
-    for (;;) {
-      const punct = /[,.;:!?)\]}]+$/.exec(rest);
-      if (punct && punct[0].length < rest.length) {
-        suffix = punct[0] + suffix;
-        rest = rest.slice(0, -punct[0].length);
-        continue;
-      }
-      const delim = /["'<>`]+$/.exec(rest);
-      if (delim && delim[0].length < rest.length) {
-        suffix = delim[0] + suffix;
-        rest = rest.slice(0, -delim[0].length);
-        continue;
-      }
-      const markup = /["'<>`]{2,}[^/]*$/.exec(rest);
-      if (markup && markup.index > 0) {
-        suffix = markup[0] + suffix;
-        rest = rest.slice(0, markup.index);
-        continue;
-      }
-      break;
+    // Split at every embedded scheme: glued URLs each blank
+    // their own key, delimiters between them are preserved
+    // as the suffix/boundary of the preceding piece.
+    const starts = [0];
+    const embedded = /rtmps?:\/\//gi;
+    let m;
+    while ((m = embedded.exec(whole)) !== null) {
+      if (m.index > 0) starts.push(m.index);
     }
-    const q = rest.search(/[?#]/);
-    const main = q === -1 ? rest : rest.slice(0, q);
-    const query = q === -1 ? '' : rest.slice(q);
-    const segments = main.split('/');
-    // authority/app only (or authority alone): no key segment.
-    let last = segments.length - 1;
-    while (last > 0 && segments[last] === '') last--;
-    if (last < 2) return whole;
-    segments[last] = '***REDACTED***';
-    return scheme + segments.join('/') + query + suffix;
+    let out = '';
+    for (let k = 0; k < starts.length; k++) {
+      const pieceEnd = k + 1 < starts.length
+        ? starts[k + 1] : whole.length;
+      out += redactTargetPiece(whole.slice(starts[k], pieceEnd));
+    }
+    return out;
   });
 }
 
