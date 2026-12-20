@@ -57,6 +57,9 @@ jobs:
       - name: Stream routes regression tests (playlist mode per-stream, RTMP credentials)
         run: node scripts/test-stream-routes.js
 
+      - name: Playlist/title major regression tests (CSV roundtrip, sync, type validation)
+        run: node scripts/test-playlist-title-majors.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

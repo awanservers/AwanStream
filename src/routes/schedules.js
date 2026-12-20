@@ -11,6 +11,7 @@ const { toClientStream } = require('../streamKeyMask');
 const { encryptSecret, decryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl } = require('../rtmpUrl');
 const { parsePlaylistMode } = require('../playlistMode');
+const { playlistRefError } = require('../playlistTypes');
 
 const router = express.Router();
 
@@ -332,6 +333,23 @@ router.post('/', (req, res) => {
   const categoryValue = scalar(body.category) || 'Music';
   const titlePlaylistInput = toIntOrNull(body.title_playlist_id);
   const thumbPlaylistInput = toIntOrNull(body.thumbnail_playlist_id);
+  // Rotation groups are not consumed by the scheduler yet (separate
+  // phase), but a posted rotation id must still point at a group of
+  // the right type: a video playlist posted as rotation title group is
+  // a mismatched combination and is rejected, not silently stored or
+  // ignored.
+  const rotationTitleInput = toIntOrNull(body.rotation_title_playlist_id);
+  const rotationThumbInput = toIntOrNull(body.rotation_thumbnail_playlist_id);
+  if (rotationTitleInput &&
+      (!db.prepare("SELECT id FROM playlists WHERE id=? AND type='title'").get(rotationTitleInput)
+        || !playlistAccessible(req, rotationTitleInput))) {
+    return fail('Grup judul rotasi tidak ditemukan atau bukan grup judul');
+  }
+  if (rotationThumbInput &&
+      (!db.prepare("SELECT id FROM playlists WHERE id=? AND type='thumbnail'").get(rotationThumbInput)
+        || !playlistAccessible(req, rotationThumbInput))) {
+    return fail('Grup thumbnail rotasi tidak ditemukan atau bukan grup thumbnail');
+  }
 
   const effectiveName = sessionName || youtubeTitle || ('Live ' + (channelNameValue || 'Stream'));
   const effectiveKey = streamKeyInput;
@@ -344,6 +362,15 @@ router.post('/', (req, res) => {
   if (effectiveStreamId) {
     const existing = db.prepare('SELECT id, rtmp_url, stream_key FROM streams WHERE id=?').get(effectiveStreamId);
     if (!existing) return fail('Stream+tidak+ditemukan');
+    // Playlist fields posted alongside an existing stream are not
+    // applied, but a mismatched combination must still be rejected
+    // loudly instead of silently ignored.
+    const postedRefError = playlistRefError(db, {
+      playlist_id: playlistIdInput,
+      title_playlist_id: titlePlaylistInput,
+      thumbnail_playlist_id: thumbPlaylistInput,
+    });
+    if (postedRefError) return fail(encodeURIComponent(postedRefError));
     identity = {
       streamId: effectiveStreamId,
       plainKey: decryptSecret(existing.stream_key),
@@ -602,6 +629,9 @@ router.post('/:id/duplicate', (req, res) => {
 
   const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(sch.stream_id);
   if (!stream) return fail('Stream terkait tidak ditemukan');
+  // Never propagate a legacy mismatched playlist combination into a copy.
+  const dupRefError = playlistRefError(db, stream);
+  if (dupRefError) return fail(dupRefError + '. Perbaiki stream asalnya dulu sebelum menduplikasi jadwal.');
 
   let dupStartIso = sch.start_at;
   let dupStopIso = sch.stop_at;

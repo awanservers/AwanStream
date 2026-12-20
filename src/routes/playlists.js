@@ -49,7 +49,14 @@ const express = require('express');
 const diskCheck = require('../diskCheck');
 const mediaProbe = require('../mediaProbe');
 const { db } = require('../db');
-const { safeRedirectPath, refererPath } = require('../inputUtils');
+const { safeRedirectPath, refererPath, scalar } = require('../inputUtils');
+const { parseTitleCsv, formatTitleCsv, BOM } = require('../titleCsv');
+
+// The only playlist types that exist. Anything else posted to create is
+// rejected, and a playlist's type never changes after creation: a title
+// group silently becoming a video playlist (or vice versa) would strand
+// its items and break every stream/schedule referencing it.
+const PLAYLIST_TYPES = ['video', 'muxing', 'title', 'thumbnail'];
 
 const router = express.Router();
 
@@ -73,7 +80,11 @@ function getAccessiblePlaylist(req, id) {
   return playlist && canAccessPlaylist(playlist, req) ? playlist : null;
 }
 
-function parseOrderedIds(raw) {
+// Strict ordered id list from a form/JSON field. Junk tokens and ids
+// that do not exist (or are not verified assets yet) are an error, not
+// silently dropped: silently dropping them is how a sync could empty a
+// muxing playlist while reporting success. Returns { ids } or { error }.
+function validateIdList(raw, table, label) {
   let arr = [];
   if (Array.isArray(raw)) {
     arr = raw;
@@ -83,38 +94,65 @@ function parseOrderedIds(raw) {
     arr = [raw];
   }
   const seen = new Set();
-  const out = [];
+  const ids = [];
   for (const item of arr) {
-    const n = Number(String(item).trim());
-    if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+    const token = String(item === null || item === undefined ? '' : item).trim();
+    if (token === '') continue;
+    if (!/^\d+$/.test(token) || !Number.isSafeInteger(Number(token)) || Number(token) <= 0) {
+      return { error: `Daftar ${label} tidak valid` };
+    }
+    const n = Number(token);
+    if (!seen.has(n)) {
       seen.add(n);
-      out.push(n);
+      ids.push(n);
     }
   }
-  return out;
-}
-
-function filterExistingIds(table, ids) {
-  if (!ids || ids.length === 0) return [];
+  if (ids.length === 0) return { ids };
   // Only verified assets may enter a playlist: 'unverified' (probe queue
-  // was full, re-probe pending) and 'error' rows are excluded even when
+  // was full, re-probe pending) and 'error' rows are rejected even when
   // their ids are posted directly, not just hidden from the picker.
   const allowed = {
     videos: { table: 'videos', status: "status IN ('ready', 'uploaded')" },
     audio_tracks: { table: 'audio_tracks', status: "status = 'uploaded'" },
   };
   const cfg = allowed[table];
-  if (!cfg) return [];
   const placeholders = ids.map(() => '?').join(',');
   const existingSet = new Set(
     db.prepare(`SELECT id FROM ${cfg.table} WHERE id IN (${placeholders}) AND ${cfg.status}`)
       .all(...ids).map(r => Number(r.id))
   );
-  return ids.filter(id => existingSet.has(id));
+  const missing = ids.filter(id => !existingSet.has(id));
+  if (missing.length > 0) {
+    return { error: `${label} tidak ditemukan atau belum terverifikasi (id: ${missing.join(', ')})` };
+  }
+  return { ids };
+}
+
+// Fetch a playlist only if it is accessible AND of the expected type.
+// Item endpoints (titles/thumbnails/videos) must not accept items into
+// a playlist of another type just because its id was posted directly.
+function getPlaylistOfType(req, id, types) {
+  const playlist = getAccessiblePlaylist(req, id);
+  return playlist && types.includes(playlist.type) ? playlist : null;
+}
+
+// Duplicate-title key: same visible title in one group, regardless of
+// letter case or repeated spaces, is a duplicate.
+function titleKey(title) {
+  return String(title || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function findDuplicateTitle(playlistId, title, excludeId) {
+  const key = titleKey(title);
+  if (!key) return null;
+  const rows = db.prepare(
+    'SELECT id, title FROM playlist_title_items WHERE playlist_id=?'
+  ).all(playlistId);
+  return rows.find(r => r.id !== excludeId && titleKey(r.title) === key) || null;
 }
 
 router.get('/', (req, res) => {
-  const typeFilter = req.query.type || 'video';
+  const typeFilter = PLAYLIST_TYPES.includes(req.query.type) ? req.query.type : 'video';
   const userId = getCurrentUserId(req);
   const userClause = userId !== null ? 'AND (user_id IS NULL OR user_id = ?)' : '';
   const userParams = userId !== null ? [userId] : [];
@@ -256,24 +294,42 @@ router.get('/', (req, res) => {
 });
 
 router.post('/', (req, res) => {
-  const { name, loop_playlist, shuffle } = req.body;
-  const type = req.body.type || 'video';
+  const { loop_playlist, shuffle } = req.body;
+  const name = scalar(req.body.name);
+  const type = scalar(req.body.type) || 'video';
   const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.includes('json'));
-  if (!name || !name.trim()) {
-    if (wantsJson) return res.status(400).json({ ok: false, error: 'Nama playlist wajib diisi' });
-    return res.redirect('/playlists?type=' + encodeURIComponent(type) + '&error=Name+is+required');
+  const fail = (errMsg, backType) => {
+    if (wantsJson) return res.status(400).json({ ok: false, error: errMsg });
+    return res.redirect('/playlists?type=' + encodeURIComponent(backType || type)
+      + '&error=' + encodeURIComponent(errMsg));
+  };
+  if (!PLAYLIST_TYPES.includes(type)) {
+    return fail('Tipe playlist tidak valid. Tipe yang sah: video, muxing, title, thumbnail.', 'video');
+  }
+  if (!name) {
+    return fail('Nama playlist wajib diisi');
   }
 
   const userId = getCurrentUserId(req);
-  const videoIds = filterExistingIds('videos', parseOrderedIds(req.body.video_ids));
-  const audioIds = filterExistingIds('audio_tracks', parseOrderedIds(req.body.audio_ids));
+  const videoCheck = validateIdList(req.body.video_ids, 'videos', 'Video');
+  if (videoCheck.error) return fail(videoCheck.error);
+  const audioCheck = validateIdList(req.body.audio_ids, 'audio_tracks', 'Audio');
+  if (audioCheck.error) return fail(audioCheck.error);
+  const videoIds = videoCheck.ids;
+  const audioIds = audioCheck.ids;
 
-  if (type === 'muxing') {
-    if (videoIds.length === 0 || audioIds.length === 0) {
-      const errMsg = 'Pilih minimal 1 video visual dan 1 track audio untuk membuat Playlist Muxing.';
-      if (wantsJson) return res.status(400).json({ ok: false, error: errMsg });
-      return res.redirect('/playlists?type=muxing&error=' + encodeURIComponent(errMsg));
-    }
+  // Items must match the playlist type: titles/thumbnails are added
+  // through their own endpoints, audio only belongs in muxing.
+  if ((type === 'title' || type === 'thumbnail') && (videoIds.length > 0 || audioIds.length > 0)) {
+    return fail(type === 'title'
+      ? 'Grup judul tidak bisa diisi video/audio. Tambahkan judul lewat menu grup judul.'
+      : 'Grup thumbnail tidak bisa diisi video/audio. Tambahkan gambar lewat menu grup thumbnail.');
+  }
+  if (type === 'video' && audioIds.length > 0) {
+    return fail('Playlist video tidak bisa diisi track audio. Gunakan playlist muxing untuk video + audio.');
+  }
+  if (type === 'muxing' && (videoIds.length === 0 || audioIds.length === 0)) {
+    return fail('Pilih minimal 1 video visual dan 1 track audio untuk membuat Playlist Muxing.');
   }
 
   const loopVal = loop_playlist !== undefined ? (loop_playlist ? 1 : 0) : 1;
@@ -332,7 +388,7 @@ router.get('/titles/template', (req, res) => {
   ].join('\r\n');
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="template_judul.csv"');
-  res.send(sample);
+  res.send(BOM + sample);
 });
 
 router.get('/:id', (req, res) => {
@@ -385,23 +441,49 @@ function handleEditPlaylist(req, res) {
     return res.redirect('/playlists?error=Playlist+not+found');
   }
 
-  const type = playlist.type || req.body.type || 'video';
-  const nextName = (req.body.name || playlist.name || '').trim();
+  const type = playlist.type || 'video';
+  const fail = (errMsg) => {
+    if (wantsJson) return res.status(400).json({ ok: false, error: errMsg });
+    return res.redirect(`/playlists?type=${encodeURIComponent(type)}&error=` + encodeURIComponent(errMsg));
+  };
+  // Type is fixed at creation; an edit may repeat it, never change it.
+  const postedType = scalar(req.body.type);
+  if (postedType && postedType !== type) {
+    return fail(`Tipe playlist tidak bisa diganti (sekarang: ${type}). Buat playlist baru bila perlu tipe lain.`);
+  }
+  const nextName = scalar(req.body.name) || playlist.name || '';
   if (!nextName) {
-    if (wantsJson) return res.status(400).json({ ok: false, error: 'Nama playlist wajib diisi' });
-    return res.redirect(`/playlists?type=${encodeURIComponent(type)}&error=Name+is+required`);
+    return fail('Nama playlist wajib diisi');
   }
 
   const hasVideoIdsParam = req.body.video_ids !== undefined;
   const hasAudioIdsParam = req.body.audio_ids !== undefined;
-  const videoIds = filterExistingIds('videos', parseOrderedIds(req.body.video_ids));
-  const audioIds = filterExistingIds('audio_tracks', parseOrderedIds(req.body.audio_ids));
+  const videoCheck = validateIdList(req.body.video_ids, 'videos', 'Video');
+  if (videoCheck.error) return fail(videoCheck.error);
+  const audioCheck = validateIdList(req.body.audio_ids, 'audio_tracks', 'Audio');
+  if (audioCheck.error) return fail(audioCheck.error);
+  const videoIds = videoCheck.ids;
+  const audioIds = audioCheck.ids;
 
+  if ((type === 'title' || type === 'thumbnail') && (videoIds.length > 0 || audioIds.length > 0)) {
+    return fail(type === 'title'
+      ? 'Grup judul tidak bisa diisi video/audio. Tambahkan judul lewat menu grup judul.'
+      : 'Grup thumbnail tidak bisa diisi video/audio. Tambahkan gambar lewat menu grup thumbnail.');
+  }
+  if (type === 'video' && audioIds.length > 0) {
+    return fail('Playlist video tidak bisa diisi track audio. Gunakan playlist muxing untuk video + audio.');
+  }
   if (type === 'muxing') {
-    if (videoIds.length === 0 || audioIds.length === 0) {
-      const errMsg = 'Pilih minimal 1 video visual dan 1 track audio untuk menyimpan Playlist Muxing.';
-      if (wantsJson) return res.status(400).json({ ok: false, error: errMsg });
-      return res.redirect(`/playlists?type=muxing&error=` + encodeURIComponent(errMsg));
+    // An absent list keeps the current items (name-only edit); a list
+    // that is present must not empty either side of the muxing pair.
+    const currentVideos = db.prepare(
+      'SELECT COUNT(*) AS c FROM playlist_items WHERE playlist_id=?').get(id).c;
+    const currentAudios = db.prepare(
+      'SELECT COUNT(*) AS c FROM playlist_audio_items WHERE playlist_id=?').get(id).c;
+    const nextVideoCount = hasVideoIdsParam ? videoIds.length : currentVideos;
+    const nextAudioCount = hasAudioIdsParam ? audioIds.length : currentAudios;
+    if (nextVideoCount === 0 || nextAudioCount === 0) {
+      return fail('Pilih minimal 1 video visual dan 1 track audio untuk menyimpan Playlist Muxing. Isi lama tidak diubah.');
     }
   }
 
@@ -416,7 +498,9 @@ function handleEditPlaylist(req, res) {
     db.prepare('UPDATE playlists SET name=?, loop_playlist=?, shuffle=? WHERE id=?')
       .run(nextName, loopVal, shuffleVal, id);
 
-    if (type === 'muxing' || hasVideoIdsParam) {
+    // Only a submitted list replaces items; an absent list (name-only
+    // edit) leaves the current items untouched.
+    if (hasVideoIdsParam && (type === 'video' || type === 'muxing')) {
       db.prepare('DELETE FROM playlist_items WHERE playlist_id=?').run(id);
       const insertVideo = db.prepare(
         'INSERT INTO playlist_items (playlist_id, video_id, position) VALUES (?, ?, ?)'
@@ -424,7 +508,7 @@ function handleEditPlaylist(req, res) {
       videoIds.forEach((vid, idx) => insertVideo.run(id, vid, idx + 1));
     }
 
-    if (type === 'muxing' || hasAudioIdsParam) {
+    if (hasAudioIdsParam && type === 'muxing') {
       db.prepare('DELETE FROM playlist_audio_items WHERE playlist_id=?').run(id);
       const insertAudio = db.prepare(
         'INSERT INTO playlist_audio_items (playlist_id, audio_id, position) VALUES (?, ?, ?)'
@@ -436,7 +520,11 @@ function handleEditPlaylist(req, res) {
   updateTx();
 
   if (wantsJson) {
-    return res.json({ ok: true, id, videoCount: videoIds.length, audioCount: audioIds.length });
+    const videoCount = db.prepare(
+      'SELECT COUNT(*) AS c FROM playlist_items WHERE playlist_id=?').get(id).c;
+    const audioCount = db.prepare(
+      'SELECT COUNT(*) AS c FROM playlist_audio_items WHERE playlist_id=?').get(id).c;
+    return res.json({ ok: true, id, videoCount, audioCount });
   }
   return res.redirect(`/playlists?type=${encodeURIComponent(type)}&notice=` + encodeURIComponent(`Playlist "${nextName}" berhasil diperbarui`));
 }
@@ -444,14 +532,44 @@ function handleEditPlaylist(req, res) {
 router.post('/:id/edit', express.json(), handleEditPlaylist);
 router.post('/:id/muxing', express.json(), handleEditPlaylist);
 
-// Sync playlist items with submitted list
+// Sync playlist items with submitted list. Every input is validated
+// BEFORE any row is touched, and the replacement runs in one
+// transaction, so a rejected sync leaves the old items fully intact.
+// A muxing playlist can never be synced down to 0 video / 0 audio.
 router.post('/:id/sync', express.json(), (req, res) => {
   const id = Number(req.params.id);
   const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(id);
   if (!playlist || !canAccessPlaylist(playlist, req)) {
-    return res.status(404).json({ error: 'Playlist not found' });
+    return res.status(404).json({ ok: false, error: 'Playlist tidak ditemukan' });
   }
-  const requested = filterExistingIds('videos', parseOrderedIds(req.body.video_ids));
+  const fail = (errMsg) => res.status(400).json({ ok: false, error: errMsg });
+  const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body))
+    ? req.body : null;
+  if (!body) return fail('Data sync tidak valid');
+  if (playlist.type !== 'video' && playlist.type !== 'muxing') {
+    return fail(playlist.type === 'title'
+      ? 'Grup judul tidak bisa di-sync dengan daftar video/audio'
+      : 'Grup thumbnail tidak bisa di-sync dengan daftar video/audio');
+  }
+  if (body.video_ids === undefined) {
+    return fail('Daftar video_ids wajib dikirim untuk sync playlist');
+  }
+  if (playlist.type === 'muxing' && body.audio_ids === undefined) {
+    return fail('Daftar audio_ids wajib dikirim untuk sync playlist muxing');
+  }
+  const videoCheck = validateIdList(body.video_ids, 'videos', 'Video');
+  if (videoCheck.error) return fail(videoCheck.error + '. Isi playlist tidak diubah.');
+  const audioCheck = validateIdList(body.audio_ids, 'audio_tracks', 'Audio');
+  if (audioCheck.error) return fail(audioCheck.error + '. Isi playlist tidak diubah.');
+  const requested = videoCheck.ids;
+  const requestedAudio = audioCheck.ids;
+  if (playlist.type === 'video' && requestedAudio.length > 0) {
+    return fail('Playlist video tidak bisa diisi track audio. Gunakan playlist muxing untuk video + audio.');
+  }
+  if (playlist.type === 'muxing' && (requested.length === 0 || requestedAudio.length === 0)) {
+    return fail('Playlist muxing harus berisi minimal 1 video visual dan 1 track audio. Isi lama tidak diubah.');
+  }
+
   const current = db.prepare(
     'SELECT video_id FROM playlist_items WHERE playlist_id=? ORDER BY position ASC, id ASC'
   ).all(id).map(r => r.video_id);
@@ -459,6 +577,9 @@ router.post('/:id/sync', express.json(), (req, res) => {
   const requestedSet = new Set(requested);
   const toRemove = current.filter(v => !requestedSet.has(v));
   const toAdd = requested.filter(v => !currentSet.has(v));
+  const currentAudio = db.prepare(
+    'SELECT audio_id FROM playlist_audio_items WHERE playlist_id=? ORDER BY position ASC, id ASC'
+  ).all(id).map(r => r.audio_id);
 
   const syncTx = db.transaction(() => {
     db.prepare('DELETE FROM playlist_items WHERE playlist_id=?').run(id);
@@ -467,8 +588,7 @@ router.post('/:id/sync', express.json(), (req, res) => {
     );
     requested.forEach((vid, idx) => insertStmt.run(id, vid, idx + 1));
 
-    if (req.body.audio_ids !== undefined) {
-      const requestedAudio = filterExistingIds('audio_tracks', parseOrderedIds(req.body.audio_ids));
+    if (playlist.type === 'muxing') {
       db.prepare('DELETE FROM playlist_audio_items WHERE playlist_id=?').run(id);
       const insertAudioStmt = db.prepare(
         'INSERT INTO playlist_audio_items (playlist_id, audio_id, position) VALUES (?, ?, ?)'
@@ -478,28 +598,38 @@ router.post('/:id/sync', express.json(), (req, res) => {
   });
   syncTx();
 
-  res.json({ ok: true, added: toAdd.length, removed: toRemove.length });
+  res.json({
+    ok: true,
+    added: toAdd.length,
+    removed: toRemove.length,
+    videoCount: requested.length,
+    audioCount: playlist.type === 'muxing' ? requestedAudio.length : currentAudio.length,
+  });
 });
 
 router.post('/:id/add-video', (req, res) => {
-  const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(req.params.id);
-  if (!playlist || !canAccessPlaylist(playlist, req)) {
-    return res.redirect('/playlists?error=Playlist+not+found');
+  const playlist = getPlaylistOfType(req, req.params.id, ['video', 'muxing']);
+  if (!playlist) {
+    return res.redirect('/playlists?error=' + encodeURIComponent(
+      'Video hanya bisa ditambahkan ke playlist video/muxing'));
   }
-  const { video_id } = req.body;
-  if (!video_id) return res.redirect(`/playlists/${req.params.id}?error=Select+a+video`);
+  const check = validateIdList(req.body.video_id, 'videos', 'Video');
+  if (check.error || check.ids.length !== 1) {
+    return res.redirect(`/playlists/${playlist.id}?error=`
+      + encodeURIComponent(check.error || 'Pilih satu video'));
+  }
   const maxPos = db.prepare('SELECT MAX(position) AS m FROM playlist_items WHERE playlist_id=?')
-    .get(req.params.id).m || 0;
+    .get(playlist.id).m || 0;
   db.prepare('INSERT INTO playlist_items (playlist_id, video_id, position) VALUES (?, ?, ?)')
-    .run(Number(req.params.id), Number(video_id), maxPos + 1);
-  res.redirect(`/playlists/${req.params.id}?notice=Video+added`);
+    .run(playlist.id, check.ids[0], maxPos + 1);
+  res.redirect(`/playlists/${playlist.id}?notice=Video+added`);
 });
 
 router.post('/:id/move-up/:itemId', (req, res) => {
   const playlistId = Number(req.params.id);
   const itemId = Number(req.params.itemId);
-  const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(playlistId);
-  if (!playlist || !canAccessPlaylist(playlist, req)) {
+  const playlist = getPlaylistOfType(req, playlistId, ['video', 'muxing']);
+  if (!playlist) {
     return res.redirect('/playlists?error=Playlist+not+found');
   }
   const items = db.prepare('SELECT id, position FROM playlist_items WHERE playlist_id=? ORDER BY position ASC, id ASC').all(playlistId);
@@ -520,8 +650,8 @@ router.post('/:id/move-up/:itemId', (req, res) => {
 router.post('/:id/move-down/:itemId', (req, res) => {
   const playlistId = Number(req.params.id);
   const itemId = Number(req.params.itemId);
-  const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(playlistId);
-  if (!playlist || !canAccessPlaylist(playlist, req)) {
+  const playlist = getPlaylistOfType(req, playlistId, ['video', 'muxing']);
+  if (!playlist) {
     return res.redirect('/playlists?error=Playlist+not+found');
   }
   const items = db.prepare('SELECT id, position FROM playlist_items WHERE playlist_id=? ORDER BY position ASC, id ASC').all(playlistId);
@@ -545,10 +675,21 @@ router.post('/:id/settings', (req, res) => {
   if (!playlist || !canAccessPlaylist(playlist, req)) {
     return res.redirect('/playlists?error=Playlist+not+found');
   }
-  const { name, loop_playlist, shuffle, type } = req.body;
+  const { loop_playlist, shuffle } = req.body;
+  const back0 = refererPath(req, '/playlists');
+  const failSettings = (errMsg) => res.redirect(
+    back0 + (back0.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(errMsg));
+  // Type is fixed at creation; settings may repeat it, never change it.
+  const postedType = scalar(req.body.type);
+  if (postedType && postedType !== playlist.type) {
+    return failSettings(`Tipe playlist tidak bisa diganti (sekarang: ${playlist.type}). Buat playlist baru bila perlu tipe lain.`);
+  }
   const updates = { loop_playlist: loop_playlist ? 1 : 0, shuffle: shuffle ? 1 : 0 };
-  if (name && name.trim()) updates.name = name.trim();
-  if (type) updates.type = type;
+  if (req.body.name !== undefined) {
+    const nextName = scalar(req.body.name);
+    if (!nextName) return failSettings('Nama playlist wajib diisi');
+    updates.name = nextName;
+  }
   const sets = Object.keys(updates).map(k => `${k}=?`).join(', ');
   const vals = Object.values(updates);
   vals.push(id);
@@ -558,13 +699,23 @@ router.post('/:id/settings', (req, res) => {
 });
 
 router.post('/:id/remove-item/:itemId', (req, res) => {
-  const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(req.params.id);
-  if (!playlist || !canAccessPlaylist(playlist, req)) {
+  const playlist = getPlaylistOfType(req, req.params.id, ['video', 'muxing']);
+  if (!playlist) {
     return res.redirect('/playlists?error=Playlist+not+found');
   }
+  if (playlist.type === 'muxing') {
+    const item = db.prepare('SELECT id FROM playlist_items WHERE id=? AND playlist_id=?')
+      .get(req.params.itemId, playlist.id);
+    const count = db.prepare('SELECT COUNT(*) AS c FROM playlist_items WHERE playlist_id=?')
+      .get(playlist.id).c;
+    if (item && count <= 1) {
+      return res.redirect(`/playlists/${playlist.id}?error=` + encodeURIComponent(
+        'Playlist muxing harus berisi minimal 1 video visual. Tambahkan video lain dulu sebelum menghapus ini.'));
+    }
+  }
   db.prepare('DELETE FROM playlist_items WHERE id=? AND playlist_id=?')
-    .run(req.params.itemId, req.params.id);
-  res.redirect(`/playlists/${req.params.id}?notice=Video+removed`);
+    .run(req.params.itemId, playlist.id);
+  res.redirect(`/playlists/${playlist.id}?notice=Video+removed`);
 });
 
 router.post('/:id/delete', (req, res) => {
@@ -611,38 +762,52 @@ router.post('/:id/delete', (req, res) => {
 // ── Title Playlist Endpoints ──
 router.post('/:id/titles', (req, res) => {
   const playlistId = Number(req.params.id);
-  if (!getAccessiblePlaylist(req, playlistId)) {
-    return res.redirect('/playlists?type=title&error=Playlist+not+found');
+  if (!getPlaylistOfType(req, playlistId, ['title'])) {
+    return res.redirect('/playlists?type=title&error=' + encodeURIComponent(
+      'Judul hanya bisa ditambahkan ke grup judul'));
   }
-  const { title, description, tags } = req.body;
-  if (!title || !title.trim()) {
+  const title = scalar(req.body.title);
+  const description = typeof req.body.description === 'string' ? req.body.description : scalar(req.body.description);
+  const tags = scalar(req.body.tags);
+  if (!title) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent('Judul harus diisi'));
+  }
+  if (findDuplicateTitle(playlistId, title)) {
+    return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
+      'Judul "' + title + '" sudah ada di grup ini, tidak ditambahkan lagi'));
   }
   const posRow = db.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS next_pos FROM playlist_title_items WHERE playlist_id=?').get(playlistId);
   const nextPos = posRow ? posRow.next_pos : 1;
   db.prepare(`
     INSERT INTO playlist_title_items (playlist_id, title, description, tags, position)
     VALUES (?, ?, ?, ?, ?)
-  `).run(playlistId, title.trim().slice(0, 100), (description || '').trim().slice(0, 5000), (tags || '').trim().slice(0, 500), nextPos);
+  `).run(playlistId, title.slice(0, 100), description.trim().slice(0, 5000), tags.slice(0, 500), nextPos);
 
   res.redirect('/playlists?type=title&group_id=' + playlistId + '&notice=' + encodeURIComponent('Judul berhasil ditambahkan'));
 });
 
 router.post('/:id/titles/:titleId/edit', (req, res) => {
   const playlistId = Number(req.params.id);
-  if (!getAccessiblePlaylist(req, playlistId)) {
-    return res.redirect('/playlists?type=title&error=Playlist+not+found');
+  if (!getPlaylistOfType(req, playlistId, ['title'])) {
+    return res.redirect('/playlists?type=title&error=' + encodeURIComponent(
+      'Judul hanya bisa diubah di grup judul'));
   }
   const titleId = Number(req.params.titleId);
-  const { title, description, tags } = req.body;
-  if (!title || !title.trim()) {
+  const title = scalar(req.body.title);
+  const description = typeof req.body.description === 'string' ? req.body.description : scalar(req.body.description);
+  const tags = scalar(req.body.tags);
+  if (!title) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent('Judul harus diisi'));
+  }
+  if (findDuplicateTitle(playlistId, title, titleId)) {
+    return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
+      'Judul "' + title + '" sudah ada di grup ini, perubahan tidak disimpan'));
   }
   db.prepare(`
     UPDATE playlist_title_items
     SET title=?, description=?, tags=?
     WHERE id=? AND playlist_id=?
-  `).run(title.trim().slice(0, 100), (description || '').trim().slice(0, 5000), (tags || '').trim().slice(0, 500), titleId, playlistId);
+  `).run(title.slice(0, 100), description.trim().slice(0, 5000), tags.slice(0, 500), titleId, playlistId);
 
   res.redirect('/playlists?type=title&group_id=' + playlistId + '&notice=' + encodeURIComponent('Judul berhasil diperbarui'));
 });
@@ -650,7 +815,7 @@ router.post('/:id/titles/:titleId/edit', (req, res) => {
 router.post('/:id/titles/:titleId/delete', (req, res) => {
   const playlistId = Number(req.params.id);
   const titleId = Number(req.params.titleId);
-  if (!getAccessiblePlaylist(req, playlistId)) {
+  if (!getPlaylistOfType(req, playlistId, ['title'])) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
       return res.status(404).json({ ok: false, error: 'Playlist tidak ditemukan' });
     }
@@ -666,7 +831,7 @@ router.post('/:id/titles/:titleId/delete', (req, res) => {
 // Bulk Delete Titles
 router.post('/:id/titles/bulk-delete', (req, res) => {
   const playlistId = Number(req.params.id);
-  if (!getAccessiblePlaylist(req, playlistId)) {
+  if (!getPlaylistOfType(req, playlistId, ['title'])) {
     return res.redirect('/playlists?type=title&error=Playlist+not+found');
   }
   let itemIds = req.body.item_ids;
@@ -679,11 +844,17 @@ router.post('/:id/titles/bulk-delete', (req, res) => {
   res.redirect('/playlists?type=title&group_id=' + playlistId + '&notice=' + encodeURIComponent(ids.length + ' judul berhasil dihapus'));
 });
 
-// Import CSV/TXT
+// Import CSV/TXT. Parsing lives in src/titleCsv.js: quoted multiline
+// descriptions stay one row, "" unescapes, semicolon (Excel ID) files
+// parse, and only a real header row is skipped. Duplicates (against the
+// group and within the file) and empty titles are skipped and reported,
+// never silently doubled; over-long fields reject the whole import
+// instead of being silently truncated.
 router.post('/:id/titles/import', (req, res) => {
   const playlistId = Number(req.params.id);
-  if (!getAccessiblePlaylist(req, playlistId)) {
-    return res.redirect('/playlists?type=title&error=Playlist+not+found');
+  if (!getPlaylistOfType(req, playlistId, ['title'])) {
+    return res.redirect('/playlists?type=title&error=' + encodeURIComponent(
+      'Import judul hanya bisa ke grup judul'));
   }
   upload.single('file')(req, res, (uploadErr) => {
   if (uploadErr) {
@@ -692,7 +863,7 @@ router.post('/:id/titles/import', (req, res) => {
   let textData = '';
   if (req.file && req.file.buffer) {
     textData = req.file.buffer.toString('utf8');
-  } else if (req.body.text_content) {
+  } else if (typeof req.body.text_content === 'string') {
     textData = req.body.text_content;
   }
 
@@ -700,85 +871,76 @@ router.post('/:id/titles/import', (req, res) => {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent('File atau teks input kosong'));
   }
 
-  const lines = textData.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  let imported = 0;
+  const { rows, skippedEmpty } = parseTitleCsv(textData);
+  if (rows.length === 0) {
+    return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
+      'Tidak ada judul yang bisa diimport dari file/teks itu'));
+  }
+  const tooLong = rows.filter(r => r.title.length > 100
+    || r.description.length > 5000 || r.tags.length > 500);
+  if (tooLong.length > 0) {
+    return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
+      tooLong.length + ' baris melebihi batas (judul maks 100, deskripsi maks 5000, tags maks 500 karakter). '
+      + 'Tidak ada yang diimport, perbaiki file lalu coba lagi.'));
+  }
+
+  const existingKeys = new Set(
+    db.prepare('SELECT title FROM playlist_title_items WHERE playlist_id=?')
+      .all(playlistId).map(r => titleKey(r.title)));
+  const toInsert = [];
+  let skippedDuplicate = 0;
+  for (const row of rows) {
+    const key = titleKey(row.title);
+    if (existingKeys.has(key)) {
+      skippedDuplicate++;
+      continue;
+    }
+    existingKeys.add(key);
+    toInsert.push(row);
+  }
+
   const posRow = db.prepare('SELECT COALESCE(MAX(position), 0) AS max_pos FROM playlist_title_items WHERE playlist_id=?').get(playlistId);
   let currentPos = posRow ? posRow.max_pos : 0;
-
   const insertStmt = db.prepare(`
     INSERT INTO playlist_title_items (playlist_id, title, description, tags, position)
     VALUES (?, ?, ?, ?, ?)
   `);
-
-  const insertMany = db.transaction((rows) => {
-    for (const row of rows) {
+  const insertMany = db.transaction((insertRows) => {
+    for (const row of insertRows) {
       currentPos++;
       insertStmt.run(playlistId, row.title, row.description || '', row.tags || '', currentPos);
-      imported++;
     }
   });
+  if (toInsert.length > 0) insertMany(toInsert);
 
-  const parsedRows = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (i === 0 && (line.toLowerCase().startsWith('judul') || line.toLowerCase().startsWith('title'))) {
-      continue;
-    }
-    const parts = line.match(/(".*?"|[^",\t]+)(?=\s*[,|\t]|\s*$)/g) || [line];
-    const cleanParts = parts.map(p => p.replace(/^"|"$/g, '').trim());
-    const t = cleanParts[0];
-    if (!t) continue;
-    const d = cleanParts[1] || '';
-    const tg = cleanParts[2] || '';
-    parsedRows.push({
-      title: t.slice(0, 100),
-      description: d.slice(0, 5000),
-      tags: tg.slice(0, 500)
-    });
-  }
-
-  if (parsedRows.length > 0) {
-    insertMany(parsedRows);
-  }
-
-  res.redirect('/playlists?type=title&group_id=' + playlistId + '&notice=' + encodeURIComponent(imported + ' judul berhasil diimport'));
+  let notice = toInsert.length + ' judul berhasil diimport';
+  if (skippedDuplicate > 0) notice += ', ' + skippedDuplicate + ' duplikat dilewati';
+  if (skippedEmpty > 0) notice += ', ' + skippedEmpty + ' baris tanpa judul dilewati';
+  res.redirect('/playlists?type=title&group_id=' + playlistId + '&notice=' + encodeURIComponent(notice));
   });
 });
 
-// Export CSV
+// Export CSV (BOM so Excel reads UTF-8 titles correctly; the format
+// roundtrips exactly through the importer above).
 router.get('/:id/titles/export', (req, res) => {
   const playlistId = Number(req.params.id);
-  const group = getAccessiblePlaylist(req, playlistId);
-  if (!group) return res.status(404).send('Playlist tidak ditemukan');
+  const group = getPlaylistOfType(req, playlistId, ['title']);
+  if (!group) return res.status(404).send('Grup judul tidak ditemukan');
   const items = db.prepare('SELECT title, description, tags FROM playlist_title_items WHERE playlist_id=? ORDER BY position ASC, id ASC').all(playlistId);
-
-  const csvRows = ['Judul,Deskripsi,Tags'];
-  const csvCell = (v) => {
-    let t = String(v || '');
-    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; // CSV formula injection guard
-    return '"' + t.replace(/"/g, '""') + '"';
-  };
-  items.forEach(it => {
-    const safeT = csvCell(it.title);
-    const safeD = csvCell(it.description);
-    const safeTg = csvCell(it.tags);
-    csvRows.push(`${safeT},${safeD},${safeTg}`);
-  });
-
-  const fileName = (group ? group.name.replace(/[^a-zA-Z0-9_-]/g, '_') : 'playlist') + '_titles.csv';
+  const fileName = group.name.replace(/[^a-zA-Z0-9_-]/g, '_') + '_titles.csv';
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="' + fileName + '"');
-  res.send(csvRows.join('\r\n'));
+  res.send(formatTitleCsv(items));
 });
-
 
 
 
 // ── Thumbnail Playlist Endpoints ──
 router.post('/:id/thumbnails/pull-folder', (req, res) => {
   const playlistId = Number(req.params.id);
-  if (!getAccessiblePlaylist(req, playlistId)) {
-    return res.redirect('/playlists?type=thumbnail&error=Playlist+not+found');
+  if (!getPlaylistOfType(req, playlistId, ['thumbnail'])) {
+    return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(
+      'Gambar hanya bisa ditambahkan ke grup thumbnail'));
   }
   const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'image');
   if (folder.error || folder.folderId === null) {
@@ -805,8 +967,9 @@ router.post('/:id/thumbnails/pull-folder', (req, res) => {
 
 router.post('/:id/thumbnails/pull-file', (req, res) => {
   const playlistId = Number(req.params.id);
-  if (!getAccessiblePlaylist(req, playlistId)) {
-    return res.redirect('/playlists?type=thumbnail&error=Playlist+not+found');
+  if (!getPlaylistOfType(req, playlistId, ['thumbnail'])) {
+    return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(
+      'Gambar hanya bisa ditambahkan ke grup thumbnail'));
   }
   const imageId = Number(req.body.image_id);
   if (!imageId) {
@@ -824,8 +987,9 @@ router.post('/:id/thumbnails/pull-file', (req, res) => {
 
 router.post('/:id/thumbnails/upload', (req, res) => {
   const playlistId = Number(req.params.id);
-  if (!getAccessiblePlaylist(req, playlistId)) {
-    return res.redirect('/playlists?type=thumbnail&error=Playlist+not+found');
+  if (!getPlaylistOfType(req, playlistId, ['thumbnail'])) {
+    return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(
+      'Gambar hanya bisa ditambahkan ke grup thumbnail'));
   }
   const cl = Number(req.headers['content-length']) || 0;
   if (cl > 0) {
@@ -877,9 +1041,9 @@ router.post('/:id/thumbnails/upload', (req, res) => {
 router.post('/:id/thumbnails/:itemId/delete', (req, res) => {
   const playlistId = Number(req.params.id);
   const itemId = Number(req.params.itemId);
-  if (!getAccessiblePlaylist(req, playlistId)) {
+  if (!getPlaylistOfType(req, playlistId, ['thumbnail'])) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
-      return res.status(404).json({ ok: false, error: 'Playlist tidak ditemukan' });
+      return res.status(404).json({ ok: false, error: 'Grup thumbnail tidak ditemukan' });
     }
     return res.redirect('/playlists?type=thumbnail&error=Playlist+not+found');
   }
@@ -893,7 +1057,7 @@ router.post('/:id/thumbnails/:itemId/delete', (req, res) => {
 router.get('/thumbnail-item/:itemId/file', (req, res) => {
   const item = db.prepare('SELECT pti.*, img.filename FROM playlist_thumbnail_items pti LEFT JOIN images img ON img.id = pti.image_id WHERE pti.id=?').get(Number(req.params.itemId));
   if (!item || !item.filename) return res.status(404).send('File thumbnail tidak ditemukan');
-  if (!getAccessiblePlaylist(req, item.playlist_id)) {
+  if (!getPlaylistOfType(req, item.playlist_id, ['thumbnail'])) {
     return res.status(404).send('File thumbnail tidak ditemukan');
   }
   const safeFilename = path.basename(item.filename);

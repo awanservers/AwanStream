@@ -9,6 +9,11 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+### Fixed
+- **Import/export CSV grup judul tidak lagi merusak data** (QA mayor playlist/judul 2026-12-18): deskripsi multi-baris dalam tanda kutip tetap satu judul (sebelumnya pecah jadi judul sampah), tanda kutip ganda (`""`) di-unescape dengan benar sehingga export → import stabil persis (jumlah dan isi sama, tidak mengganda tiap putaran), file titik-koma dari Excel locale Indonesia terparse sebagai tiga kolom, baris pertama judul asli yang diawali kata Judul/Title tidak lagi dibuang sebagai header, dan export kini memakai BOM UTF-8 agar Excel membaca judul non-ASCII dengan benar. Judul kosong ditolak, duplikat judul dalam satu grup ditolak/dilewati dengan pesan jelas (tidak diam-diam menggandakan), dan baris melebihi batas panjang menolak import utuh alih-alih dipotong diam-diam.
+- **Sync playlist muxing tidak bisa lagi mengosongkan isi**: sync ke 0 video/0 audio, daftar yang hilang, id sampah, atau id yang tidak ada/belum terverifikasi kini ditolak dengan error jelas sebelum data disentuh, sehingga isi lama tetap utuh (tidak terhapus sebagian). Edit muxing juga tidak bisa mengosongkan salah satu sisi, dan edit nama saja tidak lagi menghapus item.
+- **Validasi tipe playlist tuntas**: tipe saat buat hanya whitelist sah (video/muxing/title/thumbnail), tipe tidak bisa diganti sesudah dibuat (edit/settings), judul hanya bisa masuk grup judul, gambar hanya grup thumbnail, video hanya playlist video/muxing, audio hanya muxing. Pada stream dan jadwal, `playlist_id` harus playlist video/muxing, `title_playlist_id` grup judul, dan `thumbnail_playlist_id` grup thumbnail — termasuk field rotasi grup judul/thumbnail, kombinasi yang ikut terkirim bersama stream lama, duplikat jadwal, dan start stream legacy yang kombinasinya salah tipe; semuanya ditolak dengan pesan jelas, bukan diterima diam-diam atau error 500.
+
 ## [0.2.29] - 2026-12-20
 
 ### Fixed

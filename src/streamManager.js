@@ -11,6 +11,7 @@ const { cleanupStreamEntry, createMuxingEngine } = require('./stream/muxingEngin
 const { terminateProcess } = require('./processUtils');
 const { decryptSecret } = require('./secretBox');
 const { effectivePlaylistMode } = require('./playlistMode');
+const { playlistRefError } = require('./playlistTypes');
 
 const logsDir = path.join(__dirname, '..', 'logs');
 const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
@@ -199,6 +200,15 @@ function startStream(stream, videoPath, audioPath, opts = {}) {
   // Validate everything that can fail BEFORE clearing retry state: a
   // failed manual start must not cancel a pending retry and leave the
   // stream stuck at status='running' with no process and no timer.
+  // Legacy rows with a mismatched playlist combination (title group as
+  // source, video playlist as title group, ...) must fail loudly here
+  // instead of streaming the wrong thing; create/edit already reject
+  // such combinations, this covers rows written before that validation
+  // and the scheduler path, which bypasses the routes.
+  const refError = playlistRefError(db, stream);
+  if (refError) {
+    throw new Error(refError + '. Perbaiki pilihan playlist stream ini dulu, baru start lagi.');
+  }
   const target = buildRtmpTarget(stream.rtmp_url, stream.stream_key);
   if (stream.playlist_id) {
     const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(stream.playlist_id);
@@ -526,7 +536,7 @@ function advancePlaylist(stream) {
   if (items.length === 0) return false;
 
   const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(stream.playlist_id);
-  if (!playlist) return false;
+  if (!playlist || (playlist.type !== 'video' && playlist.type !== 'muxing')) return false;
 
   // Per-stream mode wins; NULL columns inherit the playlist's settings.
   const modeRow = db.prepare('SELECT playlist_shuffle, playlist_loop FROM streams WHERE id=?').get(stream.id);
