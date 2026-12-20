@@ -119,6 +119,30 @@
 // encodes in sanitize. Credential companions
 // (u2 : PASS @h3, h3 : PASS, h3:19<ZWSP>35) still
 // reject / hide on every surface.
+// Round 38: the FIRST entity of a cross form may be
+// terminated by %3B instead of ';' (&#38%3Bcommat;,
+// &amp%3B#64;, &#x26%3Bcommat;, %26%3Bcommat;,
+// &%2338%3Bcommat;), the entity body itself may be
+// percent-encoded (%26%23%36%34; is &#64;), and every
+// entity terminator in the grammar — first, final,
+// single, interleave — may be percent (%3B), entity
+// (&#59; / &semi;) or double-percent (%253B). One
+// SEMI table + one body builder feed every slot
+// (scheme letters, colon/@, separators, interleave),
+// the generic entity span (query/fragment scan and
+// the target boundary scan, which must skip the whole
+// cross unit through its final terminator, literal
+// ';' included, never stop at the inner %3B), assert,
+// canonical, sanitize, redact, targets and writer.
+// A healthy percent-UTF8 whitespace before the port
+// colon (h3%c2%a0:1935, ZWSP/ideographic/em kin,
+// h%33 variant) is interleave, not host bytes, so
+// canonical keeps the port and stays distinct, exact
+// like the embedded form. Literal whitespace after
+// the port digits before a password fragment
+// (h3:1935 PASS/live) is the same credential
+// companion as the entity/ZWSP/percent form; plain
+// prose after a port (h3:1935 done) stays exact.
 function pctUtf8(ch) {
   return [...Buffer.from(ch, 'utf8')]
     .map((b) => '%' + b.toString(16).padStart(2, '0')).join('');
@@ -132,7 +156,46 @@ function escapeRegExp(s) {
 // zeros, named entity, and the cross-encoding forms.
 // Longest / cross forms first so a composite wins over
 // any shorter overlap at the same start.
-function slotSource(spec, includeLiteral) {
+// One entity terminator (round 38): literal ';',
+// percent %3B, double-percent %253B, entity
+// &#59;/&#x3B;/&semi; (itself terminated by ';' or a
+// percent/double form), or entity-percent &#37;3B.
+// Every terminator position in every slot uses this
+// one table, so a cross form cannot drift by surface.
+const RTMP_SEMI_SOURCE =
+  '(?:;|%(?:25)?3b|&(?:#0*59|#x0*3b|semi)(?:;|%3b)'
+  + '|(?:&#0*37|&#x0*25|&percnt)(?:;|%3b)3b)';
+// The '&' of an inner entity, itself encoded: entity
+// (&#38 / &#x26 / &amp), percent-hash (&%2338),
+// percent-entity (%26amp / %26#38), or fully percent
+// (%26%2338). The terminator after it is SEMI, so
+// &#38%3Bcommat; and &amp&#59;#64; are one form.
+const RTMP_AMP_PREFIX_SOURCE =
+  '(?:&#0*38|&#x0*26|&amp|&%23(?:0*38|x0*26)'
+  + '|%26%23(?:0*38|x0*26)|%26(?:amp|#0*38|#x0*26))';
+// One entity-body character, literal or percent-encoded
+// (%36 is '6', %63 is 'c'): %26%23%36%34; is &#64;.
+function pctCharSource(ch) {
+  const hex = ch.codePointAt(0).toString(16).padStart(2, '0');
+  return '(?:' + escapeRegExp(ch) + '|%' + hex + ')';
+}
+function entityBodySource(cp, named) {
+  const alts = [];
+  if (named) alts.push([...named].map(pctCharSource).join(''));
+  if (cp !== null) {
+    const dec = String(cp);
+    const hex = cp.toString(16);
+    const zeros = '(?:0|%30)*';
+    const decBody = zeros + [...dec].map(pctCharSource).join('');
+    const hexBody = zeros + [...hex].map(pctCharSource).join('');
+    alts.push('#' + decBody);
+    alts.push('#' + pctCharSource('x') + hexBody);
+    alts.push('%23' + decBody);
+    alts.push('%23' + pctCharSource('x') + hexBody);
+  }
+  return '(?:' + alts.join('|') + ')';
+}
+function slotSource(spec, includeLiteral, encodedOnly) {
   const parts = [];
   // Two-layer cross forms for one character form: base
   // char, named entity, each lookalike (numeric / named),
@@ -140,28 +203,28 @@ function slotSource(spec, includeLiteral) {
   // percent-encoding tail after the first '%'
   // ('3a' for ':', 'ef%bc%9a' for fullwidth colon).
   const addForms = (cp, named, pctSeq) => {
-    const dec = cp === null ? null : String(cp);
-    const hex = cp === null ? null : cp.toString(16);
+    const body = entityBodySource(cp, named);
     if (pctSeq) {
-      parts.push('(?:&#0*37;|&#x0*25;|&percnt;)' + pctSeq);
+      // Entity-percent: &#37;40, &#37%3B40, &percnt&#59;40.
+      // An ASCII tail's hex digits may themselves be
+      // percent-encoded (&#37;%34%30).
+      const tail = pctSeq.length === 2
+        ? [...pctSeq].map(pctCharSource).join('') : pctSeq;
+      parts.push('(?:&#0*37|&#x0*25|&percnt)'
+        + RTMP_SEMI_SOURCE + tail);
     }
-    parts.push('%26(?:' + (named ? named + '|' : '')
-      + (dec ? '#0*' + dec + '|#x0*' + hex
-        + '|%230*' + dec + '|%23x0*' + hex : named)
-      + ')(?:%3b|;)');
-    parts.push('(?:&#0*38;|&#x0*26;|&amp;)(?:'
-      + (named ? named + ';' : '')
-      + (named && dec ? '|' : '')
-      + (dec ? '#0*' + dec + ';|#x0*' + hex + ';' : '')
-      + ')');
-    parts.push('&(?:' + (named ? named + '|' : '')
-      + (dec ? '#0*' + dec + '|#x0*' + hex : named)
-      + ')%3b');
-    if (dec) {
-      parts.push('&%23(?:0*' + dec + '|x0*' + hex + ')(?:;|%3b)');
-      parts.push('&#0*' + dec + ';', '&#x0*' + hex + ';');
-    }
-    if (named) parts.push('&' + named + ';');
+    // Percent-entity: %26commat; %26%3Bcommat;
+    // %26;commat; %26%23%36%34; %26commat&#59;
+    parts.push('%26(?:' + RTMP_SEMI_SOURCE + ')?'
+      + body + RTMP_SEMI_SOURCE);
+    // Entity-entity / encoded-amp cross:
+    // &#38;commat; &#38%3Bcommat; &amp%3B#64;
+    // &%2338%3Bcommat; %26amp;commat;
+    parts.push(RTMP_AMP_PREFIX_SOURCE + RTMP_SEMI_SOURCE
+      + body + RTMP_SEMI_SOURCE);
+    // Single entity, any terminator: &commat;
+    // &commat%3B &#64&#59; &%2364; &%63ommat;
+    parts.push('&' + body + RTMP_SEMI_SOURCE);
     if (pctSeq) {
       // Double-percent: every '%' of the inner percent
       // form encoded (%253A, %25ef%25bc%259a).
@@ -174,23 +237,33 @@ function slotSource(spec, includeLiteral) {
   for (const look of spec.lookalikes || []) {
     const lcp = look.codePointAt(0);
     addForms(lcp, null, pctUtf8(look).slice(1));
-    parts.push(escapeRegExp(look));
   }
   for (const namedLook of spec.namedLookalikes || []) {
     addForms(null, namedLook, null);
   }
-  if (includeLiteral) parts.push(escapeRegExp(spec.ch));
-  return '(?:' + parts.join('|') + ')';
+  // Literal / lookalike first (round 38 perf): their
+  // first character is disjoint from every encoded
+  // form ('&' / '%'), so exact schemes and separators
+  // match without trying the whole cross grammar at
+  // every slot position on dense logs.
+  const literalParts = encodedOnly ? [] : [
+    ...(includeLiteral ? [escapeRegExp(spec.ch)] : []),
+    ...(spec.lookalikes || []).map(escapeRegExp),
+  ];
+  return '(?:' + [...literalParts, ...parts].join('|') + ')';
 }
 function makeSlot(spec) {
   const source = slotSource(spec, true);
+  const encodedSource = slotSource(spec, false, true);
   return {
     source,
     altSource: slotSource(spec, false),
+    encodedSource,
+    encodedSticky: new RegExp(encodedSource, 'iy'),
     sticky: new RegExp(source, 'iy'),
     namedEntities: [
       ...(spec.named ? [spec.named] : []),
-      ...(spec.namedLookalikes || []), 'amp', 'percnt',
+      ...(spec.namedLookalikes || []), 'amp', 'percnt', 'semi',
     ],
   };
 }
@@ -202,7 +275,7 @@ function letterSlot(letter, fullLower, fullUpper) {
   const source = '(?:' + lower.source + '|' + upper.source + ')';
   return {
     source, sticky: new RegExp(source, 'iy'),
-    namedEntities: ['amp', 'percnt'],
+    namedEntities: ['amp', 'percnt', 'semi'],
   };
 }
 const RTMP_LETTER_SLOTS = {
@@ -235,33 +308,49 @@ const RTMP_SEPARATOR_SOURCE = '(?:' + RTMP_SLASH_SLOT.source
 const RTMP_SEPARATOR_SLOT = {
   source: RTMP_SEPARATOR_SOURCE,
   sticky: new RegExp(RTMP_SEPARATOR_SOURCE, 'iy'),
-  namedEntities: ['sol', 'bsol', 'frasl', 'amp', 'percnt'],
+  namedEntities: ['sol', 'bsol', 'frasl', 'amp', 'percnt', 'semi'],
 };
 // Non-literal colon/@ alternatives with classification.
 const RTMP_DELIM_ALT_RE = new RegExp(
   '(?<colon>' + RTMP_COLON_SLOT.altSource + ')'
   + '|(?<at>' + RTMP_AT_SLOT.altSource + ')', 'gi');
-// Every alt form (colon/@/separator) plus generic
-// entities, for the position index and query scanning:
-// a '#' inside any of these is not a fragment.
-const RTMP_ALT_SOURCE =
-  '(?<colon>' + RTMP_COLON_SLOT.altSource + ')'
-  + '|(?<at>' + RTMP_AT_SLOT.altSource + ')'
-  + '|(?<sep>' + RTMP_SEPARATOR_SOURCE + ')'
-  // Cross entity-amp first: &#38;#114; / &#38;ratio; is
-  // ONE form; matching &#38; alone would expose the inner
-  // '#' as a fragment (round 36 healthy entity-amp scheme
-  // was truncated / rejected).
-  + '|(?<entity>(?:&#0*38;|&#x0*26;|&amp;)'
-  + '(?:[a-z]+;|#0*(?:[0-9]+|x[0-9a-f]+);)'
-  + '|&#0*(?:[0-9]+|x[0-9a-f]+)(?:;|%3b)'
-  + '|&[a-z]+(?:;|%3b)'
-  + '|%26#0*(?:[0-9]+|x[0-9a-f]+)(?:;|%3b)'
-  + '|%26[a-z]+(?:;|%3b)'
-  + '|&%23(?:0*[0-9]+|x0*[0-9a-f]+)(?:;|%3b))';
-const RTMP_ALT_RE = new RegExp(RTMP_ALT_SOURCE, 'gi');
-const RTMP_QUERY_SCAN_RE = new RegExp(
-  RTMP_ALT_SOURCE + '|(?<query>[?#])', 'gi');
+// Generic entity / cross-encoding unit (round 38):
+// one span through its final terminator, whatever
+// form each terminator takes. Cross forms first:
+// &#38%3Bcommat; is ONE unit; matching &#38%3B alone
+// (a %3B-terminated entity) would expose the final
+// literal ';' as a boundary/fragment and leak the
+// key/password before it. Shared by the position
+// index, the query scan and the target boundary
+// scan in logRedactor, so the span cannot drift.
+const RTMP_ENTITY_BODY_SOURCE =
+  '(?:(?:[a-z]|%[0-9a-f]{2})+'
+  + '|#(?:[0-9a-fx]|%[0-9a-f]{2})+'
+  + '|%23(?:[0-9a-fx]|%[0-9a-f]{2})+)';
+const RTMP_ENTITY_SOURCE =
+  '(?:' + RTMP_AMP_PREFIX_SOURCE + RTMP_SEMI_SOURCE
+  + RTMP_ENTITY_BODY_SOURCE + RTMP_SEMI_SOURCE
+  + '|%26(?:' + RTMP_SEMI_SOURCE + ')?'
+  + RTMP_ENTITY_BODY_SOURCE + RTMP_SEMI_SOURCE
+  + '|(?:&#0*37|&#x0*25|&percnt)' + RTMP_SEMI_SOURCE
+  + '[0-9a-f]{2}(?:%[0-9a-f]{2})*'
+  + '|&' + RTMP_ENTITY_BODY_SOURCE + RTMP_SEMI_SOURCE + ')';
+// Encoded-only sticky classifiers for the index
+// candidate scan (round 38 perf): literal separators
+// and lookalikes are one-char table lookups, only a
+// '%'/'&' candidate pays for the cross grammar, in
+// colon/@/separator/entity order. A '#' inside any
+// of these spans is not a fragment.
+const RTMP_SEP_ENCODED_STICKY = new RegExp(
+  '(?:' + RTMP_SLASH_SLOT.encodedSource
+  + '|' + RTMP_BACKSLASH_SLOT.encodedSource + ')', 'iy');
+const RTMP_ENTITY_STICKY =
+  new RegExp(RTMP_ENTITY_SOURCE, 'iy');
+const RTMP_ALT_CANDIDATE_RE =
+  /[%&\/\\\uFF1A\uFE55\uA789\u2236\uFF20\uFE6B\uFF0F\uFF3C\u2215\u2044\u29F5]/g;
+const RTMP_SEP_LITERAL = '/\\\uFF0F\uFF3C\u2215\u2044\u29F5';
+const RTMP_COLON_LOOKALIKE = '\uFF1A\uFE55\uA789\u2236';
+const RTMP_AT_LOOKALIKE = '\uFF20\uFE6B';
 function stickyLengthAt(sticky, s, pos) {
   sticky.lastIndex = pos;
   const m = sticky.exec(s);
@@ -346,29 +435,35 @@ const RTMP_IL_ASCII_HEX2 =
 const RTMP_IL_UTF8_TAIL =
   '(?:c2%a0|e1%9a%80|e2%(?:80%(?:8[0-9a-d]|a[89f])'
   + '|81%(?:a0|9f))|e3%80%80|ef%bb%bf)';
+// Whitespace body shared by the entity forms below.
+const RTMP_IL_BODY_SOURCE =
+  '(?:' + RTMP_IL_NAMED + '|#0*' + RTMP_IL_DEC
+  + '|#x0*' + RTMP_IL_HEX + '|%230*' + RTMP_IL_DEC
+  + '|%23x0*' + RTMP_IL_HEX + ')';
 const RTMP_INTERLEAVE_UNIT_SOURCE =
   '(?:[\\s\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200d\\u2060]'
-  + '|(?:&#0*37;|&#x0*25;|&percnt;)(?:' + RTMP_IL_ASCII_HEX2
+  // Entity-percent, first terminator any SEMI form
+  // (&#37;20, &#37%3Bc2%a0, &percnt&#59;20).
+  + '|(?:&#0*37|&#x0*25|&percnt)' + RTMP_SEMI_SOURCE
+  + '(?:' + RTMP_IL_ASCII_HEX2
   + '|' + RTMP_IL_UTF8_TAIL + ')'
   + '|%25(?:c2%25a0|e1%259a%2580'
   + '|e2%25(?:80%25(?:8[0-9a-d]|a[89f])|81%25(?:a0|9f))'
   + '|e3%2580%2580|ef%25bb%25bf)'
-  + '|%26(?:' + RTMP_IL_NAMED + '|#0*' + RTMP_IL_DEC
-  + '|#x0*' + RTMP_IL_HEX + '|%230*' + RTMP_IL_DEC
-  + '|%23x0*' + RTMP_IL_HEX + ')(?:%3b|;)'
-  + '|(?:&#0*38;|&#x0*26;|&amp;)(?:' + RTMP_IL_NAMED + ';'
-  + '|#0*' + RTMP_IL_DEC + ';|#x0*' + RTMP_IL_HEX + ';)'
-  + '|&(?:' + RTMP_IL_NAMED + '|#0*' + RTMP_IL_DEC
-  + '|#x0*' + RTMP_IL_HEX + ')%3b'
-  + '|&%23(?:0*' + RTMP_IL_DEC + '|x0*' + RTMP_IL_HEX
-  + ')(?:;|%3b)'
+  // Percent-entity (%26nbsp; %26%3B#32; %26#32&#59;)
+  // and encoded-amp cross (&#38%3B#32; &amp%3Bnbsp;
+  // &%2338%3B#32;), terminators any SEMI form.
+  + '|%26(?:' + RTMP_SEMI_SOURCE + ')?'
+  + RTMP_IL_BODY_SOURCE + RTMP_SEMI_SOURCE
+  + '|' + RTMP_AMP_PREFIX_SOURCE + RTMP_SEMI_SOURCE
+  + RTMP_IL_BODY_SOURCE + RTMP_SEMI_SOURCE
+  // Single entity, any terminator (&#32; &#32%3B
+  // &#32&#59; &nbsp%253B &%2332;).
+  + '|&' + RTMP_IL_BODY_SOURCE + RTMP_SEMI_SOURCE
   + '|%(?:0[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f]'
   + '|e2%80%8[bcd]|e2%81%a0|ef%bb%bf|c2%a0|e1%9a%80'
   + '|e2%80%8[0-9a]|e2%80%a[89f]|e2%81%9f|e3%80%80)'
-  + '|%25(?:0[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f])'
-  + '|&#0*' + RTMP_IL_DEC + ';'
-  + '|&#x0*' + RTMP_IL_HEX + ';'
-  + '|&' + RTMP_IL_NAMED + ';)';
+  + '|%25(?:0[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f]))';
 const RTMP_INTERLEAVE_SOURCE =
   '(?:' + RTMP_INTERLEAVE_UNIT_SOURCE + '*)';
 const RTMP_INTERLEAVE_UNIT_STICKY =
@@ -409,7 +504,14 @@ function isNonSyntacticSchemeLike(text) {
 const RTMP_SPECIAL_RE =
   /[\/@:?#\]\\\s\u0000-\u001f\u007f-\u009f"'<>`]/g;
 const RTMP_EXACT_SCHEME_RE = /rtmps?:\/\//gi;
+// Last-index cache (round 38 perf): redact, targets
+// and composite scans rebuild the index over the same
+// text several times per call. The index is
+// deterministic for a string; its only mutations are
+// memo/horizon fields that are valid to share.
+let rtmpIndexCache = { s: null, index: null };
 function buildRtmpIndex(s) {
+  if (s === rtmpIndexCache.s) return rtmpIndexCache.index;
   const index = {
     slash: [], at: [], colon: [], query: [], close: [],
     delim: [], backslash: [], exactStarts: [],
@@ -424,25 +526,51 @@ function buildRtmpIndex(s) {
   // query sees encoded delimiters (round 34/35). Spans
   // also mark '#' characters that belong to an entity /
   // cross form and are not fragment starts.
-  RTMP_ALT_RE.lastIndex = 0;
   let m;
-  while ((m = RTMP_ALT_RE.exec(s)) !== null) {
-    const end = m.index + m[0].length;
-    index.altStarts.push(m.index);
+  RTMP_ALT_CANDIDATE_RE.lastIndex = 0;
+  while ((m = RTMP_ALT_CANDIDATE_RE.exec(s)) !== null) {
+    const pos = m.index;
+    const ch = m[0];
+    let kind = null;
+    let len = 0;
+    if (RTMP_SEP_LITERAL.includes(ch)) {
+      kind = 'sep'; len = 1;
+    } else if (RTMP_COLON_LOOKALIKE.includes(ch)) {
+      kind = 'colon'; len = 1;
+    } else if (RTMP_AT_LOOKALIKE.includes(ch)) {
+      kind = 'at'; len = 1;
+    } else if ((len = stickyLengthAt(
+      RTMP_COLON_SLOT.encodedSticky, s, pos))) {
+      kind = 'colon';
+    } else if ((len = stickyLengthAt(
+      RTMP_AT_SLOT.encodedSticky, s, pos))) {
+      kind = 'at';
+    } else if ((len = stickyLengthAt(
+      RTMP_SEP_ENCODED_STICKY, s, pos))) {
+      kind = 'sep';
+    } else if ((len = stickyLengthAt(
+      RTMP_ENTITY_STICKY, s, pos))) {
+      kind = 'entity';
+    } else {
+      continue;
+    }
+    const end = pos + len;
+    index.altStarts.push(pos);
     index.altEnds.push(end);
-    if (m.groups.colon !== undefined) {
-      index.colon.push(m.index);
-      index.colonLen.set(m.index, m[0].length);
+    if (kind === 'colon') {
+      index.colon.push(pos);
+      index.colonLen.set(pos, len);
       index.altEndKind.set(end, 'colon');
-    } else if (m.groups.at !== undefined) {
-      index.at.push(m.index);
-      index.atLen.set(m.index, m[0].length);
+    } else if (kind === 'at') {
+      index.at.push(pos);
+      index.atLen.set(pos, len);
       index.altEndKind.set(end, 'at');
-    } else if (m.groups.sep !== undefined) {
-      index.sepStarts.push(m.index);
+    } else if (kind === 'sep') {
+      index.sepStarts.push(pos);
       index.sepEnds.add(end);
       index.altEndKind.set(end, 'sep');
     }
+    if (len > 1) RTMP_ALT_CANDIDATE_RE.lastIndex = end;
   }
   const inAltSpan = (pos) => {
     let lo = 0;
@@ -475,18 +603,42 @@ function buildRtmpIndex(s) {
   while ((m = RTMP_EXACT_SCHEME_RE.exec(s)) !== null) {
     index.exactStarts.push(m.index);
   }
+  if (s.length <= 1048576) rtmpIndexCache = { s, index };
   return index;
 }
 // First '?'/'#' that is really query/fragment, not the
 // '#' inside an entity / cross-encoding form (&#058;,
 // %26#58;, &#38;#64;, &%2358; — round 35).
 function findRtmpQueryStart(s, from) {
-  RTMP_QUERY_SCAN_RE.lastIndex = from || 0;
-  let m;
-  while ((m = RTMP_QUERY_SCAN_RE.exec(s)) !== null) {
-    if (m.groups.query !== undefined) return m.index;
+  // Fast path (round 38 perf): only a '#' inside an
+  // entity / cross unit is not a fragment, so scan
+  // literal '?'/'#' positions and, for a '#', try the
+  // nearest '&'/'%' entity starts before it. A unit
+  // covering the '#' is skipped whole; anything else
+  // is a real query/fragment, without running the
+  // full alt grammar over every character.
+  let pos = from || 0;
+  for (;;) {
+    const q = s.indexOf('?', pos);
+    const h = s.indexOf('#', pos);
+    if (h === -1) return q;
+    if (q !== -1 && q < h) return q;
+    let coveredEnd = -1;
+    let cand = h;
+    for (let tries = 0; tries < 8 && cand > pos; tries++) {
+      const amp = s.lastIndexOf('&', cand - 1);
+      const pct = s.lastIndexOf('%', cand - 1);
+      cand = Math.max(amp, pct);
+      if (cand < pos) break;
+      const len = stickyLengthAt(RTMP_ENTITY_STICKY, s, cand)
+        || stickyLengthAt(RTMP_COLON_SLOT.encodedSticky, s, cand)
+        || stickyLengthAt(RTMP_AT_SLOT.encodedSticky, s, cand)
+        || stickyLengthAt(RTMP_SEP_ENCODED_STICKY, s, cand);
+      if (len && cand + len > h) { coveredEnd = cand + len; break; }
+    }
+    if (coveredEnd === -1) return h;
+    pos = coveredEnd;
   }
-  return -1;
 }
 function firstPosAtLeast(arr, x) {
   let lo = 0;
@@ -769,6 +921,19 @@ function compositeTokenInfo(s, e, idx) {
   } else {
     phase = 'bare';
   }
+  // Round 38: a portDigits initial chunk inside a
+  // previously scanned prose tail (plain fragments
+  // after the port, no '@'/path proof before the
+  // horizon) is healthy prose too; without this the
+  // password-fragment lookahead below rescans the
+  // tail per token on dense healthy port logs.
+  if (phase === 'portDigits' && !query0
+    && e >= index.compFailFrom && chunkEnd <= index.compFailUntil) {
+    return finish({
+      credential: false, query: false, complete: true,
+      structuralEnd: chunkEnd, end: chunkEnd,
+    });
+  }
   let query = query0;
   let structuralEnd = chunkEnd;
   let end = chunkEnd;
@@ -879,8 +1044,12 @@ function compositeTokenInfo(s, e, idx) {
       // bare prose lookahead, where a separator-starting
       // fragment still continues the target structure.
       structuralEnd = cEnd;
-      if (phase === 'password' || phase === 'colon') {
-        if (phase === 'password') end = cEnd;
+      if (phase === 'password') {
+        // Genuine password, or a portDigits plain
+        // fragment the separator now proves was a
+        // password fragment (h3:1935 PASS /live).
+        credential = true;
+        end = cEnd;
       }
       if (credential) end = cEnd;
       phase = 'path';
@@ -907,8 +1076,13 @@ function compositeTokenInfo(s, e, idx) {
       if (phase === 'colon' || phase === 'portDigits'
         || phase === 'password') {
         // Password/port fragment carrying the path slash.
+        // Round 38: after port digits a literal-whitespace
+        // password fragment (h3:1935 PASS/live) is the
+        // same credential companion as the entity/ZWSP/
+        // percent form (h3:1935&#32;PASS/live, one chunk,
+        // never a port); it is not healthy prose.
         structuralEnd = cEnd;
-        if (phase === 'password') {
+        if (phase === 'password' || phase === 'portDigits') {
           credential = true;
           end = cEnd;
         } else if (phase === 'colon'
@@ -941,11 +1115,16 @@ function compositeTokenInfo(s, e, idx) {
       continue;
     }
     if (phase === 'portDigits') {
-      // Prose after a port: complete and healthy. (An
-      // '@' fragment would have closed a numeric-password
-      // credential above.)
-      complete = true;
-      break;
+      // Plain fragment after the port digits: password
+      // lookahead, consumed only if a later '@', path or
+      // separator fragment proves it (h3:1935 PASS /live,
+      // h3:1935 PASS@h3). Plain prose after a port
+      // (h3:1935 done ok) never proves it and stays
+      // exact; the failed lookahead records its horizon
+      // so dense healthy port logs stay linear.
+      phase = 'password';
+      pos = cEnd;
+      continue;
     }
     // bare / password lookahead fragment: consumed only
     // if a later '@' fragment proves the credential.
@@ -1072,6 +1251,17 @@ function parseOuterPortAuthority(raw) {
     while (pos < authEnd) {
       const ch = raw[pos];
       if (/[A-Za-z0-9._~-]/.test(ch)) { pos++; continue; }
+      // Round 38: a percent-UTF8 whitespace unit before
+      // the colon (h3%c2%a0:1935, ZWSP/ideographic/em
+      // kin) is interleave, not host bytes: eating it
+      // as host made canonical drop the port and equate
+      // with the portless twin, while embedded stayed
+      // exact. A percent-UTF8 host letter (%c3%a9) is
+      // not an interleave unit and stays host.
+      if (ch === '%'
+        && stickyLengthAt(RTMP_INTERLEAVE_UNIT_STICKY, raw, pos)) {
+        break;
+      }
       if (ch === '%' && pos + 3 <= authEnd
         && /^[0-9a-f]{2}$/i.test(raw.slice(pos + 1, pos + 3))) {
         const byte = parseInt(raw.slice(pos + 1, pos + 3), 16);
@@ -1853,33 +2043,72 @@ function partialEncodedToEnd(s, pos, namedEntities) {
   };
   if (rem <= 128) {
     const tail = s.slice(pos);
+    // Round 38: a split may fall inside a cross
+    // terminator (&#38%3Bcol, &colon&#5, &colon&se,
+    // %26%3Bcomm, &%2338%3B#6) or a percent-encoded
+    // body (&%63olo, %26%23%36%3). SEMI_PARTIAL is a
+    // prefix of any SEMI terminator form.
+    const SEMI_PARTIAL =
+      '(?:;|%2?5?3?b?|%3?b?|&#0*5?9?|&#x0*3?b?'
+      + '|&(?:s|se|sem|semi)(?:;|%2?5?3?b?)?'
+      + '|(?:&#0*37|&percnt)(?:;|%3b)?3?b?)?';
+    const SEMI_FULL =
+      '(?:;|%(?:25)?3b|&(?:#0*59|#x0*3b|semi)(?:;|%(?:25)?3b)'
+      + '|(?:&#0*37|&percnt)(?:;|%3b)3b)';
+    const BODY_PARTIAL =
+      '(?:[a-z]+|#[0-9a-fx%]*|%23[0-9a-fx%]*'
+      + '|(?:%[0-9a-f]{2})+[a-z0-9%]*)';
+    const decodeBody = (body) => body
+      .replace(/%([0-9a-f]{2})/gi,
+        (_, h) => String.fromCharCode(parseInt(h, 16)));
+    const bodyOk = (body) => {
+      if (!body || body.startsWith('#')
+        || /^%23/i.test(body)) return true;
+      const decoded = decodeBody(body).toLowerCase();
+      return /^[a-z]*$/.test(decoded)
+        && namedPrefix(decoded, false);
+    };
     if (ch === '%') {
       if (/^%[0-9a-f%]*$/i.test(tail)) return true;
-      if (/^%26(?:#[0-9a-fx]*|%2[0-9a-f]?|%23[0-9a-fx]*)(?:%[0-9a-f]?)?$/i
-        .test(tail)) return true;
-      const m = /^%26([a-z]*)(%[0-9a-f]?)?$/i.exec(tail);
-      return !!m && namedPrefix(m[1], m[2] !== undefined);
+      // Percent-entity / percent-amp cross, split in
+      // the first terminator, body or final terminator.
+      const m = new RegExp(
+        '^%26(?:(?:amp|#0*38|#x0*26|%23(?:0*38|x0*26))'
+        + SEMI_FULL + '|' + SEMI_FULL + ')?'
+        + '(' + BODY_PARTIAL + ')?' + SEMI_PARTIAL + '$', 'i')
+        .exec(tail);
+      return !!m && bodyOk(m[1] || '');
     }
-    if (/^&(?:#[0-9a-fx]*(?:%[0-9a-f]?)?|%2[0-9a-f]?|%23[0-9a-fx]*(?:;|%[0-9a-f]?)?)$/i
-      .test(tail)) return true;
     // Entity-percent, incl. a split inside the UTF-8
-    // percent tail (&#37;ef%bc%9, round 36).
-    if (/^(?:&#0*37;|&#x0*25;|&percnt;)(?:[0-9a-f]{0,2}(?:%[0-9a-f]{0,2})*%?)?$/i
-      .test(tail)) {
+    // percent tail (&#37;ef%bc%9, round 36) or inside
+    // its terminator (&#37%3B4, &percnt&#5).
+    if (new RegExp(
+      '^(?:&#0*37|&#x0*25|&percnt)(?:' + SEMI_FULL
+      + '[0-9a-f%]*|' + SEMI_PARTIAL + ')$', 'i').test(tail)) {
       return true;
     }
-    if (/^(?:&#0*38;|&#x0*26;|&amp;)[#a-z0-9]*$/i.test(tail)) {
-      return true;
-    }
-    const m = /^&([a-z]*)(%[0-9a-f]?)?$/i.exec(tail);
-    return !!m && namedPrefix(m[1], m[2] !== undefined);
+    // Encoded-amp cross: &#38%3Bcol, &amp&#59;#6,
+    // &%2338%3Bcomm, split in either terminator.
+    const cross = new RegExp(
+      '^(?:&#0*38|&#x0*26|&amp|&%23(?:0*38|x0*26))'
+      + '(?:' + SEMI_FULL + '(' + BODY_PARTIAL + ')?'
+      + SEMI_PARTIAL + '|' + SEMI_PARTIAL + ')$', 'i')
+      .exec(tail);
+    if (cross) return bodyOk(cross[1] || '');
+    // Single entity: &col, &%63olo, &#6, &%236,
+    // &colon&#5, &commat%25.
+    const single = new RegExp(
+      '^&(' + BODY_PARTIAL + ')?' + SEMI_PARTIAL + '$', 'i')
+      .exec(tail);
+    return !!single && bodyOk(single[1] || '');
   }
   const head = s.slice(pos, pos + 6).toLowerCase();
   if (!head.startsWith('&#') && !head.startsWith('%26#')
-    && !head.startsWith('%26%23') && !head.startsWith('&%23')) {
+    && !head.startsWith('%26%23') && !head.startsWith('&%23')
+    && !head.startsWith('&amp')) {
     return false;
   }
-  return /^(?:&#0+|&#x0+|&#0*[0-9]+;?[0-9a-f]?|&#x0*[0-9a-f]+;?[0-9a-f]?|%26(?:#0+|%230+|#x0+|%23x0+)|&%23(?:0+|x0+))$/i
+  return /^(?:&#0+|&#x0+|&#0*[0-9]+;?[0-9a-f]?|&#x0*[0-9a-f]+;?[0-9a-f]?|%26(?:;|%3b)?(?:#0+|%230+|#x0+|%23x0+)|&%23(?:0+|x0+)|(?:&#0*38|&amp|&%2338)(?:;|%3b)#0+)$/i
     .test(s.slice(pos));
 }
 function partialInterleaveToEnd(s, pos) {
@@ -2245,9 +2474,16 @@ function canonicalRtmpUrl(rtmpUrl) {
     // authority opaque; a literal '@' userinfo containing
     // %40 in the password is dropped by assembly as
     // before and still equates with the clean twin.
+    // Round 38: a '#' inside an alt delimiter in the
+    // authority (u2&#38%3Bcolon;PASS@h3) is a WHATWG
+    // fragment start, so assembly kept PASS@h3 as the
+    // raw suffix and leaked it; redact raw instead.
+    const authHash = outerCred
+      && raw.slice(outerCred.authStart, outerCred.authEnd)
+        .includes('#');
     if (outerCred && outerCred.credential
       && (outerCred.altDelim || outerCred.encodedWs)
-      && !url.username && !url.password) {
+      && ((!url.username && !url.password) || authHash)) {
       return redactRtmpCredentials(raw.replace(/\/+$/, ''))
         .replace(/^rtmps?:\/\//i, (m) => m.toLowerCase());
     }
@@ -2317,6 +2553,6 @@ module.exports = {
   RTMP_AT_SOURCE: RTMP_AT_SLOT.source,
   RTMP_COLON_ALT_SOURCE: RTMP_COLON_SLOT.altSource,
   buildRtmpIndex,
-  findRtmpQueryStart,
+  findRtmpQueryStart, RTMP_ENTITY_SOURCE,
   partialSchemeLikeSuffixLength,
 };

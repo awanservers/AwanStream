@@ -9,6 +9,7 @@ const {
   RTMP_SEPARATOR_SOURCE, sepLengthAt, compositeTokenInfo,
   buildRtmpIndex,
   findRtmpQueryStart, RTMP_AT_SOURCE, RTMP_COLON_ALT_SOURCE,
+  RTMP_ENTITY_SOURCE,
 } = require('../rtmpUrl');
 
 function redact(text, secret) {
@@ -73,6 +74,8 @@ const TARGET_SEP_SPLIT_RE = new RegExp(
 const TARGET_KEY_DELIM_RE = new RegExp(
   RTMP_AT_SOURCE + '|' + RTMP_COLON_ALT_SOURCE, 'i');
 function targetSchemeEnd(piece) {
+  const exact = /^rtmps?:\/\//i.exec(piece);
+  if (exact) return exact[0].length;
   const m = TARGET_SCHEME_ANCHORED_RE.exec(piece);
   return m ? m[0].length : piece.indexOf('://') + 3;
 }
@@ -145,7 +148,8 @@ function blankTargetPiece(piece) {
   // key — a literal ':' is a prose boundary handled in
   // redactTargetPiece, an encoded one is content.
   if (segments.slice(2)
-    .some((seg) => TARGET_KEY_DELIM_RE.test(seg))) {
+    .some((seg) => /[@%&\uFF1A\uFE55\uA789\u2236\uFF20\uFE6B]/
+      .test(seg) && TARGET_KEY_DELIM_RE.test(seg))) {
     for (let i = 2; i <= last; i++) parts[i * 2] = '***REDACTED***';
   } else {
     parts[last * 2] = '***REDACTED***';
@@ -165,13 +169,17 @@ function blankTargetPiece(piece) {
 // tail segment was blanked). A bare ';' / '&' that is
 // not part of such a unit stays a prose boundary
 // (KEY;contact, KEY,admin@example.com preserved).
-const TARGET_ENTITY_RE = new RegExp(
-  '%26(?:[a-z]+|#0*(?:[0-9]+|x[0-9a-f]+)'
-  + '|%230*(?:[0-9]+|x[0-9a-f]+))(?:;|%3b)'
-  + '|(?:&#0*38;|&#x0*26;|&amp;)'
-  + '(?:[a-z]+;|#0*(?:[0-9]+|x[0-9a-f]+);)'
-  + '|&(?:[a-z]+|#0*(?:[0-9]+|x[0-9a-f]+))(?:;|%3b)'
-  + '|&%230*(?:[0-9]+|x[0-9a-f]+)(?:;|%3b)', 'iy');
+// Round 38: the unit is the shared RTMP_ENTITY_SOURCE
+// span, matched WHOLE through its final terminator
+// (literal ';' included): &#38%3Bcommat; must not
+// stop at the inner %3B as a complete entity and
+// leave commat; to cut the piece at its ';', and
+// percent/entity/double terminators in any position
+// (%26%3Bcommat;, &amp&#59;#64;, &commat%253B) skip
+// the same way. A partial unit with no final
+// terminator does not match, so its '&' / ';' stays
+// a boundary and the key before it still blanks.
+const TARGET_ENTITY_RE = new RegExp(RTMP_ENTITY_SOURCE, 'iy');
 function redactTargetPiece(piece) {
   const schemeEnd = targetSchemeEnd(piece);
   const q = targetQueryStart(piece, schemeEnd);

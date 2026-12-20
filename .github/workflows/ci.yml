@@ -153,6 +153,9 @@ jobs:
       - name: Round 37 regression tests (target key slash cross-@ semicolon boundary, healthy whitespace authority outer/embedded, ZWSP port)
         run: node scripts/test-round37-cross-key-whitespace-authority.js
 
+      - name: Round 38 regression tests (cross terminator percent/entity/double, percent-UTF8 whitespace authority, port-digit whitespace password)
+        run: node scripts/test-round38-cross-terminator-percent-whitespace.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 
