@@ -34,15 +34,28 @@ const profileRoutes = require('./src/routes/profile');
 const userRoutes = require('./src/routes/users');
 
 ensureSchema();
-migrateSecrets(db); // encrypt legacy plaintext stream keys/tokens/API key at rest
-streamManager.reconcileOnBoot();
-downloader.reconcileOnBoot();
-scheduler.reconcileOnBoot();
-audioManager.reconcileOnBoot();
-youtubeManager.reconcileOnBoot();
-youtubeUploader.reconcileOnBoot();
-chunkUpload.reconcileOnBoot();
-if (imageRoutes.reconcileOnBoot) imageRoutes.reconcileOnBoot();
+// Round 16: a legacy schema object that is not a plain table
+// (view/virtual/index named like a known table) must not crash
+// boot in a reconcile step. Each step is isolated and logged;
+// the related feature fails honestly until the schema is fixed.
+const bootStep = (label, fn) => {
+  try { fn(); } catch (err) {
+    console.error('[boot] ' + label + ' gagal: '
+      + (err && err.message ? err.message : String(err))
+      + '. Fitur terkait bisa gagal sampai skema diperbaiki manual.');
+  }
+};
+bootStep('migrateSecrets', () => migrateSecrets(db)); // encrypt legacy plaintext stream keys/tokens/API key at rest
+bootStep('streamManager.reconcileOnBoot', () => streamManager.reconcileOnBoot());
+bootStep('downloader.reconcileOnBoot', () => downloader.reconcileOnBoot());
+bootStep('scheduler.reconcileOnBoot', () => scheduler.reconcileOnBoot());
+bootStep('audioManager.reconcileOnBoot', () => audioManager.reconcileOnBoot());
+bootStep('youtubeManager.reconcileOnBoot', () => youtubeManager.reconcileOnBoot());
+bootStep('youtubeUploader.reconcileOnBoot', () => youtubeUploader.reconcileOnBoot());
+bootStep('chunkUpload.reconcileOnBoot', () => chunkUpload.reconcileOnBoot());
+if (imageRoutes.reconcileOnBoot) {
+  bootStep('imageRoutes.reconcileOnBoot', () => imageRoutes.reconcileOnBoot());
+}
 scheduler.start();
 
 const app = express();

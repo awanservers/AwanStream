@@ -87,6 +87,9 @@ jobs:
       - name: Round 15 regression tests (all orphan targets, sequence sanitation, bare/view tables)
         run: node scripts/test-round15-orphan-targets-seq.js
 
+      - name: Round 16 regression tests (namespace collisions, negative orphans, RAISE(IGNORE) verification)
+        run: node scripts/test-round16-namespace-orphan-negative.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

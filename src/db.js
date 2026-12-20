@@ -13,15 +13,14 @@ db.pragma('foreign_keys = ON');
 db.pragma('busy_timeout = 5000');
 
 function ensureSchema() {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
+  const CREATE_TABLES = [
+    ['users', `CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS videos (
+    )`],
+    ['videos', `CREATE TABLE IF NOT EXISTS videos (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title TEXT NOT NULL,
       filename TEXT NOT NULL,
@@ -33,9 +32,8 @@ function ensureSchema() {
       status TEXT NOT NULL DEFAULT 'uploaded', -- uploaded | ready | error (legacy 'transcoding' reset below)
       last_error TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS streams (
+    )`],
+    ['streams', `CREATE TABLE IF NOT EXISTS streams (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       video_id INTEGER NOT NULL,
@@ -49,9 +47,8 @@ function ensureSchema() {
       last_error TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS schedules (
+    )`],
+    ['schedules', `CREATE TABLE IF NOT EXISTS schedules (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       stream_id INTEGER NOT NULL,
       start_at DATETIME NOT NULL,            -- UTC ISO string
@@ -60,9 +57,8 @@ function ensureSchema() {
       last_error TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (stream_id) REFERENCES streams(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS playlists (
+    )`],
+    ['playlists', `CREATE TABLE IF NOT EXISTS playlists (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       loop_playlist INTEGER NOT NULL DEFAULT 1,
@@ -70,27 +66,24 @@ function ensureSchema() {
       type TEXT NOT NULL DEFAULT 'video',
       user_id INTEGER DEFAULT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS playlist_items (
+    )`],
+    ['playlist_items', `CREATE TABLE IF NOT EXISTS playlist_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       playlist_id INTEGER NOT NULL,
       video_id INTEGER NOT NULL,
       position INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
       FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS playlist_audio_items (
+    )`],
+    ['playlist_audio_items', `CREATE TABLE IF NOT EXISTS playlist_audio_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       playlist_id INTEGER NOT NULL,
       audio_id INTEGER NOT NULL,
       position INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
       FOREIGN KEY (audio_id) REFERENCES audio_tracks(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS playlist_title_items (
+    )`],
+    ['playlist_title_items', `CREATE TABLE IF NOT EXISTS playlist_title_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       playlist_id INTEGER NOT NULL,
       title TEXT NOT NULL,
@@ -99,9 +92,8 @@ function ensureSchema() {
       position INTEGER NOT NULL DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS playlist_thumbnail_items (
+    )`],
+    ['playlist_thumbnail_items', `CREATE TABLE IF NOT EXISTS playlist_thumbnail_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       playlist_id INTEGER NOT NULL,
       image_id INTEGER,
@@ -110,9 +102,8 @@ function ensureSchema() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
       FOREIGN KEY (image_id) REFERENCES images(id) ON DELETE SET NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS stream_history (
+    )`],
+    ['stream_history', `CREATE TABLE IF NOT EXISTS stream_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       stream_id INTEGER,
       stream_name TEXT NOT NULL,
@@ -124,17 +115,14 @@ function ensureSchema() {
       status TEXT NOT NULL DEFAULT 'completed',
       last_error TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS folders (
+    )`],
+    ['folders', `CREATE TABLE IF NOT EXISTS folders (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       type TEXT NOT NULL DEFAULT 'video',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    
-    CREATE TABLE IF NOT EXISTS images (
+    )`],
+    ['images', `CREATE TABLE IF NOT EXISTS images (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title TEXT NOT NULL,
       filename TEXT NOT NULL,
@@ -146,9 +134,8 @@ function ensureSchema() {
       status TEXT NOT NULL DEFAULT 'uploaded', -- uploaded | unverified | error
       last_error TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS audio_tracks (
+    )`],
+    ['audio_tracks', `CREATE TABLE IF NOT EXISTS audio_tracks (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title TEXT NOT NULL,
       filename TEXT NOT NULL,
@@ -162,9 +149,8 @@ function ensureSchema() {
       last_error TEXT,
       folder_id INTEGER,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS youtube_accounts (
+    )`],
+    ['youtube_accounts', `CREATE TABLE IF NOT EXISTS youtube_accounts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       channel_id TEXT,                  -- YouTube channel ID (UC...)
       channel_title TEXT,               -- channel display name
@@ -175,9 +161,8 @@ function ensureSchema() {
       expiry_date INTEGER,              -- unix ms timestamp when access_token expires
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS youtube_uploads (
+    )`],
+    ['youtube_uploads', `CREATE TABLE IF NOT EXISTS youtube_uploads (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       video_id INTEGER NOT NULL,
       youtube_video_id TEXT,            -- populated after upload completes
@@ -193,34 +178,29 @@ function ensureSchema() {
       finished_at DATETIME,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS settings (
+    )`],
+    ['settings', `CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT
-    );
-  `);
+    )`],
+  ];
 
-  // Round 13/14: canonicalize case-variant identifiers. A legacy /
-  // hand-restored schema may declare Type/TYPE/Shuffle/Folder_ID
-  // (or even a Playlists table). SQLite resolves those names
-  // case-insensitively in SQL, but better-sqlite3 row keys keep the
-  // declared case, so row.type / row.name came back undefined in
-  // JS/EJS. Rename any mixed-case table/column of a KNOWN app table
-  // to its lowercase form (every app identifier is lowercase
-  // snake_case; a collision is impossible because SQLite already
-  // treats the names as one). Unknown tables are left completely
-  // alone — the app never reads them, and renaming (or logging a
-  // failed rename) every boot for a foreign mixed-case table is
-  // noise. PRAGMA table_xinfo (not table_info) is used everywhere:
-  // table_info hides GENERATED ALWAYS columns, so a generated Type
-  // column was invisible here AND to the migration checks below,
-  // which then tried ADD COLUMN type and crashed boot with
-  // "duplicate column name". Generated columns rename fine.
-  // A case-only table rename (Playlists -> playlists) is rejected
-  // by SQLite ("already another table with this name"), so it goes
-  // through a temporary name in two steps; RENAME updates
-  // trigger/view/FK references and the sqlite_sequence name.
+  // Round 13/14: canonicalize case-variant identifiers (below).
+  // Round 16: namespace detection runs BEFORE any CREATE TABLE.
+  // A known name may already be taken by a VIEW, a VIRTUAL TABLE,
+  // or an INDEX in a hand-restored DB. CREATE TABLE IF NOT EXISTS
+  // is a no-op for a view/virtual table but THROWS for an index
+  // ("there is already an index named playlists") — boot crashed
+  // before any log explained it, and a CREATE TABLE whose FK
+  // references an index-named parent throws too. Policy, applied
+  // consistently below: never drop/replace such an object (that
+  // would destroy data), never crash boot on it, never claim a
+  // migration happened — log clearly once per boot that
+  // migrations/writes for it are skipped and the schema needs a
+  // manual rebuild; reads the object supports keep working.
+  // Triggers live in a separate namespace in SQLite (a trigger
+  // named playlists coexists with the playlists table and does
+  // not block CREATE TABLE), so they are not blockers.
   const KNOWN_TABLES = new Set([
     'users', 'videos', 'streams', 'schedules', 'playlists',
     'playlist_items', 'playlist_audio_items', 'playlist_title_items',
@@ -275,16 +255,59 @@ function ensureSchema() {
     }
     return out;
   };
-  // Round 15: a known name may be a VIEW or a VIRTUAL TABLE in a
-  // hand-restored DB, or a WITHOUT ROWID table. ALTER TABLE on a
-  // view/virtual table throws (boot crash), and a WITHOUT ROWID
-  // table has no rowid to backfill a missing id from (the old log
-  // claimed ids were filled from rowid while they stayed NULL).
-  // Policy, applied consistently below: never drop/replace such an
-  // object (that would destroy data), never crash boot on it, and
-  // never claim a migration happened — log clearly once per boot
-  // that migrations/writes for it are skipped and the schema needs
-  // a manual rebuild; reads that the object supports keep working.
+  // Round 16: blank string literals and quoted identifiers before
+  // keyword detection. A literal DEFAULT 'WITHOUT ROWID' (or
+  // 'AUTOINCREMENT', or a quoted column named "without rowid")
+  // is data, not syntax — the old regex on comment-stripped SQL
+  // still saw it and logged a WITHOUT ROWID table that was not,
+  // skipping the rowid id backfill. Run after stripSqlComments
+  // (which already keeps comment markers inside literals intact,
+  // so a literal containing '--' or '/*' survives to be blanked
+  // here as one literal).
+  const blankSqlQuoted = (sql) => {
+    let out = '';
+    let i = 0;
+    while (i < sql.length) {
+      const ch = sql[i];
+      if (ch === "'" || ch === '"' || ch === '`') {
+        i++;
+        while (i < sql.length) {
+          if (sql[i] === ch) {
+            if (sql[i + 1] === ch) { i += 2; continue; }
+            i++; break;
+          }
+          i++;
+        }
+        out += ch === "'" ? "''" : '""';
+        continue;
+      }
+      if (ch === '[') {
+        while (i < sql.length && sql[i] !== ']') i++;
+        if (i < sql.length) i++;
+        out += '""';
+        continue;
+      }
+      out += ch; i++;
+    }
+    return out;
+  };
+  // WITHOUT ROWID is only syntax in the tail after the column
+  // list's closing paren; a column named `without` of type ROWID
+  // inside the list must not fake it either.
+  const sqlIsWithoutRowid = (sql) => {
+    const bare = blankSqlQuoted(stripSqlComments(sql || ''));
+    const open = bare.indexOf('(');
+    if (open < 0) return false;
+    let depth = 0;
+    for (let i = open; i < bare.length; i++) {
+      if (bare[i] === '(') depth++;
+      else if (bare[i] === ')') {
+        depth--;
+        if (depth === 0) return /\bWITHOUT\s+ROWID\b/i.test(bare.slice(i + 1));
+      }
+    }
+    return false;
+  };
   const knownObjects = new Map(); // lower name -> {name, kind, withoutRowid}
   try {
     for (const row of db.prepare(
@@ -292,14 +315,16 @@ function ensureSchema() {
       .all()) {
       const lower = String(row.name).toLowerCase();
       if (!KNOWN_TABLES.has(lower)) continue;
-      const bare = stripSqlComments(row.sql || '');
+      if (row.type === 'trigger') continue; // separate namespace
+      const bare = blankSqlQuoted(stripSqlComments(row.sql || ''));
       const kind = row.type === 'view' ? 'view'
+        : row.type === 'index' ? 'index'
         : /^\s*CREATE\s+VIRTUAL\s+TABLE\b/i.test(bare) ? 'virtual'
         : 'table';
       knownObjects.set(lower, {
         name: row.name,
         kind,
-        withoutRowid: kind === 'table' && /\bWITHOUT\s+ROWID\b/i.test(bare),
+        withoutRowid: kind === 'table' && sqlIsWithoutRowid(row.sql || ''),
       });
     }
   } catch (err) {
@@ -313,7 +338,8 @@ function ensureSchema() {
   for (const name of nonTableTables) {
     const obj = knownObjects.get(name);
     console.error('[db] ' + name + ' adalah '
-      + (obj.kind === 'view' ? 'VIEW' : 'VIRTUAL TABLE')
+      + (obj.kind === 'view' ? 'VIEW'
+        : obj.kind === 'index' ? 'INDEX' : 'VIRTUAL TABLE')
       + ', bukan tabel biasa; migrasi kolom, karantina referensi, dan '
       + 'tulisan handler ke ' + name + ' akan gagal/dilewati. Objek '
       + 'tidak dihapus/diubah otomatis — bangun ulang skema ' + name
@@ -326,14 +352,49 @@ function ensureSchema() {
       + 'bangun ulang skema ' + name + ' sebagai tabel biasa secara '
       + 'manual bila handler gagal menulis ke tabel ini.');
   }
+  // Create missing tables one by one, skipping namespace-blocked
+  // names. A failure (e.g. an FK referencing an index-named
+  // parent) is logged and that table is treated as non-table for
+  // the rest of the boot instead of crashing it.
+  for (const [name, sql] of CREATE_TABLES) {
+    if (nonTableTables.has(name)) continue;
+    try {
+      db.exec(sql);
+    } catch (err) {
+      nonTableTables.add(name);
+      console.error('[db] Gagal membuat tabel ' + name + ': '
+        + (err && err.message ? err.message : String(err))
+        + '. Tabel itu tidak tersedia boot ini; fitur terkait bisa '
+        + 'gagal sampai skema diperbaiki manual. Objek yang sudah '
+        + 'ada tidak dihapus/diubah otomatis.');
+    }
+  }
+  for (const name of KNOWN_TABLES) {
+    if (name === 'youtube_templates') continue; // created below
+    if (nonTableTables.has(name)) continue;
+    const exists = db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? COLLATE NOCASE")
+      .get(name);
+    if (!exists) {
+      nonTableTables.add(name);
+      console.error('[db] Tabel ' + name + ' tidak ada dan tidak bisa '
+        + 'dibuat boot ini; migrasi/tulisan ke tabel itu dilewati dan '
+        + 'fitur terkait bisa gagal sampai skema diperbaiki manual.');
+    }
+  }
   const actualTableName = (table) => {
     const obj = knownObjects.get(table);
-    if (obj) return obj.name;
+    if (obj && obj.kind === 'table') return obj.name;
     const row = db.prepare(
       "SELECT name FROM sqlite_master WHERE type='table' AND name=? COLLATE NOCASE")
       .get(table);
     return row ? row.name : table;
   };
+  // Canonicalize case-variant table/column names of known tables
+  // (Playlists/Type): SQLite resolves them case-insensitively but
+  // row keys keep declared case. Unknown tables are left alone.
+  // table_xinfo (not table_info) so GENERATED columns are seen.
+  // A case-only table rename goes through a temporary name.
   try {
     const tables = db.prepare(
       "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
@@ -385,6 +446,16 @@ function ensureSchema() {
   if (!nonTableTables.has('settings') && db.prepare('PRAGMA table_xinfo(settings)').all().some((c) => String(c.name).toLowerCase() === 'key')) {
     try {
       db.prepare("DELETE FROM settings WHERE key IN ('ai_provider', 'ai_base_url', 'ai_api_key', 'ai_model')").run();
+      // Round 16: a BEFORE DELETE trigger RAISE(IGNORE) makes the
+      // DELETE a silent no-op; the stored API key would survive
+      // while boot claimed cleanup. Verify and log honestly.
+      const left = db.prepare("SELECT COUNT(*) AS c FROM settings WHERE key IN ('ai_provider', 'ai_base_url', 'ai_api_key', 'ai_model')").get().c;
+      if (left > 0) {
+        console.error('[db] Pembersihan pengaturan AI lama di settings '
+          + 'tidak tuntas: ' + left + ' baris masih ada sesudah DELETE '
+          + '(mungkin diabaikan trigger RAISE(IGNORE)), termasuk '
+          + 'kemungkinan API key lama. Hapus manual dari tabel settings.');
+      }
     } catch (err) {
       console.error('[db] Pembersihan pengaturan AI lama di settings gagal: '
         + (err && err.message ? err.message : String(err)));
@@ -472,10 +543,29 @@ function ensureSchema() {
     const idCol = tableXinfo(table)
       .find((c) => String(c.name).toLowerCase() === 'id');
     if (idCol && !idCol.pk) {
+      const idxName = 'idx_' + table + '_id_unique';
       try {
         db.exec('CREATE UNIQUE INDEX IF NOT EXISTS '
-          + quoteIdent('idx_' + table + '_id_unique')
+          + quoteIdent(idxName)
           + ' ON ' + quoteIdent(table) + ' (id)');
+        // Round 16: IF NOT EXISTS is a silent no-op when the name
+        // is already taken by an index on another table/column;
+        // verify the index that exists is really unique on this
+        // table's id before assuming FK parentage works.
+        const idx = db.prepare('PRAGMA index_list('
+          + quoteIdent(table) + ')').all()
+          .find((r) => String(r.name).toLowerCase() === idxName);
+        const idxCols = idx ? db.prepare('PRAGMA index_info('
+          + quoteIdent(idx.name) + ')').all()
+          .map((r) => String(r.name).toLowerCase()) : [];
+        if (!idx || !idx.unique || idxCols.length !== 1
+          || idxCols[0] !== 'id') {
+          console.error('[db] Unique index id tabel ' + table
+            + ' tidak terpasang (nama ' + idxName + ' mungkin sudah '
+            + 'dipakai index lain); id duplikat bisa masuk dan '
+            + 'referensi FK ke tabel ini bisa gagal "foreign key '
+            + 'mismatch" sampai skema diperbaiki manual.');
+        }
       } catch (err) {
         console.error('[db] Gagal membuat unique index id tabel ' + table
           + ' (id duplikat?): ' + (err && err.message ? err.message : String(err))
@@ -491,17 +581,37 @@ function ensureSchema() {
         + 'jadi id baris lama tetap NULL dan insert baru tidak mendapat '
         + 'id otomatis — skema tabel ini perlu dibangun ulang manual.');
     } else if (addedId) {
+      // Round 16: a BEFORE UPDATE trigger RAISE(IGNORE) makes the
+      // backfill UPDATE a silent no-op; verify by recounting NULL
+      // ids and log honestly how many rows were actually filled.
+      let before = null;
+      let after = null;
       try {
-        db.exec('UPDATE ' + quoteIdent(table)
-          + ' SET id=rowid WHERE id IS NULL');
+        before = db.prepare('SELECT COUNT(*) AS c FROM '
+          + quoteIdent(table) + ' WHERE id IS NULL').get().c;
+        db.prepare('UPDATE ' + quoteIdent(table)
+          + ' SET id=rowid WHERE id IS NULL').run();
+        after = db.prepare('SELECT COUNT(*) AS c FROM '
+          + quoteIdent(table) + ' WHERE id IS NULL').get().c;
       } catch (err) {
         console.error('[db] Gagal mengisi id tabel ' + table + ' dari rowid: '
           + (err && err.message ? err.message : String(err)));
       }
-      console.error('[db] Tabel ' + table + ' tidak punya kolom id; '
-        + 'kolom id ditambahkan dan diisi dari rowid agar query tidak '
-        + 'gagal, tetapi insert baru tidak mendapat id otomatis — '
-        + 'skema tabel ini perlu dibangun ulang manual.');
+      if (after !== null && after > 0) {
+        console.error('[db] Tabel ' + table + ' tidak punya kolom id; '
+          + 'kolom id ditambahkan tetapi backfill dari rowid hanya '
+          + 'mengisi ' + (before - after) + ' dari ' + before + ' baris; '
+          + after + ' baris id-nya tetap NULL (UPDATE mungkin '
+          + 'diabaikan trigger RAISE(IGNORE)) dan tidak bisa '
+          + 'dirujuk/diubah lewat panel. Insert baru juga tidak '
+          + 'mendapat id otomatis — skema tabel ini perlu dibangun '
+          + 'ulang manual.');
+      } else {
+        console.error('[db] Tabel ' + table + ' tidak punya kolom id; '
+          + 'kolom id ditambahkan dan diisi dari rowid agar query tidak '
+          + 'gagal, tetapi insert baru tidak mendapat id otomatis — '
+          + 'skema tabel ini perlu dibangun ulang manual.');
+      }
     }
     try {
       const nullIds = db.prepare('SELECT COUNT(*) AS c FROM '
@@ -592,7 +702,22 @@ function ensureSchema() {
         + (err && err.message ? err.message : String(err)));
     }
   } else {
-    try { db.exec("UPDATE videos SET status='uploaded' WHERE status='transcoding'"); } catch (_) {}
+    try {
+      db.exec("UPDATE videos SET status='uploaded' WHERE status='transcoding'");
+      // Round 16: RAISE(IGNORE) trigger = silent no-op; verify.
+      const stuck = db.prepare(
+        "SELECT COUNT(*) AS c FROM videos WHERE status='transcoding'").get().c;
+      if (stuck > 0) {
+        console.error('[db] Reset status transcoding videos tidak '
+          + 'tuntas: ' + stuck + ' baris masih berstatus transcoding '
+          + 'sesudah UPDATE (mungkin diabaikan trigger '
+          + 'RAISE(IGNORE)) dan dibiarkan apa adanya — perbaiki '
+          + 'skema videos manual.');
+      }
+    } catch (err) {
+      console.error('[db] Reset status transcoding videos gagal: '
+        + (err && err.message ? err.message : String(err)));
+    }
   }
 
   // Playlist migrations.
@@ -627,10 +752,25 @@ function ensureSchema() {
       + 'membaca type akan gagal sampai skema dibangun ulang manual.');
   } else if (!pcols.includes('type')) {
     try {
+      let stranded = 0;
       db.transaction(() => {
+        const total = db.prepare('SELECT COUNT(*) AS c FROM playlists').get().c;
         db.exec(`ALTER TABLE playlists ADD COLUMN type TEXT NOT NULL DEFAULT 'video'`);
         db.exec(`UPDATE playlists SET type=''`);
+        // Round 16: RAISE(IGNORE) trigger = silent no-op; rows left
+        // at the 'video' default are invisible to inference.
+        const marked = db.prepare(
+          "SELECT COUNT(*) AS c FROM playlists WHERE type=''").get().c;
+        stranded = total - marked;
       })();
+      if (stranded > 0) {
+        console.error('[db] Penandaan baris lama playlists untuk inferensi '
+          + 'tipe tidak tuntas: ' + stranded + ' baris tetap type '
+          + "'video' sesudah UPDATE (mungkin diabaikan trigger "
+          + 'RAISE(IGNORE)), jadi inferensi tipe tidak akan melihat '
+          + 'baris itu dan isinya bisa tersembunyi dari panel sampai '
+          + 'type-nya diperbaiki manual.');
+      }
     } catch (err) {
       // e.g. a BEFORE UPDATE trigger RAISE(ABORT) on a type-less
       // table: boot still fails (the '' marking must not be skipped
@@ -656,10 +796,25 @@ function ensureSchema() {
       + 'membaca type akan gagal sampai skema dibangun ulang manual.');
   } else if (!fcols.includes('type')) {
     try {
+      let stranded = 0;
       db.transaction(() => {
+        const total = db.prepare('SELECT COUNT(*) AS c FROM folders').get().c;
         db.exec(`ALTER TABLE folders ADD COLUMN type TEXT NOT NULL DEFAULT 'video'`);
         db.exec(`UPDATE folders SET type=''`);
+        // Round 16: RAISE(IGNORE) trigger = silent no-op; rows left
+        // at the 'video' default are invisible to inference.
+        const marked = db.prepare(
+          "SELECT COUNT(*) AS c FROM folders WHERE type=''").get().c;
+        stranded = total - marked;
       })();
+      if (stranded > 0) {
+        console.error('[db] Penandaan baris lama folders untuk inferensi '
+          + 'tipe tidak tuntas: ' + stranded + ' baris tetap type '
+          + "'video' sesudah UPDATE (mungkin diabaikan trigger "
+          + 'RAISE(IGNORE)), jadi inferensi tipe tidak akan melihat '
+          + 'baris itu dan isinya bisa tersembunyi dari panel sampai '
+          + 'type-nya diperbaiki manual.');
+      }
     } catch (err) {
       console.error('[db] Migrasi kolom type tabel folders '
         + '(ALTER + penandaan baris lama) gagal: '
@@ -739,7 +894,13 @@ function ensureSchema() {
   // DROP COLUMN butuh SQLite >= 3.35; bila gagal, kolom yatim dibiarkan
   // saja — tidak ada kode yang membacanya, jadi tidak crash.
   if (acols.includes('ai_analysis') && !nonTableTables.has('audio_tracks')) {
-    try { db.exec('ALTER TABLE audio_tracks DROP COLUMN ai_analysis'); } catch (_) {}
+    try {
+      db.exec('ALTER TABLE audio_tracks DROP COLUMN ai_analysis');
+    } catch (err) {
+      console.error('[db] Kolom lama audio_tracks.ai_analysis tidak '
+        + 'bisa dibuang: ' + (err && err.message ? err.message : String(err))
+        + '. Kolom yatim itu dibiarkan; tidak ada kode yang membacanya.');
+    }
   }
   adda('prior_status', 'TEXT', 'NULL');       // pre-job status while analyzing/normalizing, restored on crash reconcile
 
@@ -857,7 +1018,10 @@ function ensureSchema() {
   addyup('template_id', 'INTEGER', 'NULL');
   addyup('resumable_session_enc', 'TEXT', 'NULL');
 
-  db.exec(`CREATE TABLE IF NOT EXISTS youtube_templates (
+  // Round 16: same namespace guard as the main CREATE TABLEs.
+  if (!nonTableTables.has('youtube_templates')) {
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS youtube_templates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     description TEXT,
@@ -867,6 +1031,14 @@ function ensureSchema() {
     is_ai_content INTEGER DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`);
+    } catch (err) {
+      nonTableTables.add('youtube_templates');
+      console.error('[db] Gagal membuat tabel youtube_templates: '
+        + (err && err.message ? err.message : String(err))
+        + '. Fitur template YouTube bisa gagal sampai skema '
+        + 'diperbaiki manual; objek yang ada tidak diubah otomatis.');
+    }
+  }
   // Round 15: base-column guards for the remaining known tables a
   // handler reads (youtube_templates, stream_history, settings).
   // A bare id-only table of any of these booted clean and then
@@ -947,6 +1119,20 @@ function ensureSchema() {
         WHERE audio_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM audio_tracks
           WHERE audio_tracks.id = streams.audio_id)`).run();
+      // Round 16: RAISE(IGNORE) trigger = silent no-op; verify.
+      // The orphan guard below still protects audio_tracks ids,
+      // but do not claim the cleanup itself happened.
+      const left = db.prepare(`SELECT COUNT(*) AS c FROM streams
+        WHERE audio_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM audio_tracks
+          WHERE audio_tracks.id = streams.audio_id)`).get().c;
+      if (left > 0) {
+        console.error('[db] Pembersihan streams.audio_id yatim tidak '
+          + 'tuntas: ' + left + ' referensi audio yatim masih ada '
+          + 'sesudah UPDATE (mungkin diabaikan trigger '
+          + 'RAISE(IGNORE)) dan dibiarkan apa adanya — perbaiki '
+          + 'skema streams manual.');
+      }
     } catch (err) {
       console.error('[db] Pembersihan streams.audio_id yatim gagal: '
         + (err && err.message ? err.message : String(err)));
@@ -1033,7 +1219,18 @@ function ensureSchema() {
     if (nonTableTables.has('folders')) {
       console.error('[db] Inferensi tipe folder lama dilewati: folders '
         + 'bukan tabel biasa, UPDATE type tidak bisa dilakukan.');
-    } else if (!generatedTypeBlocks('folders')) inferLegacyFolderTypes();
+    } else if (!generatedTypeBlocks('folders')) {
+      inferLegacyFolderTypes();
+      // Round 16: RAISE(IGNORE) trigger = silent no-op; verify.
+      const left = db.prepare(
+        "SELECT COUNT(*) AS c FROM folders WHERE type='' OR type IS NULL").get().c;
+      if (left > 0) {
+        console.error('[db] Inferensi tipe folder lama tidak tuntas: '
+          + left + ' folder masih type kosong sesudah UPDATE '
+          + '(mungkin diabaikan trigger RAISE(IGNORE)) dan tetap '
+          + 'tidak terlihat handler sampai skema diperbaiki manual.');
+      }
+    }
   } catch (err) {
     console.error('[db] Inferensi tipe folder lama gagal; folder type \'\'/NULL '
       + 'dibiarkan dan dicoba lagi boot berikutnya: '
@@ -1066,7 +1263,17 @@ function ensureSchema() {
     if (nonTableTables.has('playlists')) {
       console.error('[db] Inferensi tipe playlist lama dilewati: playlists '
         + 'bukan tabel biasa, UPDATE type tidak bisa dilakukan.');
-    } else if (!generatedTypeBlocks('playlists')) inferLegacyPlaylistTypes();
+    } else if (!generatedTypeBlocks('playlists')) {
+      inferLegacyPlaylistTypes();
+      const left = db.prepare(
+        "SELECT COUNT(*) AS c FROM playlists WHERE type='' OR type IS NULL").get().c;
+      if (left > 0) {
+        console.error('[db] Inferensi tipe playlist lama tidak tuntas: '
+          + left + ' playlist masih type kosong sesudah UPDATE '
+          + '(mungkin diabaikan trigger RAISE(IGNORE)) dan tetap '
+          + 'tidak terlihat handler sampai skema diperbaiki manual.');
+      }
+    }
   } catch (err) {
     console.error('[db] Inferensi tipe playlist lama gagal; playlist type \'\'/NULL '
       + 'dibiarkan dan dicoba lagi boot berikutnya: '
@@ -1092,8 +1299,8 @@ function ensureSchema() {
   //     impossible and nothing is logged or changed).
   //   - Non-AUTOINCREMENT target (hand-built schema): there is no
   //     sequence to advance and a freed max id CAN be reused, so
-  //     quarantine the orphans by negating the reference
-  //     (playlist_id=1 -> -1; ids handed out are always positive).
+  //     quarantine the orphans below the allocation floor
+  //     (round 16: negative/zero orphans included; see below).
   //     Rows and contents are preserved and the move is logged.
   //   - Extreme orphan ids (above 2^53-1, up to int64 max) are
   //     quarantined by negation even on AUTOINCREMENT targets:
@@ -1127,7 +1334,14 @@ function ensureSchema() {
     // or -- AUTOINCREMENT comment is not AUTOINCREMENT.
     const sql = stripSqlComments((row && row.sql) || '');
     const open = sql.indexOf('(');
-    const close = sql.lastIndexOf(')');
+    // Matching close paren, ignoring parens inside literals.
+    const blanked = blankSqlQuoted(sql);
+    let close = -1;
+    let depth0 = 0;
+    for (let i = open; i >= 0 && i < blanked.length; i++) {
+      if (blanked[i] === '(') depth0++;
+      else if (blanked[i] === ')') { depth0--; if (depth0 === 0) { close = i; break; } }
+    }
     if (open < 0 || close <= open) return false;
     const body = sql.slice(open + 1, close);
     // Split into top-level column/constraint segments.
@@ -1158,8 +1372,10 @@ function ensureSchema() {
         || /^\s*\[([^\]]+)\]\s/.exec(segment)
         || /^\s*`([^`]+)`\s/.exec(segment);
       if (!m || m[1].toLowerCase() !== 'id') continue;
-      // Strip string literals so DEFAULT 'AUTOINCREMENT' cannot match.
-      const bare = segment.replace(/'([^']|'')*'/g, "''");
+      // Blank string literals and quoted identifiers so
+      // DEFAULT 'AUTOINCREMENT' or a column named "autoincrement"
+      // cannot match (round 16).
+      const bare = blankSqlQuoted(segment);
       return /\bPRIMARY\s+KEY\b[^]*\bAUTOINCREMENT\b/i.test(bare);
     }
     return false;
@@ -1196,7 +1412,25 @@ function ensureSchema() {
       + 'THEN CAST(seq AS REAL) END AS num '
       + 'FROM sqlite_sequence WHERE name=? COLLATE NOCASE ORDER BY rowid')
       .all(target);
-    if (!rows.length) return false;
+    if (!rows.length) {
+      // Round 16: no sequence row + only negative real ids means
+      // the next AUTOINCREMENT insert allocates max(id)+1, still
+      // negative, and can inherit a negative/zero orphan. Floor
+      // the sequence at 0 (or past the orphan max) so new ids are
+      // always positive. Healthy tables (max id >= 0) untouched.
+      const realMax0 = maxRealId(target);
+      if (realMax0 >= 0) return false;
+      const orphanPart0 = orphanMax > 0 && orphanMax <= SAFE_SEQ_MAX
+        ? Math.floor(orphanMax) : 0;
+      db.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, CAST(? AS INTEGER))')
+        .run(actual, orphanPart0);
+      console.error('[db] sqlite_sequence ' + target + ' tidak ada '
+        + 'padahal id nyata terbesar negatif (' + realMax0 + '); '
+        + 'sequence dibuat di ' + orphanPart0 + ' agar insert '
+        + target + ' berikutnya mendapat id positif dan tidak '
+        + 'mewarisi referensi yatim negatif/nol.');
+      return true;
+    }
     const poisoned = rows.length > 1 || rows.some((r) =>
       r.name !== actual || r.ty !== 'integer'
       || Number(r.seq) < 0 || Number(r.seq) > SAFE_SEQ_MAX);
@@ -1219,6 +1453,21 @@ function ensureSchema() {
         db.prepare('DELETE FROM sqlite_sequence WHERE rowid=?').run(extra.rowid);
       }
     })();
+    // Round 16: verify the repair actually landed before
+    // claiming it (no trigger can exist on sqlite_sequence, but
+    // never claim success on absence of an error alone).
+    const verify = db.prepare(
+      'SELECT name, seq, typeof(seq) AS ty FROM sqlite_sequence WHERE name=? COLLATE NOCASE')
+      .all(target);
+    if (verify.length !== 1 || verify[0].name !== actual
+      || verify[0].ty !== 'integer' || Number(verify[0].seq) !== repaired) {
+      console.error('[db] Perbaikan sqlite_sequence ' + target
+        + ' TIDAK terverifikasi (isi sekarang: '
+        + verify.map((r) => r.name + '=' + String(r.seq) + ' ' + r.ty).join(', ')
+        + '); insert ' + target + ' berikutnya bisa gagal atau '
+        + 'memakai ulang id yatim sampai diperbaiki manual.');
+      return false;
+    }
     console.error('[db] sqlite_sequence ' + target + ' rusak ('
       + rows.map((r) => r.name + '=' + String(r.seq) + ' ' + r.ty).join(', ')
       + '); diperbaiki menjadi ' + repaired
@@ -1332,53 +1581,286 @@ function ensureSchema() {
       db.pragma('foreign_keys = OFF');
       try { return fn(); } finally { db.pragma('foreign_keys = ON'); }
     };
-    // Round 15: quarantine runs per reference column, so a CHECK
-    // constraint or BEFORE UPDATE trigger blocking one column no
-    // longer rolls back the others behind a generic log. A blocked
-    // column is logged explicitly with the inheritance risk and
-    // the failed path; no safe alternative exists that preserves
-    // the data (negation is the only rewrite that keeps the
-    // original id recoverable — NULLing would erase it), so the
-    // rows stay and the operator is told to fix the schema.
-    const quarantine = (extraWhereFn, extraParams) => {
+    // Round 16: orphan values at or below zero can be inherited
+    // too. A non-AUTOINCREMENT INTEGER PRIMARY KEY allocates
+    // max(id)+1: with only id=-5 present the next row gets -4,
+    // then -3, ... through 0 and up. The old guard only looked
+    // at refs > 0 and quarantined by negation, so an orphan at
+    // -4 (or a quarantined -5 with max id -10) was inherited by
+    // a later insert while the log claimed safety. Allocation
+    // only ever climbs from max(id)+1 (or restarts at 1 when the
+    // table is empty), so an orphan value Q is unreachable iff
+    // Q < 0 and Q < min(real id) (or the table has no numeric
+    // ids): reaching Q would require a remaining max of Q-1,
+    // below every real id, and new rows are allocated above the
+    // old max or from 1. Unsafe orphans (positive, zero, or
+    // negative at/above min(real id)) are quarantined below
+    // that floor: positives by negation when that already lands
+    // below the floor (the historic -ref mapping), otherwise
+    // shifted further down; non-positives shifted below the
+    // floor (and below the positive quarantine range, so the
+    // mapping stays injective and recoverable from the logged
+    // shift). Already-safe negative orphans (including previous
+    // quarantines) are left exactly as stored.
+    const INT64_MIN = -9223372036854775808n;
+    const integerRef = (column) => refValue(column)
+      + ' = CAST(' + refValue(column) + ' AS INTEGER)';
+    const minRealRow = db.prepare('SELECT MIN(CAST(id AS INTEGER)) AS m FROM '
+      + quoteIdent(target)
+      + " WHERE typeof(id) IN ('integer','real')"
+      + ' AND id = CAST(id AS INTEGER)').safeIntegers(true).get();
+    const minRealId = minRealRow && minRealRow.m !== null
+      ? BigInt(minRealRow.m) : null;
+    const maxRealRow = db.prepare('SELECT MAX(CAST(id AS INTEGER)) AS m FROM '
+      + quoteIdent(target)
+      + " WHERE typeof(id) IN ('integer','real')"
+      + ' AND id = CAST(id AS INTEGER)').safeIntegers(true).get();
+    const maxRealIdBig = maxRealRow && maxRealRow.m !== null
+      ? BigInt(maxRealRow.m) : null;
+    // Params for unsafeWhere: [minRealId] when it exists.
+    const unsafeWhere = (table, column) => numericRef(column)
+      + ' AND ' + integerRef(column) + ' AND ' + notExists(table, column)
+      + ' AND NOT (' + refValue(column) + ' < 0'
+      + (minRealId !== null
+        ? ' AND ' + refValue(column) + ' < ?' : '') + ')';
+    const unsafeParams = minRealId !== null ? [minRealId] : [];
+    const safeOrphanWhere = (table, column) => numericRef(column)
+      + ' AND ' + integerRef(column) + ' AND ' + notExists(table, column)
+      + ' AND ' + refValue(column) + ' < 0'
+      + (minRealId !== null
+        ? ' AND ' + refValue(column) + ' < ?' : '');
+    const unsafeStats = () => {
+      let rows = 0;
+      const sources = [];
+      const samples = [];
+      let min = null;
+      let max = null;
+      let minPos = null;
+      let maxPos = null;
+      let minNonPos = null;
+      let maxNonPos = null;
+      let safeMin = null;
+      for (const [table, column] of usableRefs) {
+        const agg = db.prepare('SELECT COUNT(*) AS c, MIN(CAST('
+          + refValue(column) + ' AS INTEGER)) AS mn, MAX(CAST('
+          + refValue(column) + ' AS INTEGER)) AS mx FROM '
+          + quoteIdent(table) + ' WHERE ' + unsafeWhere(table, column))
+          .safeIntegers(true).get(...unsafeParams);
+        if (Number(agg.c) > 0) {
+          sources.push(table + '.' + column);
+          rows += Number(agg.c);
+          const mn = BigInt(agg.mn);
+          const mx = BigInt(agg.mx);
+          if (min === null || mn < min) min = mn;
+          if (max === null || mx > max) max = mx;
+          const pos = db.prepare('SELECT MIN(CAST(' + refValue(column)
+            + ' AS INTEGER)) AS mn, MAX(CAST(' + refValue(column)
+            + ' AS INTEGER)) AS mx FROM ' + quoteIdent(table)
+            + ' WHERE ' + unsafeWhere(table, column)
+            + ' AND ' + refValue(column) + ' > 0')
+            .safeIntegers(true).get(...unsafeParams);
+          if (pos.mn !== null) {
+            if (minPos === null || BigInt(pos.mn) < minPos) minPos = BigInt(pos.mn);
+            if (maxPos === null || BigInt(pos.mx) > maxPos) maxPos = BigInt(pos.mx);
+          }
+          const nonPos = db.prepare('SELECT MIN(CAST(' + refValue(column)
+            + ' AS INTEGER)) AS mn, MAX(CAST(' + refValue(column)
+            + ' AS INTEGER)) AS mx FROM ' + quoteIdent(table)
+            + ' WHERE ' + unsafeWhere(table, column)
+            + ' AND ' + refValue(column) + ' <= 0')
+            .safeIntegers(true).get(...unsafeParams);
+          if (nonPos.mn !== null) {
+            if (minNonPos === null || BigInt(nonPos.mn) < minNonPos) minNonPos = BigInt(nonPos.mn);
+            if (maxNonPos === null || BigInt(nonPos.mx) > maxNonPos) maxNonPos = BigInt(nonPos.mx);
+          }
+          if (samples.length < 10) {
+            const sampleRows = db.prepare('SELECT DISTINCT CAST('
+              + refValue(column) + ' AS INTEGER) AS ref FROM '
+              + quoteIdent(table) + ' WHERE ' + unsafeWhere(table, column)
+              + ' ORDER BY CAST(' + refValue(column)
+              + ' AS INTEGER) LIMIT ' + (10 - samples.length))
+              .all(...unsafeParams);
+            for (const r of sampleRows) samples.push(r.ref);
+          }
+        }
+        const safe = db.prepare('SELECT MIN(CAST(' + refValue(column)
+          + ' AS INTEGER)) AS mn FROM ' + quoteIdent(table)
+          + ' WHERE ' + safeOrphanWhere(table, column))
+          .safeIntegers(true).get(...unsafeParams);
+        if (safe.mn !== null
+          && (safeMin === null || BigInt(safe.mn) < safeMin)) {
+          safeMin = BigInt(safe.mn);
+        }
+      }
+      return {
+        rows, sources, samples, min, max,
+        minPos, maxPos, minNonPos, maxNonPos, safeMin,
+      };
+    };
+    const describeUnsafe = (st) => 'Referensi yatim ' + st.sources.join(', ')
+      + ' (' + st.rows + ' baris, contoh id: ' + st.samples.join(', ')
+      + (st.rows > st.samples.length ? ', ...' : '') + ') menunjuk id '
+      + 'yang tidak ada di tabel ' + target;
+    // Round 15/16: quarantine runs per reference column, and the
+    // result is VERIFIED by recounting what is still unsafe
+    // afterwards. A BEFORE UPDATE trigger RAISE(IGNORE) makes an
+    // UPDATE a silent no-op (changes=0, no error); the old code
+    // counted it as done and never logged the inheritance risk.
+    // A blocked/ignored column is logged explicitly with the
+    // failed path; no safe alternative exists that preserves
+    // the data, so the rows stay and the operator is told.
+    const runQuarantineColumn = (table, column, countBefore,
+      recount, apply) => {
+      if (isGeneratedCol(table, column) || nonTableTables.has(table)) {
+        console.error('[db] Karantina referensi yatim ' + table + '.'
+          + column + ' tidak bisa dilakukan: kolom '
+          + (nonTableTables.has(table)
+            ? 'berada di ' + table + ' yang bukan tabel biasa'
+            : 'adalah GENERATED')
+          + ' (' + countBefore + ' baris tetap menunjuk id yang tidak ada '
+          + 'di ' + target + '). Baris ' + target + ' baru BISA '
+          + 'mewarisi referensi yatim itu sampai skema diperbaiki '
+          + 'manual; data tidak dihapus.');
+        return { moved: 0, pending: countBefore };
+      }
+      let failure = null;
+      try {
+        withFkOff(apply);
+      } catch (err) {
+        failure = err;
+      }
+      let remaining;
+      try {
+        remaining = recount();
+      } catch (_) {
+        remaining = countBefore;
+      }
+      const moved = Math.max(0, countBefore - remaining);
+      if (remaining > 0) {
+        console.error('[db] Karantina referensi yatim ' + table + '.'
+          + column + (failure ? ' GAGAL' : ' TIDAK tuntas') + ': '
+          + remaining + ' dari '
+          + countBefore + ' baris masih menunjuk id yang tidak ada di '
+          + target + ' sesudah UPDATE karantina'
+          + (failure
+            ? ' yang GAGAL (' + (failure.message
+              ? failure.message : String(failure)) + ')'
+            : ' (UPDATE mungkin diabaikan trigger RAISE(IGNORE))')
+          + '. Jalur karantina terhalang (mis. CHECK/trigger) dan '
+          + 'tidak ada karantina alternatif aman tanpa menghapus '
+          + 'data, jadi referensi yatim itu tetap ada dan baris '
+          + target + ' baru BISA mewarisinya sampai skema diperbaiki '
+          + 'manual.');
+      }
+      return { moved, pending: remaining };
+    };
+    // AUTOINCREMENT extreme-id quarantine (negation), verified.
+    const quarantineExtreme = () => {
+      let moved = 0;
+      let pending = 0;
+      for (const [table, column] of usableRefs) {
+        const where = orphanWhere(table, column)
+          + ' AND ' + refValue(column) + ' > ?';
+        const count = db.prepare('SELECT COUNT(*) AS c FROM '
+          + quoteIdent(table) + ' WHERE ' + where).get(SAFE_SEQ_MAX).c;
+        if (!count) continue;
+        const r = runQuarantineColumn(table, column, count,
+          () => db.prepare('SELECT COUNT(*) AS c FROM '
+            + quoteIdent(table) + ' WHERE ' + where).get(SAFE_SEQ_MAX).c,
+          () => db.prepare('UPDATE ' + quoteIdent(table)
+            + ' SET ' + column + ' = -CAST(' + refValue(column)
+            + ' AS INTEGER) WHERE ' + where).run(SAFE_SEQ_MAX));
+        moved += r.moved;
+        pending += r.pending;
+      }
+      return { moved, pending };
+    };
+    // Non-AUTOINCREMENT quarantine below the allocation floor.
+    const quarantineUnsafe = (st) => {
+      // Ceiling for quarantined values: below 0, below every real
+      // id, and below every already-safe orphan (no collisions).
+      let ceiling = -1n;
+      if (minRealId !== null && minRealId - 1n < ceiling) {
+        ceiling = minRealId - 1n;
+      }
+      if (st.safeMin !== null && st.safeMin - 1n < ceiling) {
+        ceiling = st.safeMin - 1n;
+      }
+      // Positives: Q = -ref - kPos (kPos=0 when plain negation
+      // already lands at/below the ceiling).
+      let kPos = 0n;
+      let posCeiling = null;
+      let posFloor = null;
+      if (st.minPos !== null) {
+        if (-st.minPos > ceiling) kPos = -st.minPos - ceiling;
+        posCeiling = -st.minPos - kPos;
+        posFloor = -st.maxPos - kPos;
+      }
+      // Non-positives: Q = ref - shiftNon, placed below the
+      // positive quarantine range so ranges never collide.
+      let shiftNon = 0n;
+      let nonCeiling = ceiling;
+      if (posFloor !== null && posFloor - 1n < nonCeiling) {
+        nonCeiling = posFloor - 1n;
+      }
+      let nonFloor = null;
+      if (st.maxNonPos !== null) {
+        shiftNon = st.maxNonPos - nonCeiling;
+        nonFloor = st.minNonPos - shiftNon;
+      }
+      const posFits = posFloor === null || posFloor > INT64_MIN;
+      const nonFits = nonFloor === null || nonFloor > INT64_MIN;
+      if (!posFits || !nonFits) {
+        // No room below the floor for the full range (real ids
+        // already reach near int64 min). Quarantine only the
+        // subset whose negation/shift still lands safely, and
+        // log the rest as an explicit inheritance risk instead
+        // of claiming safety.
+        console.error('[db] Ruang karantina di bawah id terkecil '
+          + target + ' tidak cukup untuk seluruh rentang referensi '
+          + 'yatim (id nyata sudah mendekati batas int64); hanya '
+          + 'sebagian yang bisa dikarantina aman dan sisanya '
+          + 'dinyatakan berisiko di bawah. Data tidak dihapus.');
+      }
       let moved = 0;
       let pending = 0;
       for (const [table, column] of usableRefs) {
         const count = db.prepare('SELECT COUNT(*) AS c FROM '
-          + quoteIdent(table) + ' WHERE ' + orphanWhere(table, column)
-          + extraWhereFn(column)).get(...extraParams).c;
+          + quoteIdent(table) + ' WHERE ' + unsafeWhere(table, column))
+          .get(...unsafeParams).c;
         if (!count) continue;
-        if (isGeneratedCol(table, column) || nonTableTables.has(table)) {
-          pending += count;
-          console.error('[db] Karantina referensi yatim ' + table + '.'
-            + column + ' tidak bisa dilakukan: kolom '
-            + (nonTableTables.has(table)
-              ? 'berada di ' + table + ' yang bukan tabel biasa'
-              : 'adalah GENERATED')
-            + ' (' + count + ' baris tetap menunjuk id yang tidak ada '
-            + 'di ' + target + '). Baris ' + target + ' baru BISA '
-            + 'mewarisi referensi yatim itu sampai skema diperbaiki '
-            + 'manual; data tidak dihapus.');
-          continue;
-        }
-        try {
-          moved += withFkOff(() => db.prepare('UPDATE ' + quoteIdent(table)
-            + ' SET ' + column + ' = -' + refValue(column) + ' WHERE '
-            + orphanWhere(table, column) + extraWhereFn(column))
-            .run(...extraParams).changes);
-        } catch (err) {
-          pending += count;
-          console.error('[db] Karantina referensi yatim ' + table + '.'
-            + column + ' GAGAL (' + count + ' baris): '
-            + (err && err.message ? err.message : String(err))
-            + '. Jalur karantina ke id negatif terhalang (mis. CHECK/'
-            + 'trigger) dan tidak ada karantina alternatif aman tanpa '
-            + 'menghapus data, jadi referensi yatim itu tetap ada dan '
-            + 'baris ' + target + ' baru BISA mewarisinya sampai skema '
-            + 'diperbaiki manual.');
-        }
+        const r = runQuarantineColumn(table, column, count,
+          () => db.prepare('SELECT COUNT(*) AS c FROM '
+            + quoteIdent(table) + ' WHERE ' + unsafeWhere(table, column))
+            .get(...unsafeParams).c,
+          () => {
+            if (st.minPos !== null) {
+              // When the full positive range does not fit, only
+              // refs whose plain negation is already at/below
+              // the ceiling can move safely.
+              const extra = posFits ? '' : ' AND ' + refValue(column)
+                + ' >= ?';
+              // Placeholder order: SET shift, unsafeWhere, extra.
+              const params = [kPos, ...unsafeParams];
+              if (!posFits) params.push(-ceiling);
+              db.prepare('UPDATE ' + quoteIdent(table)
+                + ' SET ' + column + ' = -CAST(' + refValue(column)
+                + ' AS INTEGER) - ? WHERE ' + unsafeWhere(table, column)
+                + ' AND ' + refValue(column) + ' > 0' + extra)
+                .run(...params);
+            }
+            if (st.maxNonPos !== null && nonFits) {
+              db.prepare('UPDATE ' + quoteIdent(table)
+                + ' SET ' + column + ' = CAST(' + refValue(column)
+                + ' AS INTEGER) - ? WHERE ' + unsafeWhere(table, column)
+                + ' AND ' + refValue(column) + ' <= 0')
+                .run(shiftNon, ...unsafeParams);
+            }
+          });
+        moved += r.moved;
+        pending += r.pending;
       }
-      return { moved, pending };
+      return { moved, pending, kPos, shiftNon, ceiling };
     };
     const describe = (st) => 'Referensi yatim ' + st.sources.join(', ')
       + ' (' + st.rows + ' baris, contoh id: ' + st.samples.join(', ')
@@ -1387,29 +1869,53 @@ function ensureSchema() {
 
     logJunkRefs();
     let st = stats();
-    if (!st.rows) {
-      // Round 15: poisoned sequence is repaired even with no orphans.
-      sanitizeSequence(target, 0);
-      return;
-    }
     if (!hasAutoincrementId(target)) {
-      const result = quarantine(() => '', []);
-      console.error('[db] ' + describe(st) + ' (tanpa AUTOINCREMENT); '
-        + result.moved + ' referensi yatim dikarantina ke id negatif '
-        + 'agar baris ' + target + ' baru tidak mewarisinya.'
+      const ust = unsafeStats();
+      if (!ust.rows) return;
+      const result = quarantineUnsafe(ust);
+      console.error('[db] ' + describeUnsafe(ust)
+        + ' (tanpa AUTOINCREMENT); ' + result.moved
+        + ' referensi yatim dikarantina ke id negatif di bawah id '
+        + 'terkecil ' + target + ' (' + result.ceiling
+        + ' ke bawah) agar alokasi id baru yang selalu naik dari '
+        + 'max(id)+1 tidak pernah mencapainya'
+        + (result.kPos > 0n
+          ? ' (positif: nilai asal = -nilai karantina - '
+            + result.kPos + ')'
+          : '')
+        + (result.shiftNon !== 0n
+          ? ' (nol/negatif: nilai asal = nilai karantina + '
+            + result.shiftNon + ')'
+          : '')
+        + '.'
         + (result.pending
           ? ' ' + result.pending + ' referensi TIDAK bisa dikarantina '
-            + '(lihat log di atas) dan tetap berisiko terwarisi.'
+            + '(lihat log di atas) dan tetap berisiko terwarisi baris '
+            + target + ' baru.'
+          : '')
+        + (maxRealIdBig !== null
+          && maxRealIdBig >= 9223372036854775807n
+          ? ' Perhatian: id terbesar ' + target + ' adalah int64 max, '
+            + 'jadi alokasi id berikutnya acak dan secara teori bisa '
+            + 'mengenai nilai karantina; skema perlu dibangun ulang '
+            + 'manual.'
           : '')
         + ' Data yatim tidak dihapus.');
+      return;
+    }
+    if (!st.rows) {
+      // Round 15: poisoned sequence is repaired even with no
+      // orphans. Round 16: sanitizeSequence also floors a
+      // missing sequence when only negative real ids exist, so
+      // negative/zero orphans cannot be inherited either.
+      sanitizeSequence(target, 0);
       return;
     }
     if (st.max > SAFE_SEQ_MAX) {
       // Quarantine only the extreme ids, per reference column:
       // advancing the sequence that far would make every future
       // insert fail permanently (or lose id precision in JS).
-      const result = quarantine(
-        (column) => ' AND ' + refValue(column) + ' > ?', [SAFE_SEQ_MAX]);
+      const result = quarantineExtreme();
       console.error('[db] ' + describe(st) + ' dengan id ekstrem di atas '
         + SAFE_SEQ_MAX + '; ' + result.moved + ' referensi ekstrem '
         + 'dikarantina ke id negatif (memajukan sqlite_sequence sejauh '
@@ -1440,9 +1946,20 @@ function ensureSchema() {
         db.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, CAST(? AS INTEGER))')
           .run(actual, needed);
       }
-      console.error('[db] ' + describe(st) + '; sqlite_sequence '
-        + target + ' dimajukan ke ' + needed + ' agar baris ' + target
-        + ' baru tidak mewarisi data yatim itu. Data yatim tidak dihapus.');
+      // Round 16: verify the sequence actually advanced.
+      const verifySeq = db.prepare(
+        'SELECT seq FROM sqlite_sequence WHERE name=?').get(actual);
+      if (!verifySeq || Number(verifySeq.seq) < needed) {
+        console.error('[db] Memajukan sqlite_sequence ' + target
+          + ' ke ' + needed + ' TIDAK terverifikasi (isi sekarang: '
+          + (verifySeq ? String(verifySeq.seq) : 'tidak ada')
+          + '); baris ' + target + ' baru BISA mewarisi referensi '
+          + 'yatim itu sampai diperbaiki manual.');
+      } else {
+        console.error('[db] ' + describe(st) + '; sqlite_sequence '
+          + target + ' dimajukan ke ' + needed + ' agar baris ' + target
+          + ' baru tidak mewarisi data yatim itu. Data yatim tidak dihapus.');
+      }
     } else if (repairedSeq && st.max <= SAFE_SEQ_MAX) {
       console.error('[db] ' + describe(st) + '; sqlite_sequence '
         + target + ' yang diperbaiki di atas sudah melewati id yatim '
