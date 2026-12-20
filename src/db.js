@@ -276,21 +276,11 @@ function ensureSchema() {
   }
 
   // Legacy rows predating the type columns can carry type='' (or NULL
-  // on a hand-built schema): the pre-type default, i.e. a video
-  // playlist / video folder (both columns default 'video' above).
-  // Normalize once here, at the root: every list, count, dropdown and
-  // stream/schedule reference check filters on the exact type, so a
-  // type='' playlist was invisible in the panel and rejected as a
-  // stream/schedule source, and a type='' folder could not be renamed
-  // or seen — per-handler `type || 'video'` fallbacks only covered
-  // the playlist handlers themselves. Idempotent (runs every boot,
-  // matches nothing once normalized) and touches only ''/NULL: known
-  // types and unknown types (quarantined, still deletable) are left
-  // exactly as stored. The audio-folder inference at the end of this
-  // function still flips a legacy folder holding audio tracks to
-  // 'audio' after this.
-  db.exec(`UPDATE playlists SET type='video' WHERE type='' OR type IS NULL`);
-  db.exec(`UPDATE folders SET type='video' WHERE type='' OR type IS NULL`);
+  // on a hand-built schema). They are normalized at the END of this
+  // function (once every content table/column exists) by inferring
+  // the type from their actual contents — see the block there. Known
+  // types and unknown types (quarantined, still deletable) are never
+  // touched by that inference.
 
   // Audio tracks migrations: loudness metadata (EBU R128 / ITU BS.1770).
   const acols = db.prepare('PRAGMA table_info(audio_tracks)').all().map((c) => c.name);
@@ -323,6 +313,7 @@ function ensureSchema() {
   };
   addi('status', 'TEXT NOT NULL', "'uploaded'");
   addi('last_error', 'TEXT', 'NULL');
+  addi('folder_id', 'INTEGER', 'NULL');
 
   // Schedules migrations.
   const scols = db.prepare('PRAGMA table_info(schedules)').all().map((c) => c.name);
@@ -437,11 +428,79 @@ function ensureSchema() {
       AND audio_id NOT IN (SELECT id FROM audio_tracks)`).run();
   } catch (_) { /* audio_tracks table might not exist yet on first run */ }
 
-  // Set existing folders that contain audio tracks to type 'audio'
+  // Legacy type inference (round 10/11): rows predating the type
+  // columns carry type='' (or NULL on a hand-built schema). Every
+  // list, count, dropdown and stream/schedule reference check filters
+  // on the exact type, so such a row was invisible in the panel and
+  // rejected as a source — per-handler `type || 'video'` fallbacks
+  // only covered the playlist handlers themselves. Infer the type
+  // from the row's ACTUAL contents, but ONLY for ''/NULL rows: a
+  // known type (video/audio/image folder, video/muxing/title/
+  // thumbnail playlist) or an unknown type ('banana', quarantined)
+  // is left exactly as stored, whatever it contains — the previous
+  // unconditional "folder holding audio -> audio" update flipped
+  // image/video/banana folders to 'audio' on every boot, and the
+  // previous blanket ''/NULL -> 'video' stranded image/audio/title/
+  // thumbnail/muxing contents in a video row whose handlers could
+  // not see or edit them.
+  //   Folder contents: videos / audio_tracks / images folder_id.
+  //     empty or video-only -> 'video' (the pre-type default),
+  //     audio-only -> 'audio', image-only -> 'image'.
+  //   Playlist contents: playlist_items (video) /
+  //     playlist_audio_items (audio) / playlist_title_items /
+  //     playlist_thumbnail_items.
+  //     empty or video-only -> 'video', title-only -> 'title',
+  //     thumbnail-only -> 'thumbnail', audio-only or video+audio
+  //     -> 'muxing'.
+  //   Mixed contents with no single honest type (e.g. folder with
+  //   video+audio, playlist with title+video) are NOT guessed: the
+  //   row is quarantined as type 'unknown' — rejected by every
+  //   content handler like any unknown type, still deletable for
+  //   cleanup, contents untouched. Idempotent: once inferred (or
+  //   quarantined) the row no longer matches ''/NULL, so re-running
+  //   every boot changes nothing.
   try {
-    db.prepare(`UPDATE folders SET type = 'audio'
-      WHERE id IN (SELECT DISTINCT folder_id FROM audio_tracks WHERE folder_id IS NOT NULL)`).run();
-  } catch (_) {}
+    const inferLegacyTypes = db.transaction(() => {
+      const legacyFolders = db.prepare(
+        "SELECT id FROM folders WHERE type='' OR type IS NULL").all();
+      const folderKinds = db.prepare(`
+        SELECT
+          EXISTS(SELECT 1 FROM videos WHERE folder_id=?) AS has_video,
+          EXISTS(SELECT 1 FROM audio_tracks WHERE folder_id=?) AS has_audio,
+          EXISTS(SELECT 1 FROM images WHERE folder_id=?) AS has_image`);
+      const setFolderType = db.prepare(
+        "UPDATE folders SET type=? WHERE id=? AND (type='' OR type IS NULL)");
+      for (const { id } of legacyFolders) {
+        const k = folderKinds.get(id, id, id);
+        const kinds = [k.has_video && 'video', k.has_audio && 'audio',
+          k.has_image && 'image'].filter(Boolean);
+        setFolderType.run(kinds.length === 0 ? 'video'
+          : kinds.length === 1 ? kinds[0] : 'unknown', id);
+      }
+      const legacyPlaylists = db.prepare(
+        "SELECT id FROM playlists WHERE type='' OR type IS NULL").all();
+      const playlistKinds = db.prepare(`
+        SELECT
+          EXISTS(SELECT 1 FROM playlist_items WHERE playlist_id=?) AS has_video,
+          EXISTS(SELECT 1 FROM playlist_audio_items WHERE playlist_id=?) AS has_audio,
+          EXISTS(SELECT 1 FROM playlist_title_items WHERE playlist_id=?) AS has_title,
+          EXISTS(SELECT 1 FROM playlist_thumbnail_items WHERE playlist_id=?) AS has_thumbnail`);
+      const setPlaylistType = db.prepare(
+        "UPDATE playlists SET type=? WHERE id=? AND (type='' OR type IS NULL)");
+      for (const { id } of legacyPlaylists) {
+        const k = playlistKinds.get(id, id, id, id);
+        let type = 'unknown';
+        if (!k.has_video && !k.has_audio && !k.has_title && !k.has_thumbnail) type = 'video';
+        else if (k.has_video && !k.has_audio && !k.has_title && !k.has_thumbnail) type = 'video';
+        else if (!k.has_video && !k.has_title && !k.has_thumbnail && k.has_audio) type = 'muxing';
+        else if (k.has_video && k.has_audio && !k.has_title && !k.has_thumbnail) type = 'muxing';
+        else if (k.has_title && !k.has_video && !k.has_audio && !k.has_thumbnail) type = 'title';
+        else if (k.has_thumbnail && !k.has_video && !k.has_audio && !k.has_title) type = 'thumbnail';
+        setPlaylistType.run(type, id);
+      }
+    });
+    inferLegacyTypes();
+  } catch (_) { /* content tables optional on a very old/hand-built DB */ }
 }
 
 module.exports = { db, ensureSchema };

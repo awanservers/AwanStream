@@ -63,6 +63,18 @@ jobs:
       - name: Auth oracle regression tests (login/setup shape-only, rate limit)
         run: node scripts/test-auth-oracle.js
 
+      - name: Round 8 regression tests (unavailable fields, type, timing)
+        run: node scripts/test-round8-unavailable-type-timing.js
+
+      - name: Round 9 regression tests (folder cross-type, bcrypt cost, legacy)
+        run: node scripts/test-round9-folder-cost-legacy.js
+
+      - name: Round 10 regression tests (legacy migration, unknown type)
+        run: node scripts/test-round10-legacy-migration-unknown-type.js
+
+      - name: Round 11 regression tests (content-based legacy inference, folder cleanup)
+        run: node scripts/test-round11-legacy-content-inference.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

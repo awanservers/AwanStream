@@ -501,7 +501,16 @@ router.post('/folders/:id/delete', (req, res) => {
   if (postedDel.error) {
     return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedDel.error));
   }
-  const folder = db.prepare("SELECT id FROM folders WHERE id=? AND type='video'").get(folderId);
+  // Cleanup path for quarantined folders: a folder whose stored type
+  // is outside the whitelist ('banana', 'unknown' from ambiguous
+  // legacy contents, ''/NULL) is rejected by rename and by the
+  // audio/image delete endpoints, so THIS endpoint also deletes it
+  // (contents unfiled, never deleted). Known types stay strict: an
+  // audio/image folder id posted here is still "not found", never
+  // deleted across types — only its own endpoint deletes it.
+  const folder = db.prepare(
+    "SELECT id FROM folders WHERE id=? AND (type='video' OR type IS NULL OR type='' OR type NOT IN ('video','audio','image'))"
+  ).get(folderId);
   if (!folder) {
     return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Folder+not+found');
   }
@@ -509,7 +518,9 @@ router.post('/folders/:id/delete', (req, res) => {
   db.prepare('UPDATE videos SET folder_id=NULL WHERE folder_id=?').run(folderId);
   db.prepare('UPDATE audio_tracks SET folder_id=NULL WHERE folder_id=?').run(folderId);
   try { db.prepare('UPDATE images SET folder_id=NULL WHERE folder_id=?').run(folderId); } catch (_) {}
-  db.prepare("DELETE FROM folders WHERE id=? AND type='video'").run(folderId);
+  db.prepare(
+    "DELETE FROM folders WHERE id=? AND (type='video' OR type IS NULL OR type='' OR type NOT IN ('video','audio','image'))"
+  ).run(folderId);
   res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'notice=Folder+deleted');
 });
 
