@@ -10,11 +10,18 @@ const chunkUpload = require('../chunkUpload');
 const youtubeManager = require('../youtubeManager');
 const youtubeUploader = require('../youtubeUploader');
 const diskCheck = require('../diskCheck');
-const { safeRedirectPath } = require('../inputUtils');
+const { safeRedirectPath, parsePathId, guardNumericParams } = require('../inputUtils');
+const { displayId, normalizeRow } = require('../exactId');
 const { annotateUsage } = require('../usageCounts');
 const assetGuard = require('../assetGuard');
+const { validatePostedFields } = require('../postedFields');
 
 const router = express.Router();
+// Path ids digit-only: /videos/1e3/delete must not delete video
+// 1000 via Number()/SQLite affinity (chunkIndex is 0-based).
+guardNumericParams(router, ['id', 'chunkIndex'], {
+  back: '/videos', label: 'Video', allowZero: ['chunkIndex'],
+});
 // Express 4 does not catch async handler rejections: a DB throw
 // would hang the request instead of reaching the 500 error handler.
 const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -45,7 +52,7 @@ router.get('/', asyncHandler(async (req, res) => {
   // per-channel API timeout. Modal shows last known validation state;
   // the upload action itself re-validates the chosen channel, and the
   // YouTube page / its explicit button refresh validation.
-  const folderId = req.query.folder ? Number(req.query.folder) : null;
+  const folderId = parsePathId(req.query.folder);
   const page = Math.max(1, Number(req.query.page) || 1);
   const perPage = 20;
   const offset = (page - 1) * perPage;
@@ -65,13 +72,13 @@ router.get('/', asyncHandler(async (req, res) => {
     totalCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id=?').get(folderId).c;
     videos = db.prepare(
       'SELECT * FROM videos WHERE folder_id=? ORDER BY created_at DESC LIMIT ? OFFSET ?'
-    ).all(folderId, perPage, offset);
+    ).safeIntegers(true).all(folderId, perPage, offset).map(normalizeRow);
   } else {
     // Di root (Beranda Video): hanya tampilkan video yang belum dimasukkan ke folder (unfiled)
     totalCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id IS NULL').get().c;
     videos = db.prepare(
       'SELECT * FROM videos WHERE folder_id IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?'
-    ).all(perPage, offset);
+    ).safeIntegers(true).all(perPage, offset).map(normalizeRow);
   }
 
   const currentFolder = folderId ? db.prepare('SELECT * FROM folders WHERE id=? AND type=?').get(folderId, 'video') : null;
@@ -83,12 +90,12 @@ router.get('/', asyncHandler(async (req, res) => {
   const activeByVideoId = new Map();
   activeJobs.forEach((j) => {
     if (j.status === 'pending' || j.status === 'uploading') {
-      activeByVideoId.set(j.videoId, j);
+      activeByVideoId.set(String(j.videoId), j);
     }
   });
 
   videos.forEach((v) => {
-    const active = activeByVideoId.get(v.id);
+    const active = activeByVideoId.get(String(displayId(v.id)));
     if (active) {
       v.youtube_status = active.status;
       v.youtube_percent = active.percent;
@@ -116,11 +123,25 @@ router.get('/', asyncHandler(async (req, res) => {
   });
 
   annotateUsage('video', videos);
+  // Client ids exact (round 20 minor 2): an int64 video id
+  // reaches the upload/resume buttons as a decimal string,
+  // never a rounded Number naming another video.
+  for (const v of videos) {
+    v.id = displayId(v.id);
+    if (v.folder_id != null) v.folder_id = displayId(v.folder_id);
+  }
   const youtubeStatus = youtubeManager.getStatus();
   const youtubeConnected = youtubeStatus.connected;
   const youtubeAccounts = youtubeManager.getAccounts();
   let youtubeTemplates = [];
-  try { youtubeTemplates = db.prepare('SELECT * FROM youtube_templates ORDER BY id DESC').all(); } catch (_) {}
+  try {
+    youtubeTemplates = db.prepare('SELECT * FROM youtube_templates ORDER BY id DESC')
+      .safeIntegers(true).all().map((t) => {
+        normalizeRow(t);
+        t.id = displayId(t.id);
+        return t;
+      });
+  } catch (_) {}
 
   // Annotate each video with stream-readiness assessment for UI badges.
   videos.forEach((v) => {
@@ -171,6 +192,13 @@ router.post('/upload', (req, res) => {
   }
   upload.single('video')(req, res, (err) => {
     if (err) return res.redirect('/videos?error=' + encodeURIComponent(err.message));
+    // Known-field check after multer (body is empty before it):
+    // junk/ghost fields reject the upload and remove the file.
+    const postedUp = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+    if (postedUp.error) {
+      if (req.file) { try { fs.unlinkSync(path.join(uploadDir, req.file.filename)); } catch (_) {} }
+      return res.redirect('/videos?error=' + encodeURIComponent(postedUp.error));
+    }
     if (!req.file) return res.redirect('/videos?error=No+file+uploaded');
     const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'video');
     if (folder.error) {
@@ -219,6 +247,8 @@ router.get('/disk-check', (req, res) => {
 
 // Initialize chunked upload session.
 router.post('/chunked/init', express.json(), (req, res) => {
+  const postedInit = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+  if (postedInit.error) return res.status(400).json({ error: postedInit.error });
   const { filename, fileSize } = req.body || {};
   if (!filename || !fileSize) {
     return res.status(400).json({ error: 'filename and fileSize required' });
@@ -255,6 +285,8 @@ router.get('/chunked/:uploadId/status', (req, res) => {
 // clients sending unbounded data; saveChunk then validates the exact
 // expected size for this index (last chunk may be smaller).
 router.put('/chunked/:uploadId/:chunkIndex', (req, res) => {
+  const postedChunk = validatePostedFields(db, {}, { req, folderType: 'video' });
+  if (postedChunk.error) return res.status(400).json({ error: postedChunk.error });
   const uploadId = req.params.uploadId;
   const chunkIndex = Number(req.params.chunkIndex);
   const MAX_BYTES = chunkUpload.CHUNK_SIZE;
@@ -290,6 +322,8 @@ router.put('/chunked/:uploadId/:chunkIndex', (req, res) => {
 
 // Finalize: merge chunks, create video record.
 router.post('/chunked/:uploadId/finalize', express.json(), (req, res) => {
+  const postedFin = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+  if (postedFin.error) return res.status(400).json({ error: postedFin.error });
   const uploadId = req.params.uploadId;
   const title = (req.body.title || '').trim();
   const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'video');
@@ -352,6 +386,13 @@ router.get('/:id/status', (req, res) => {
 // Import video from URL (Google Drive, direct link).
 async function handleVideoUrlImport(req, res) {
   const { url, title, folder_id } = req.body;
+  const postedImport = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+  if (postedImport.error) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: postedImport.error });
+    }
+    return res.redirect('/videos?error=' + encodeURIComponent(postedImport.error));
+  }
   const folder = assetGuard.resolveFolder(db, folder_id, 'video');
   if (folder.error) {
     return res.redirect('/videos?error=' + encodeURIComponent(folder.error));
@@ -398,8 +439,12 @@ router.post('/download/:jobId/cancel', (req, res) => {
 });
 
 router.post('/:id/delete', (req, res) => {
-  const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
   const back = safeRedirectPath(req.body.back, '/videos');
+  const postedDel = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+  if (postedDel.error) {
+    return res.redirect(back + (back.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedDel.error));
+  }
+  const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
   if (!video) return res.redirect(back + (back.includes('?') ? '&' : '?') + 'error=Video+not+found');
   const inUse = assetGuard.runningStreamCountForVideo(db, video.id);
   if (inUse > 0) {
@@ -423,6 +468,14 @@ router.post('/:id/delete', (req, res) => {
 
 router.post('/folders/create', (req, res) => {
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/videos');
+  const postedCreate = validatePostedFields(db, req.body || {},
+    { req, folderType: 'video' });
+  if (postedCreate.error) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: postedCreate.error });
+    }
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedCreate.error));
+  }
   const created = assetGuard.createFolder(db, req.body.name, req.body.type || 'video');
   if (created.error) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
@@ -439,13 +492,19 @@ router.post('/folders/create', (req, res) => {
 router.post('/folders/:id/rename', (req, res) => {
   const { name } = req.body;
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/videos');
+  const postedRename = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+  if (postedRename.error) {
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedRename.error));
+  }
   if (!name || !name.trim()) return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Name+is+required');
-  const folder = db.prepare('SELECT * FROM folders WHERE id=?').get(Number(req.params.id));
+  // Folder target must be a VIDEO folder: an audio/image folder id
+  // posted here is "not found", never renamed across types.
+  const folder = db.prepare("SELECT * FROM folders WHERE id=? AND type='video'").get(Number(req.params.id));
   if (!folder) return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Folder+not+found');
   if (assetGuard.folderNameTaken(db, name, folder.type, folder.id)) {
     return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent('Folder dengan nama itu sudah ada'));
   }
-  db.prepare('UPDATE folders SET name=? WHERE id=?').run(name.trim(), folder.id);
+  db.prepare("UPDATE folders SET name=? WHERE id=? AND type='video'").run(name.trim(), folder.id);
   const delim = redirect.includes('?') ? '&' : '?';
   res.redirect(redirect + delim + 'folder=' + req.params.id + '&notice=Folder+renamed');
 });
@@ -453,7 +512,20 @@ router.post('/folders/:id/rename', (req, res) => {
 router.post('/folders/:id/delete', (req, res) => {
   const folderId = Number(req.params.id);
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/videos');
-  const folder = db.prepare('SELECT id FROM folders WHERE id=?').get(folderId);
+  const postedDel = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+  if (postedDel.error) {
+    return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedDel.error));
+  }
+  // Cleanup path for quarantined folders: a folder whose stored type
+  // is outside the whitelist ('banana', 'unknown' from ambiguous
+  // legacy contents, ''/NULL) is rejected by rename and by the
+  // audio/image delete endpoints, so THIS endpoint also deletes it
+  // (contents unfiled, never deleted). Known types stay strict: an
+  // audio/image folder id posted here is still "not found", never
+  // deleted across types — only its own endpoint deletes it.
+  const folder = db.prepare(
+    "SELECT id FROM folders WHERE id=? AND (type='video' OR type IS NULL OR type='' OR type NOT IN ('video','audio','image'))"
+  ).get(folderId);
   if (!folder) {
     return res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'error=Folder+not+found');
   }
@@ -461,13 +533,21 @@ router.post('/folders/:id/delete', (req, res) => {
   db.prepare('UPDATE videos SET folder_id=NULL WHERE folder_id=?').run(folderId);
   db.prepare('UPDATE audio_tracks SET folder_id=NULL WHERE folder_id=?').run(folderId);
   try { db.prepare('UPDATE images SET folder_id=NULL WHERE folder_id=?').run(folderId); } catch (_) {}
-  db.prepare('DELETE FROM folders WHERE id=?').run(folderId);
+  db.prepare(
+    "DELETE FROM folders WHERE id=? AND (type='video' OR type IS NULL OR type='' OR type NOT IN ('video','audio','image'))"
+  ).run(folderId);
   res.redirect(redirect + (redirect.includes('?') ? '&' : '?') + 'notice=Folder+deleted');
 });
 
 // Bulk: delete all videos in a folder.
 router.post('/folders/:id/delete-videos', (req, res) => {
+  const postedDel = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+  if (postedDel.error) {
+    return res.redirect('/videos?error=' + encodeURIComponent(postedDel.error));
+  }
   const folderId = Number(req.params.id);
+  const folder = db.prepare("SELECT id FROM folders WHERE id=? AND type='video'").get(folderId);
+  if (!folder) return res.redirect('/videos?error=Folder+not+found');
   const videos = db.prepare('SELECT * FROM videos WHERE folder_id=?').all(folderId);
   let deleted = 0;
   let skipped = 0;
@@ -495,6 +575,10 @@ router.post('/folders/:id/delete-videos', (req, res) => {
 
 // Convert folder to playlist — creates a new playlist with all 'ready' videos.
 router.post('/folders/:id/create-playlist', (req, res) => {
+  const postedCp = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+  if (postedCp.error) {
+    return res.redirect('/videos?error=' + encodeURIComponent(postedCp.error));
+  }
   const folderId = Number(req.params.id);
   const folder = db.prepare('SELECT * FROM folders WHERE id=? AND type=?').get(folderId, 'video');
   if (!folder) return res.redirect('/videos?error=Folder+not+found');
@@ -522,6 +606,12 @@ router.post('/folders/:id/create-playlist', (req, res) => {
 router.post('/:id/move-folder', (req, res) => {
   const videoId = Number(req.params.id);
   const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.includes('application/json'));
+  const postedMove = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+  if (postedMove.error) {
+    if (wantsJson) return res.status(400).json({ ok: false, error: postedMove.error });
+    const backErr = safeRedirectPath(req.body.back, '/videos');
+    return res.redirect(backErr + (backErr.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedMove.error));
+  }
   const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'video');
   if (folder.error) {
     if (wantsJson) return res.status(400).json({ ok: false, error: folder.error });
@@ -544,6 +634,10 @@ router.post('/:id/move-folder', (req, res) => {
 
 // Combined edit endpoint: rename title + optionally move folder.
 router.post('/:id/edit', (req, res) => {
+  const postedEdit = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+  if (postedEdit.error) {
+    return res.redirect('/videos?error=' + encodeURIComponent(postedEdit.error));
+  }
   const videoId = Number(req.params.id);
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(videoId);
   if (!video) return res.redirect('/videos?error=Video+not+found');
@@ -579,7 +673,24 @@ router.post('/:id/regen-thumb', asyncHandler(async (req, res) => {
   }
 
   // Optional time (seconds) from body — user picked a specific frame.
-  const atSecond = parseFloat(req.body.at_second);
+  // Filled junk ('banana', '1e3', repeated) is an error, not a
+  // silent fallback to the default frame.
+  const postedThumb = validatePostedFields(db, req.body || {}, { req, folderType: 'video' });
+  if (postedThumb.error) {
+    return wantsJson
+      ? res.status(400).json({ ok: false, error: postedThumb.error })
+      : res.redirect('/videos?error=' + encodeURIComponent(postedThumb.error));
+  }
+  const rawAt = req.body.at_second;
+  if (rawAt !== undefined && rawAt !== null && rawAt !== ''
+      && !(typeof rawAt === 'number' && Number.isFinite(rawAt) && rawAt >= 0)
+      && !(typeof rawAt === 'string' && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(rawAt.trim()))) {
+    const msg = 'Waktu thumbnail tidak valid. Tidak ada yang diubah.';
+    return wantsJson
+      ? res.status(400).json({ ok: false, error: msg })
+      : res.redirect('/videos?error=' + encodeURIComponent(msg));
+  }
+  const atSecond = parseFloat(rawAt);
   const opts = Number.isFinite(atSecond) && atSecond >= 0
     ? { atSecond, duration: video.duration_seconds, ...mediaProbe.INTERACTIVE }
     : { duration: video.duration_seconds, ...mediaProbe.INTERACTIVE };

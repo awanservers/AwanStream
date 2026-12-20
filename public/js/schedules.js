@@ -295,7 +295,7 @@ function schHandlePlatformChange(val) {
 // instead of inline onclick strings, so names can never break out into JS.
 document.querySelectorAll('.js-delete-schedule').forEach(function (btn) {
   btn.addEventListener('click', function () {
-    confirmDeleteSchedule(btn.getAttribute('data-schedule-id'), btn.getAttribute('data-stream-name') || '', btn.getAttribute('data-status') || '');
+    confirmDeleteSchedule(btn.getAttribute('data-schedule-id'), btn.getAttribute('data-stream-name') || '', btn.getAttribute('data-status') || '', btn.getAttribute('data-schedule-token') || '', btn.getAttribute('data-stop-failed') === '1');
   });
 });
 document.querySelectorAll('.js-channel-item').forEach(function (item) {
@@ -309,10 +309,12 @@ document.querySelectorAll('.js-channel-item').forEach(function (item) {
 });
 
 // Delete Confirmation
-function confirmDeleteSchedule(id, name, status) {
-  var liveNote = status === 'started'
-    ? ' Jadwal ini sedang LIVE: stream akan dihentikan.'
-    : '';
+function confirmDeleteSchedule(id, name, status, scheduleToken, stopFailed) {
+  var liveNote = stopFailed
+    ? ' Stream jadwal ini gagal dihentikan dan mungkin masih live: penghapusan akan mencoba menghentikannya lagi, dan jadwal tidak dihapus kalau stream belum berhenti.'
+    : (status === 'started'
+      ? ' Jadwal ini sedang LIVE: stream akan dihentikan.'
+      : '');
   Swal.fire({
     title: 'Hapus Jadwal?',
     text: 'Yakin ingin menghapus jadwal live "' + name + '"?' + liveNote,
@@ -328,7 +330,17 @@ function confirmDeleteSchedule(id, name, status) {
     if (result.isConfirmed) {
       const f = document.createElement('form');
       f.method = 'POST';
-      f.action = '/schedules/' + id + '/delete';
+      f.action = '/schedules/by-token/delete';
+      var tokenInput = document.createElement('input');
+      tokenInput.type = 'hidden';
+      tokenInput.name = 'schedule_token';
+      tokenInput.value = scheduleToken || '';
+      f.appendChild(tokenInput);
+      var tzInput = document.createElement('input');
+      tzInput.type = 'hidden';
+      tzInput.name = 'schedule_tz';
+      tzInput.value = (typeof APP_TZ !== 'undefined' && APP_TZ) ? APP_TZ : 'Asia/Jakarta';
+      f.appendChild(tzInput);
       document.body.appendChild(f);
       f.submit();
     }
@@ -426,20 +438,65 @@ function editSyncSections() {
   document.getElementById('edit-days-wrap').style.display = type === 'days' ? 'block' : 'none';
   document.getElementById('edit-stop-wrap').style.display = mode === 'fixed' ? 'block' : 'none';
   document.getElementById('edit-duration-wrap').style.display = mode === 'duration' ? 'block' : 'none';
-  document.getElementById('edit-start-at').required = type === 'once';
-  document.getElementById('edit-daily-start').required = type !== 'once';
-  document.getElementById('edit-daily-stop').required = type !== 'once' && mode === 'fixed';
-  document.getElementById('edit-duration-hours').required = type !== 'once' && mode === 'duration';
+  // Round 24 minor: no browser required/step/min/max gate on
+  // the edit form. A garbage stored value prefills blank or
+  // out-of-range (blank start/stop, duration 0.3/200/-5,
+  // seconds times) and required/step/min/max blocked even an
+  // untouched no-op save, forcing the user to change a field
+  // they did not touch. The server validates every field the
+  // user actually changes, strictly; unchanged prefill is a
+  // byte-exact no-op. The form also carries novalidate.
+  ['edit-start-at', 'edit-daily-start', 'edit-daily-stop',
+    'edit-duration-hours'].forEach(function (id) {
+    document.getElementById(id).required = false;
+  });
   var days = Array.from(document.querySelectorAll('.edit-day-btn.active')).map(function (b) { return b.dataset.day; });
   document.getElementById('edit-repeat-days-val').value = days.join(',');
+}
+
+// Honest garbage note (round 23): stored values the browser
+// cannot show prefill blank/default/subset, but saving
+// untouched does not clean/convert them; blank stop here is
+// not "manual stop" when the stored stop is unreadable.
+function scheduleEditNote(btn) {
+  var parts = [];
+  var attr = function (n) { return btn.getAttribute(n) || ''; };
+  var badTime = function (v) { return v && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v); };
+  var badDate = function (v) {
+    if (!v) return false;
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+    if (!m) return true;
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    return d.getUTCFullYear() !== +m[1]
+      || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3];
+  };
+  if (attr('data-type-invalid') === '1') parts.push('Tipe jadwal tersimpan tidak terbaca, jadi kolom tipe kosong.');
+  if (attr('data-mode-invalid') === '1') parts.push('Mode durasi tersimpan tidak terbaca, jadi kolom mode kosong.');
+  if (badTime(attr('data-daily-time-start'))) parts.push('Jam mulai harian tersimpan tidak terbaca sebagai HH:MM.');
+  if (badTime(attr('data-daily-time-stop'))) parts.push('Jam stop harian tersimpan tidak terbaca sebagai HH:MM.');
+  var dur = attr('data-duration-hours');
+  if (dur && !(Number(dur) > 0 && Number(dur) <= 168)) parts.push('Durasi tersimpan tidak terbaca/valid.');
+  var repeat = attr('data-repeat-days');
+  if (repeat && repeat.split(',').some(function (t) { return !/^[0-6]$/.test(t); })) parts.push('Pilihan hari tersimpan mengandung nilai tidak terbaca; hanya hari valid yang ditandai.');
+  if (badDate(attr('data-date-range-start')) || badDate(attr('data-date-range-end'))) parts.push('Rentang tanggal tersimpan tidak terbaca, jadi tampil kosong (bukan tanpa batas).');
+  if (attr('data-start-invalid') === '1') parts.push('Waktu mulai tersimpan tidak terbaca, jadi kolom mulai kosong.');
+  if (attr('data-stop-invalid') === '1') parts.push('Waktu berhenti tersimpan tidak terbaca, jadi kolom selesai kosong (bukan stop manual).');
+  if (!parts.length) return '';
+  return parts.join(' ') + ' Menyimpan tanpa mengubah tidak '
+    + 'menghapus/mengubah nilai itu; isi atau pilih nilai baru '
+    + 'untuk memperbaikinya. Perubahan lain bisa ditolak sampai '
+    + 'field tidak terbaca itu diperbaiki.';
 }
 
 function openScheduleEditModal(btn) {
   var modal = document.getElementById('modal-schedule-edit');
   var form = document.getElementById('form-schedule-edit');
   if (!modal || !form || !btn) return;
-  form.action = '/schedules/' + btn.getAttribute('data-schedule-id') + '/edit';
+  form.action = '/schedules/by-token/edit';
+  document.getElementById('edit-schedule-token').value = btn.getAttribute('data-schedule-token') || '';
   document.getElementById('edit-schedule-name').textContent = btn.getAttribute('data-stream-name') || '';
+  var noteEl = document.getElementById('edit-schedule-note');
+  if (noteEl) noteEl.textContent = scheduleEditNote(btn);
   document.getElementById('edit-schedule-type').value = btn.getAttribute('data-schedule-type') || 'daily';
   document.getElementById('edit-daily-start').value = btn.getAttribute('data-daily-time-start') || '';
   document.getElementById('edit-daily-stop').value = btn.getAttribute('data-daily-time-stop') || '';

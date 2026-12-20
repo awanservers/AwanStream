@@ -22,7 +22,42 @@ const { terminateProcess } = require('./processUtils');
 const assetGuard = require('./assetGuard');
 const mediaProbe = require('./mediaProbe');
 const { createQueue } = require('./jobQueue');
-const { scheduleReprobe, cancelReprobe } = require('./reprobe');
+const { scheduleReprobe, cancelReprobe, planBootReprobe } = require('./reprobe');
+const {
+  parseExactId, isSafeId, normalizeRow, formatIdForLog,
+} = require('./exactId');
+
+// Round 20: duplicate/non-exact audio ids refuse + log once
+// instead of resolving to a neighbouring/first row's file.
+const loggedOnce = new Set();
+function logOnce(key, message) {
+  if (loggedOnce.has(key)) return;
+  if (loggedOnce.size > 10000) loggedOnce.clear();
+  loggedOnce.add(key);
+  console.error(message);
+}
+function exactAudioRows(audioId, cols) {
+  const id = parseExactId(audioId);
+  if (id === null) {
+    logOnce('audio-nonexact:' + formatIdForLog(audioId),
+      '[audio] audio_id ' + formatIdForLog(audioId)
+      + ' bukan integer eksak; file/baris audio tidak ditunjuk '
+      + 'agar tidak mengambil track lain.');
+    return null;
+  }
+  const rows = db.prepare('SELECT ' + cols
+    + ' FROM audio_tracks WHERE id IS ?')
+    .safeIntegers(true).all(id);
+  if (rows.length > 1) {
+    logOnce('audio-dup:' + id.toString() + ':' + rows.length,
+      '[audio] audio_id ' + id.toString() + ' cocok dengan '
+      + rows.length + ' baris audio_tracks; file/barisnya tidak '
+      + 'dipilih agar tidak memutar/menghapus track lain. '
+      + 'Perbaiki id duplikat itu manual.');
+    return null;
+  }
+  return rows;
+}
 
 const audioDir = path.join(__dirname, '..', 'public', 'uploads', 'audio');
 if (!fs.existsSync(audioDir)) fs.mkdirSync(audioDir, { recursive: true });
@@ -38,12 +73,16 @@ let isShuttingDown = false;
 const loudnessQueue = createQueue({ name: 'analisis loudness', concurrency: 2, maxQueue: 100 });
 
 function getActiveJob(id) {
+  // Jobs are Number-keyed; an unsafe id has no job and must
+  // not alias the job of the rounded id.
+  if (!isSafeId(id)) return null;
   return activeJobs.get(Number(id)) || null;
 }
 
 // Acquire the per-track lock. Returns false when another job (upload
 // analysis, analyze, normalize) already owns this track.
 function acquireJob(id, jobState) {
+  if (!isSafeId(id)) return false;
   const numId = Number(id);
   if (activeJobs.has(numId)) return false;
   activeJobs.set(numId, jobState);
@@ -51,6 +90,7 @@ function acquireJob(id, jobState) {
 }
 
 function releaseJob(id, jobState) {
+  if (!isSafeId(id)) return;
   const numId = Number(id);
   // Only the owner releases; a stale finally must not drop a newer job.
   if (!jobState || activeJobs.get(numId) === jobState) activeJobs.delete(numId);
@@ -58,7 +98,8 @@ function releaseJob(id, jobState) {
 
 // Running stream using this track, directly or via a muxing playlist.
 function runningStreamUsing(audioId) {
-  const id = Number(audioId);
+  const id = parseExactId(audioId);
+  if (id === null) return null;
   return db.prepare(`
     SELECT s.id, s.name FROM streams s
     LEFT JOIN playlist_audio_items pai ON pai.playlist_id = s.playlist_id AND pai.audio_id = ?
@@ -531,7 +572,14 @@ function register({ title, filename, size, folderId }) {
 }
 
 function scheduleAudioReprobe(id, attempt) {
-  scheduleReprobe(`audio:${id}`, attempt, (a) => processRegisteredAudio(id, a));
+  if (!isSafeId(id)) {
+    console.error('[audio] Reprobe track tidak dijadwalkan: id '
+      + String(id) + ' bukan integer aman dan bisa menunjuk '
+      + 'track lain.');
+    return false;
+  }
+  return scheduleReprobe(`audio:${Number(id)}`, attempt,
+    (a) => processRegisteredAudio(Number(id), a));
 }
 
 // Validate + analyze one unverified track. Also the re-probe entry point
@@ -699,7 +747,10 @@ async function processRegisteredAudio(id, attempt = 0) {
 }
 
 function getFilePath(audioId) {
-  const row = db.prepare('SELECT filename FROM audio_tracks WHERE id=?').get(Number(audioId));
+  // Exact int64 (round 20 minor 3): Number() rounded
+  // 9007199254740993 onto the neighbouring track's file.
+  const rows = exactAudioRows(audioId, 'filename');
+  const row = rows && rows[0];
   if (!row) return null;
   const p = path.join(audioDir, row.filename);
   return fs.existsSync(p) ? p : null;
@@ -711,29 +762,38 @@ function getFilePath(audioId) {
  * race the file swap.
  */
 function remove(audioId) {
-  const id = Number(audioId);
-  const track = db.prepare('SELECT * FROM audio_tracks WHERE id=?').get(id);
+  const exact = parseExactId(audioId);
+  if (exact === null) return { ok: false, error: 'Track not found' };
+  const rows = exactAudioRows(exact, '*');
+  if (!rows) {
+    return { ok: false, error: 'Track ambigu (id duplikat). '
+      + 'Perbaiki data audio manual.' };
+  }
+  const track = rows[0] ? normalizeRow(rows[0]) : null;
   if (!track) return { ok: false, error: 'Track not found' };
+  // Job locks are Number-keyed; an unsafe id has no job and
+  // must not alias a neighbour's. DB writes bind the exact id.
+  const id = isSafeId(exact) ? Number(exact) : null;
 
-  const job = getActiveJob(id);
+  const job = id === null ? null : getActiveJob(id);
   if (job && (job.type === 'normalize' || job.type === 'normalize-queued')) {
     return { ok: false, error: 'Audio sedang dinormalisasi. Batalkan normalize dulu, lalu hapus.' };
   }
 
-  const inUse = runningStreamUsing(id);
+  const inUse = runningStreamUsing(exact);
   if (inUse) {
     return { ok: false, error: `Used by running stream "${inUse.name}". Stop it first.` };
   }
 
   if (job) cancel(id);
-  cancelReprobe(`audio:${id}`);
+  cancelReprobe(`audio:${exact.toString()}`);
 
   const removeTx = db.transaction((targetId) => {
     db.prepare('UPDATE streams SET audio_id=NULL WHERE audio_id=?').run(targetId);
     db.prepare('DELETE FROM playlist_audio_items WHERE audio_id=?').run(targetId);
     db.prepare('DELETE FROM audio_tracks WHERE id=?').run(targetId);
   });
-  removeTx(id);
+  removeTx(exact);
 
   try { fs.unlinkSync(path.join(audioDir, track.filename)); } catch (_) {}
   return { ok: true };
@@ -753,11 +813,13 @@ function listReady() {
 }
 
 function get(audioId) {
-  return db.prepare('SELECT * FROM audio_tracks WHERE id=?').get(Number(audioId));
+  const rows = exactAudioRows(audioId, '*');
+  if (!rows || !rows[0]) return undefined;
+  return normalizeRow(rows[0]);
 }
 
 function cancel(id) {
-  const job = activeJobs.get(Number(id));
+  const job = getActiveJob(id);
   if (!job) return false;
   job.cancelled = true;
   if (job.controller) { try { job.controller.abort(); } catch (_) {} }
@@ -774,13 +836,19 @@ function cancel(id) {
 function normalizeActiveForStream(stream) {
   if (!stream) return null;
   const ids = new Set();
-  if (stream.audio_id) ids.add(Number(stream.audio_id));
-  if (stream.playlist_id) {
+  // Only safe ids can own a Number-keyed job; an unsafe
+  // audio_id must not alias another track's normalize job.
+  if (stream.audio_id && isSafeId(stream.audio_id)) {
+    ids.add(Number(stream.audio_id));
+  }
+  if (stream.playlist_id && parseExactId(stream.playlist_id) !== null) {
     try {
       const rows = db.prepare(
-        'SELECT audio_id FROM playlist_audio_items WHERE playlist_id=?',
-      ).all(stream.playlist_id);
-      for (const r of rows) ids.add(Number(r.audio_id));
+        'SELECT audio_id FROM playlist_audio_items WHERE playlist_id IS ?',
+      ).safeIntegers(true).all(parseExactId(stream.playlist_id));
+      for (const r of rows) {
+        if (isSafeId(r.audio_id)) ids.add(Number(r.audio_id));
+      }
     } catch (_) {}
   }
   for (const audioId of ids) {
@@ -807,15 +875,41 @@ function reconcileOnBoot() {
       prior_status=NULL,
       last_error=COALESCE(last_error, 'Proses terputus karena server restart. Coba lagi.')
       WHERE status IN ('normalizing', 'analyzing')`).run();
-  } catch (_) {}
+    // Round 17: verify (RAISE(IGNORE) = silent no-op); a track
+    // stuck in normalizing/analyzing looks busy forever.
+    const left = db.prepare(`SELECT COUNT(*) AS c FROM audio_tracks
+      WHERE status IN ('normalizing', 'analyzing')`).get().c;
+    if (left > 0) {
+      console.error('[audio] Pemulihan status audio saat boot tidak '
+        + 'tuntas: ' + left + ' track masih berstatus '
+        + 'normalizing/analyzing sesudah UPDATE (mungkin diabaikan '
+        + 'trigger RAISE(IGNORE)) padahal tidak ada proses yang jalan.');
+    }
+  } catch (err) {
+    console.error('[audio] Pemulihan status audio saat boot gagal: '
+      + (err && err.message ? err.message : String(err)));
+  }
   // Tracks left unverified by a restart (queue-full / crash mid-probe)
   // get re-probed instead of sitting outside the picker forever.
   try {
     const rows = db.prepare(
-      "SELECT id FROM audio_tracks WHERE status='unverified'",
-    ).all();
-    for (const r of rows) scheduleAudioReprobe(Number(r.id), 0);
-  } catch (_) {}
+      "SELECT id, (SELECT COUNT(*) FROM audio_tracks t2 "
+      + "WHERE t2.id IS audio_tracks.id) AS dupCount "
+      + "FROM audio_tracks WHERE status='unverified'",
+    ).safeIntegers(true).all();
+    const plan = planBootReprobe(rows);
+    for (const skip of plan.skipped) {
+      console.error('[audio] Track unverified tidak di-reprobe '
+        + 'saat boot: ' + skip.reason + '; perbaiki id track '
+        + 'itu manual. Track dibiarkan unverified.');
+    }
+    for (const id of plan.ids) scheduleAudioReprobe(id, 0);
+  } catch (err) {
+    console.error('[audio] Penjadwalan reprobe track unverified saat '
+      + 'boot gagal: ' + (err && err.message ? err.message : String(err))
+      + '. Track unverified bisa tetap di luar picker sampai '
+      + 'diperiksa manual.');
+  }
 }
 
 async function shutdown() {

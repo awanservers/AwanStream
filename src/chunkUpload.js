@@ -326,7 +326,14 @@ function cleanupStale() {
 function reconcileOnBoot() {
   if (!fs.existsSync(chunksBaseDir)) return;
   let dirs;
-  try { dirs = fs.readdirSync(chunksBaseDir); } catch (_) { return; }
+  try { dirs = fs.readdirSync(chunksBaseDir); } catch (err) {
+    console.error('[chunkUpload] Pemulihan sesi upload chunk saat '
+      + 'boot gagal membaca direktori chunk: '
+      + (err && err.message ? err.message : String(err))
+      + '. Sesi upload yang belum selesai tidak bisa dilanjutkan '
+      + 'boot ini.');
+    return;
+  }
   let restored = 0;
   for (const dir of dirs) {
     if (!isValidUploadId(dir)) continue;
@@ -340,7 +347,12 @@ function reconcileOnBoot() {
         receivedChunks: scanReceivedChunks(meta.uploadId, meta),
       });
       restored++;
-    } catch (_) { /* corrupt meta — skip */ }
+    } catch (err) {
+      console.error('[chunkUpload] Meta sesi upload chunk ' + dir
+        + ' rusak/tidak terbaca (' + (err && err.message
+          ? err.message : String(err)) + '); sesi itu tidak '
+        + 'dipulihkan dan chunk-nya dibiarkan untuk cleanup.');
+    }
   }
   if (restored > 0) {
     console.log(`[chunkUpload] restored ${restored} resumable upload session${restored > 1 ? 's' : ''}`);

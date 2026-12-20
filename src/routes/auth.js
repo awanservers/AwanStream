@@ -4,6 +4,8 @@ const { db } = require('../db');
 const { hasAnyUser, sessionUser } = require('../auth');
 const rateLimit = require('../rateLimit');
 const { audit } = require('../audit');
+const { validatePostedFields } = require('../postedFields');
+const { verifyPassword } = require('../passwords');
 
 const router = express.Router();
 
@@ -24,14 +26,25 @@ router.get('/setup', (req, res) => {
 router.post('/setup', setupLimiter, (req, res) => {
   if (hasAnyUser()) return res.redirect('/login');
 
-  const username = (req.body.username || '').trim();
-  const password = req.body.password || '';
-  const confirm = req.body.confirm || '';
+  const body = req.body || {};
+  const username = typeof body.username === 'string' ? body.username.trim() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  const confirm = typeof body.confirm === 'string' ? body.confirm : '';
 
   const renderErr = (msg) => {
     req.rateLimit && req.rateLimit.recordFailure();
     return res.status(400).render('setup', { error: msg, username });
   };
+  // Shape only, no DB lookups: setup is unauthenticated, so a
+  // filled video_id/folder_id/group id must get the identical
+  // answer whether the row exists or not — the full validator
+  // turned this form into an existence oracle. A junk field is
+  // also not a password failure, so it never feeds the limiter.
+  const postedSetup = validatePostedFields(db, body,
+    { req, shapeOnly: true, folderType: null });
+  if (postedSetup.error) {
+    return res.status(400).render('setup', { error: postedSetup.error, username });
+  }
 
   if (username.length < 3) return renderErr('Username minimal 3 karakter.');
   if (!/^[a-zA-Z0-9_.-]+$/.test(username)) {
@@ -67,10 +80,21 @@ router.get('/login', (req, res) => {
 
 router.post('/login', loginLimiter, (req, res) => {
   if (!hasAnyUser()) return res.redirect('/setup');
-  const { username, password } = req.body;
+  const body = req.body || {};
+  const username = typeof body.username === 'string' ? body.username : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  // Shape only, no DB lookups (see setup): wrong password + a
+  // real video_id and wrong password + video_id=99999 must be
+  // indistinguishable, and junk fields must not count as
+  // password failures toward the lockout.
+  const postedLogin = validatePostedFields(db, body,
+    { req, shapeOnly: true, folderType: null });
+  if (postedLogin.error) {
+    return res.status(400).render('login', { error: postedLogin.error });
+  }
   // Second bucket per username (higher threshold): rotating source IPs
   // must not give unlimited guesses at one account. 10 failures / 15 min.
-  const userKey = 'user:' + String(username || '').trim().toLowerCase();
+  const userKey = 'user:' + username.trim().toLowerCase();
   const userStatus = rateLimit.check(userKey, 10);
   if (!userStatus.allowed) {
     const mins = Math.ceil(userStatus.retryAfterSec / 60);
@@ -79,12 +103,31 @@ router.post('/login', loginLimiter, (req, res) => {
       error: `Terlalu banyak percobaan untuk akun ini. Coba lagi dalam ${mins} menit.`,
     });
   }
-  const user = db.prepare('SELECT * FROM users WHERE username = ?').get((username || '').trim());
-  if (!user || !bcrypt.compareSync(password || '', user.password_hash)) {
+  // Username comparison is byte-exact (round 20): a legacy
+  // username COLLATE NOCASE column would match a case-variant
+  // account and check the password against the wrong row, and
+  // duplicate usernames must not be guessed between.
+  const userRows = db.prepare('SELECT * FROM users WHERE '
+    + "typeof(username) = 'text' "
+    + 'AND CAST(username AS BLOB) = CAST(? AS BLOB)')
+    .all(username.trim());
+  if (userRows.length > 1) {
+    console.error('[auth] Login ditolak: username yang dimasukkan '
+      + 'cocok dengan ' + userRows.length + ' baris users; '
+      + 'perbaiki username duplikat itu manual.');
+  }
+  const user = userRows.length === 1 ? userRows[0] : null;
+  // Always bcrypt work totalling at least one cost-10 compare
+  // (dummy hash for a ghost username, incl. array/empty password;
+  // see src/passwords.js for the accepted cost-11/12 imported-hash
+  // timing tradeoff): short-circuiting on !user answered ghosts in
+  // 2-3ms vs 84-110ms for a real user, a username-enumeration
+  // timing oracle behind the identical 401.
+  if (!verifyPassword(password, user ? user.password_hash : null)) {
     rateLimit.recordFailure(userKey, 10);
     const status = req.rateLimit ? req.rateLimit.recordFailure() : null;
     // Audit log: failed attempt with redacted username.
-    const safeUser = String(username || '').slice(0, 32).replace(/[^\x20-\x7E]/g, '?');
+    const safeUser = username.slice(0, 32).replace(/[^\x20-\x7E]/g, '?');
     console.warn(
       `[auth] failed login from ${req.rateLimit ? req.rateLimit.key : '-'} ` +
       `user="${safeUser}"` +

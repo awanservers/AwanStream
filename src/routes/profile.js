@@ -4,6 +4,7 @@
 const express = require('express');
 const { db } = require('../db');
 const youtubeManager = require('../youtubeManager');
+const { validatePostedFields } = require('../postedFields');
 
 const router = express.Router();
 // Express 4 does not catch async handler rejections: a DB throw
@@ -71,10 +72,20 @@ router.get('/', asyncHandler(async (req, res) => {
 // Backward-compat: any old form/link posting to /profile or
 // /profile/password is forwarded to the canonical /users/me handlers.
 router.post('/', (req, res, next) => {
+  // Query-string known fields would be lost in the 307 hop; the
+  // body itself is re-validated by /users/me.
+  const postedProfile = validatePostedFields(db, {}, { req });
+  if (postedProfile.error) {
+    return res.redirect('/users?error=' + encodeURIComponent(postedProfile.error));
+  }
   req.url = '/me';
   res.redirect(307, '/users/me');
 });
 router.post('/password', (req, res) => {
+  const postedProfile = validatePostedFields(db, {}, { req });
+  if (postedProfile.error) {
+    return res.redirect('/users?error=' + encodeURIComponent(postedProfile.error));
+  }
   res.redirect(307, '/users/me/password');
 });
 

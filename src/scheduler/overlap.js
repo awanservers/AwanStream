@@ -11,6 +11,7 @@
 
 const { computeNextOccurrence, parseRepeatDays, isValidTime } = require('./occurrence');
 const { safeTz } = require('../timezone');
+const { parseScheduleTime } = require('../scheduleTime');
 
 const WEEK_MIN = 7 * 24 * 60;
 
@@ -39,10 +40,15 @@ function occurrenceMinutes(s) {
 }
 
 function windowOf(s) {
-  const start = s.start_at ? new Date(s.start_at).getTime() : NaN;
-  if (Number.isNaN(start)) return null;
-  const stop = s.stop_at ? new Date(s.stop_at).getTime() : Infinity;
-  return { start, stop: Number.isNaN(stop) ? Infinity : stop };
+  // Stored-time semantics shared with the scheduler (round 20):
+  // space/no-zone = UTC, offset honoured, impossible date = no
+  // window. Date.parse read space times as server-local and
+  // normalised Feb 30 into March.
+  const start = parseScheduleTime(s.start_at);
+  if (start === null) return null;
+  const stop = s.stop_at == null ? Infinity
+    : parseScheduleTime(s.stop_at);
+  return { start, stop: stop === null ? Infinity : stop };
 }
 
 function windowsOverlap(a, b) {

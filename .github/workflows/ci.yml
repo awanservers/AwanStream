@@ -57,6 +57,108 @@ jobs:
       - name: Stream routes regression tests (playlist mode per-stream, RTMP credentials)
         run: node scripts/test-stream-routes.js
 
+      - name: Playlist/title major regression tests (CSV roundtrip, sync, type validation)
+        run: node scripts/test-playlist-title-majors.js
+
+      - name: Auth oracle regression tests (login/setup shape-only, rate limit)
+        run: node scripts/test-auth-oracle.js
+
+      - name: Round 8 regression tests (unavailable fields, type, timing)
+        run: node scripts/test-round8-unavailable-type-timing.js
+
+      - name: Round 9 regression tests (folder cross-type, bcrypt cost, legacy)
+        run: node scripts/test-round9-folder-cost-legacy.js
+
+      - name: Round 10 regression tests (legacy migration, unknown type)
+        run: node scripts/test-round10-legacy-migration-unknown-type.js
+
+      - name: Round 11 regression tests (content-based legacy inference, folder cleanup)
+        run: node scripts/test-round11-legacy-content-inference.js
+
+      - name: Round 12 regression tests (no type column at all, split inference failure)
+        run: node scripts/test-round12-no-type-column.js
+
+      - name: Round 13 regression tests (case-variant/missing columns, orphan refs)
+        run: node scripts/test-round13-legacy-schema-orphans.js
+
+      - name: Round 14 regression tests (generated columns, asset orphans, orphan scale)
+        run: node scripts/test-round14-generated-orphan-scale.js
+
+      - name: Round 15 regression tests (all orphan targets, sequence sanitation, bare/view tables)
+        run: node scripts/test-round15-orphan-targets-seq.js
+
+      - name: Round 16 regression tests (namespace collisions, negative orphans, RAISE(IGNORE) verification)
+        run: node scripts/test-round16-namespace-orphan-negative.js
+
+      - name: Round 17 regression tests (STRICT tables, partial unique index, secret migration verification)
+        run: node scripts/test-round17-strict-partial-secret.js
+
+      - name: Round 18 regression tests (secret row identity, int64, quoted collation, session touch/cleanup)
+        run: node scripts/test-round18-secret-rowid-collation-session.js
+
+      - name: Round 19 regression tests (identity alias shadowing, session expiry types, int64 resume, reprobe ids, collation forms, generated secret)
+        run: node scripts/test-round19-identity-session-int64.js
+
+      - name: Round 20 regression tests (schedule time epochs, session NOCASE, duplicate ids, int64 routes)
+        run: node scripts/test-round20-schedule-session-duplicates.js
+
+      - name: Round 21 regression tests (per-decision schedule gates, next-schedule epoch)
+        run: node scripts/test-round21-schedule-gates-next.js
+
+      - name: Round 22 regression tests (edit-stream prefill unchanged, physical schedule identity)
+        run: node scripts/test-round22-edit-schedule-identity.js
+
+      - name: Round 23 regression tests (stale empty token, edit-schedule prefill unchanged, by-token legacy-id actions)
+        run: node scripts/test-round23-stale-prefill-token-actions.js
+
+      - name: Round 24 regression tests (stop-failed mark persistent across edit/delete/resume/scheduler, retry-stop UI)
+        run: node scripts/test-round24-stop-failed-mark.js
+
+      - name: Round 25 regression tests (stop-failed mark gates scheduler start, schedule create/insert, manual start)
+        run: node scripts/test-round25-marked-start-create.js
+
+      - name: Round 26 regression tests (canonical RTMP endpoint equivalence, unknown/orphan mark keys)
+        run: node scripts/test-round26-url-equivalence.js
+
+      - name: Round 27 regression tests (userinfo/numeric-IP equivalence, dot-segment/tab exact, orphan retry UI, empty marked URL)
+        run: node scripts/test-round27-userinfo-ip-dot.js
+
+      - name: Round 28 regression tests (raw-@ credential redaction, lowercase orphan mark definition)
+        run: node scripts/test-round28-redact-orphan-case.js
+
+      - name: Round 29 regression tests (slash/@/slash + quote/control delimiter credential redaction)
+        run: node scripts/test-round29-redact-delimiters.js
+
+      - name: Round 30 regression tests (>4 fragment passphrase/query redaction, glued URL key redaction)
+        run: node scripts/test-round30-redact-fragments-glue.js
+
+      - name: Round 31 regression tests (partial scheme holdback any glue, embedded scheme redaction)
+        run: node scripts/test-round31-partial-scheme-holdback.js
+
+      - name: Round 32 regression tests (embedded scheme in authority, scheme-like redaction)
+        run: node scripts/test-round32-embedded-authority-scheme.js
+
+      - name: Round 33 regression tests (multiple embedded assert, writer composite holdback, long-tab partial, encoding separators)
+        run: node scripts/test-round33-multiple-embedded-composite.js
+
+      - name: Round 34 regression tests (encoded credential delimiters, interleaved embedded target key, healthy entity exact)
+        run: node scripts/test-round34-encoded-delimiters-interleave.js
+
+      - name: Round 35 regression tests (leading-zero entities, whitespace credential delimiters, cross-encoding, whitespace key)
+        run: node scripts/test-round35-leading-zero-whitespace-delimiters.js
+
+      - name: Round 36 regression tests (cross-encoding lookalikes, canonical encoded whitespace, healthy port/entity-amp, target key fragment)
+        run: node scripts/test-round36-cross-lookalike-canonical-whitespace.js
+
+      - name: Round 37 regression tests (target key slash cross-@ semicolon boundary, healthy whitespace authority outer/embedded, ZWSP port)
+        run: node scripts/test-round37-cross-key-whitespace-authority.js
+
+      - name: Round 38 regression tests (cross terminator percent/entity/double, percent-UTF8 whitespace authority, port-digit whitespace password)
+        run: node scripts/test-round38-cross-terminator-percent-whitespace.js
+
+      - name: Round 39 regression tests (nested terminator, percent-encoded entity body in amp/semi/percnt/interleave prefixes, port-digit query companion, entity-percent tail percent-body)
+        run: node scripts/test-round39-nested-terminator-percent-body.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

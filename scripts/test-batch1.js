@@ -285,14 +285,22 @@ async function main() {
   check('invalid date_range_start rejected, nothing written',
     /error=/.test(r.location) && countStreams() === s0 && countSched() === c0, r.location);
 
+  // repeat_days junk/out-of-range tokens reject the whole post
+  // (round 5): '1,2,x,9' used to be silently stored as '1,2'.
+  s0 = countStreams(); c0 = countSched();
+  r = await post('/schedules', [['name', 'Sched Daily Junk Days'], ['video_id', V], ['stream_key', 'dk-junk'],
+    ['schedule_type', 'daily'], ['daily_time_start', '06:00'], ['daily_time_stop', '07:00'],
+    ['repeat_days', '1,2,x,9'], ['date_range_end', '2099-12-31']], cookie);
+  check('repeat_days junk token rejected, nothing written',
+    /error=/.test(r.location) && countStreams() === s0 && countSched() === c0, r.location);
   s0 = countStreams(); c0 = countSched();
   r = await post('/schedules', [['name', 'Sched Daily'], ['video_id', V], ['stream_key', 'dk-0001-0002-0003'],
     ['schedule_type', 'daily'], ['daily_time_start', '06:00'], ['daily_time_stop', '07:00'],
-    ['repeat_days', '1,2,x,9'], ['date_range_end', '2099-12-31']], cookie);
+    ['repeat_days', '1,2'], ['date_range_end', '2099-12-31']], cookie);
   row = db.prepare("SELECT * FROM streams WHERE name='Sched Daily'").get();
   sc = row && db.prepare('SELECT * FROM schedules WHERE stream_id=?').get(row.id);
   check('daily schedule created', r.status === 302 && /notice=/.test(r.location) && sc && sc.schedule_type === 'daily', r.location);
-  check('repeat_days sanitised to weekday digits', sc && sc.repeat_days === '1,2', sc && sc.repeat_days);
+  check('repeat_days valid stored exactly', sc && sc.repeat_days === '1,2', sc && sc.repeat_days);
   check('empty date_range_start -> null, valid end kept', sc && sc.date_range_start === null && sc.date_range_end === '2099-12-31');
 
   s0 = countStreams(); c0 = countSched();
@@ -306,13 +314,19 @@ async function main() {
   check('unknown stream_id rejected, nothing written', /error=/.test(r.location) && countStreams() === s0 && countSched() === c0, r.location);
 
   console.log('\n[8] POST /schedules: array / object input is normalised, never reaches SQLite raw');
+  // Plain text fields still collapse to the first scalar, but id
+  // fields (video/playlist/title/thumbnail/rotation) and enum
+  // fields (platform, playlist_mode, ...) are strict: a repeated
+  // or junk value is rejected, never first-wins or silently
+  // dropped (that drop erased stored groups on stream edit while
+  // reporting success).
   s0 = countStreams(); c0 = countSched();
-  r = await post('/schedules', [['name', 'Sched Arrays'], ['source_type', 'video'], ['video_id', V], ['video_id', ''],
-    ['stream_key', 'ak-1'], ['stream_key', 'ak-2'], ['platform', 'youtube'], ['platform', 'custom'],
-    ['schedule_type', 'once'], ['start_at', '2099-03-01T10:00'], ['start_at', '2099-04-01T10:00'],
+  r = await post('/schedules', [['name', 'Sched Arrays'], ['source_type', 'video'], ['video_id', V],
+    ['stream_key', 'ak-1'], ['stream_key', 'ak-2'], ['platform', 'youtube'],
+    ['schedule_type', 'once'], ['start_at', '2099-03-01T10:00'],
     ['channel_name', 'First'], ['channel_name', 'Second'], ['category', 'Gaming'], ['category', 'Music'],
-    ['title_playlist_id', T1], ['title_playlist_id', ''], ['thumbnail_playlist_id', ''], ['thumbnail_playlist_id', TH],
-    ['audio_volume', '0.5'], ['audio_volume', '9']], cookie);
+    ['title_playlist_id', T1], ['thumbnail_playlist_id', TH],
+    ['audio_volume', '0.5']], cookie);
   row = db.prepare("SELECT * FROM streams WHERE name='Sched Arrays'").get();
   check('duplicated (array) fields -> no 500, schedule created', r.status === 302 && /notice=/.test(r.location) && row, r.location);
   check('array -> first non-empty scalar (channel, category, key, platform)',
@@ -320,16 +334,47 @@ async function main() {
   check('playlist ids normalised to integers',
     row && Number.isInteger(row.title_playlist_id) && row.title_playlist_id === T1 && row.thumbnail_playlist_id === TH && row.video_id === V);
   check('audio_volume normalised', row && row.audio_volume === 0.5 || row.audio_volume === '0.5');
+  // Repeated numeric/time fields are strict like ids/enums/booleans
+  // (round 5): first-wins would silently store a value the user may
+  // not have chosen.
+  s0 = countStreams(); c0 = countSched();
+  r = await post('/schedules', [['name', 'Sched Volume Berulang'], ['video_id', V],
+    ['stream_key', 'ak-vol'], ['schedule_type', 'once'],
+    ['start_at', '2099-03-01T10:00'],
+    ['audio_volume', '0.5'], ['audio_volume', '9']], cookie);
+  check('repeated audio_volume rejected, first does not win',
+    /error=/.test(r.location) && countStreams() === s0 && countSched() === c0,
+    r.location);
+  r = await post('/schedules', [['name', 'Sched Start Berulang'], ['video_id', V],
+    ['stream_key', 'ak-start'], ['schedule_type', 'once'],
+    ['start_at', '2099-03-01T10:00'], ['start_at', '2099-04-01T10:00']], cookie);
+  check('repeated start_at rejected, first does not win',
+    /error=/.test(r.location) && countStreams() === s0 && countSched() === c0,
+    r.location);
+  s0 = countStreams(); c0 = countSched();
+  r = await post('/schedules', [['name', 'Sched Platform Berulang'], ['video_id', V],
+    ['stream_key', 'ak-3'], ['platform', 'youtube'], ['platform', 'custom'],
+    ['schedule_type', 'once'], ['start_at', '2099-03-02T10:00']], cookie);
+  check('repeated platform (enum) rejected, first does not win',
+    /error=/.test(r.location) && countStreams() === s0 && countSched() === c0,
+    r.location);
   s0 = countStreams(); c0 = countSched();
   r = await post('/schedules', [['name[x]', 'obj'], ['video_id[a]', '1'], ['stream_key[]', 'k1'], ['stream_key[]', 'k2'],
     ['schedule_type', 'once'], ['start_at', '2099-03-01T10:00']], cookie);
   check('object-shaped video_id is rejected cleanly (no 500)', r.status === 302 && /error=/.test(r.location) && countStreams() === s0 && countSched() === c0, r.location);
-  s0 = countStreams();
+  s0 = countStreams(); c0 = countSched();
   r = await post('/schedules', [['name', 'Sched Junk Ids'], ['video_id', V], ['stream_key', 'jk-1111-2222'],
     ['schedule_type', 'once'], ['start_at', '2099-03-01T10:00'], ['title_playlist_id', 'abc'], ['thumbnail_playlist_id', '-5'], ['audio_id', '1e3']], cookie);
   row = db.prepare("SELECT * FROM streams WHERE name='Sched Junk Ids'").get();
-  check('non-numeric / negative ids -> null, not passed through',
-    r.status === 302 && /notice=/.test(r.location) && row && row.title_playlist_id === null && row.thumbnail_playlist_id === null && row.audio_id === null, r.location);
+  check('non-numeric / negative playlist ids rejected, nothing written (not dropped to null)',
+    r.status === 302 && /error=/.test(r.location) && !row && countStreams() === s0 && countSched() === c0, r.location);
+  r = await post('/schedules', [['name', 'Sched Repeated Ids'], ['video_id', V], ['stream_key', 'jk-3333-4444'],
+    ['schedule_type', 'once'], ['start_at', '2099-03-01T10:00'],
+    ['title_playlist_id', T1], ['title_playlist_id', '']], cookie);
+  check('repeated title_playlist_id (valid + empty) rejected, nothing written',
+    r.status === 302 && /error=/.test(r.location)
+    && !db.prepare("SELECT 1 FROM streams WHERE name='Sched Repeated Ids'").get()
+    && countStreams() === s0 && countSched() === c0, r.location);
   s0 = countStreams(); c0 = countSched();
   r = await post('/schedules', base1([['title_playlist_id', 99999]]).map((p) => p[0] === 'name' ? ['name', 'Bad Title PL'] : p), cookie);
   check('unknown title playlist rejected, nothing written', /error=/.test(r.location) && countStreams() === s0 && countSched() === c0, r.location);

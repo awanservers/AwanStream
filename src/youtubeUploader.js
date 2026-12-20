@@ -18,10 +18,15 @@
 // upload interrupted by a server restart can resume the same session
 // (until YouTube expires it, which surfaces as an honest 404 error).
 const fs = require('fs');
+const { YOUTUBE_CATEGORY_IDS } = require('./postedFields');
 const path = require('path');
 const { db } = require('./db');
 const { encryptSecret, decryptSecret } = require('./secretBox');
 const youtubeManager = require('./youtubeManager');
+const { resolveRowIdentity } = require('./rowIdentity');
+const {
+  parseExactId, displayId, normalizeRow, formatIdForLog,
+} = require('./exactId');
 
 const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
 const logsDir = path.join(__dirname, '..', 'logs');
@@ -42,6 +47,16 @@ const MIME_BY_EXT = {
 
 // jobId -> { jobState, abortController, logStream, sessionUri, accessToken, filePath }
 const jobs = new Map();
+
+// Round 20: duplicate-id lookups refuse + log once per state
+// (status lookups poll, so an unguarded log would spam).
+const loggedOnce = new Set();
+function logOnce(key, message) {
+  if (loggedOnce.has(key)) return;
+  if (loggedOnce.size > 10000) loggedOnce.clear();
+  loggedOnce.add(key);
+  console.error(message);
+}
 
 // Test seams: fake fetch (stub YouTube), tiny chunks, instant sleep,
 // failing log stream. Production defaults are the real thing.
@@ -346,7 +361,22 @@ function normalizeTags(tags) {
 function resolveOptions(video, opts) {
   let template = null;
   if (opts.templateId !== undefined && opts.templateId !== null && opts.templateId !== '') {
-    template = db.prepare('SELECT * FROM youtube_templates WHERE id=?').get(Number(opts.templateId));
+    const templateId = parseExactId(opts.templateId);
+    const templateRows = templateId === null ? []
+      : db.prepare('SELECT * FROM youtube_templates WHERE id IS ?')
+        .safeIntegers(true).all(templateId).map(normalizeRow);
+    if (templateRows.length > 1) {
+      // Privacy/description must never come from whichever
+      // duplicate copy .get() returned first.
+      console.error('[youtubeUploader] Upload ditolak: template_id '
+        + templateId.toString() + ' cocok dengan '
+        + templateRows.length + ' baris youtube_templates; '
+        + 'perbaiki id duplikat itu manual agar privasi/deskripsi '
+        + 'template lain tidak terpakai.');
+      throw new Error('Template YouTube yang dipilih ambigu '
+        + '(id duplikat). Perbaiki data template manual.');
+    }
+    template = templateRows[0] || null;
     if (!template) throw new Error('Template YouTube yang dipilih tidak ditemukan.');
   }
   const pick = (explicit, fromTemplate, fallback) =>
@@ -373,7 +403,9 @@ function resolveOptions(video, opts) {
   }
 
   const categoryId = String(pick(opts.categoryId, template && template.category_id, '10'));
-  if (!/^\d{1,3}$/.test(categoryId)) throw new Error('Kategori YouTube tidak valid: ' + categoryId);
+  if (!YOUTUBE_CATEGORY_IDS.has(categoryId)) {
+    throw new Error('Kategori YouTube tidak valid: ' + categoryId);
+  }
 
   const isAiContent = !!pick(
     opts.isAiContent,
@@ -387,7 +419,17 @@ function resolveOptions(video, opts) {
 function resolveAccount(opts) {
   if (opts.accountId !== undefined && opts.accountId !== null && opts.accountId !== '') {
     const acc = youtubeManager.getAccount(opts.accountId);
-    if (!acc) throw new Error('Channel YouTube yang dipilih tidak ditemukan.');
+    if (!acc) {
+      const exact = parseExactId(opts.accountId);
+      const n = exact === null ? 0 : Number(db.prepare(
+        'SELECT COUNT(*) AS c FROM youtube_accounts WHERE id IS ?')
+        .safeIntegers(true).get(exact).c);
+      if (n > 1) {
+        throw new Error('Channel YouTube yang dipilih ambigu '
+          + '(id duplikat). Perbaiki data koneksi manual.');
+      }
+      throw new Error('Channel YouTube yang dipilih tidak ditemukan.');
+    }
     if (!youtubeManager.isValidated(acc)) {
       throw new Error(
         'Channel "' + (acc.channel_title || acc.channel_id || acc.id) +
@@ -410,21 +452,26 @@ function resolveAccount(opts) {
 
 function assertNoActiveJob(videoId) {
   for (const [, j] of jobs) {
-    if (j.jobState.videoId === videoId &&
+    if (String(j.jobState.videoId) === String(displayId(videoId)) &&
         (j.jobState.status === 'pending' || j.jobState.status === 'uploading')) {
       throw new Error('Upload YouTube untuk video ini sudah berjalan.');
     }
   }
 }
 
-function launchJob({ uploadId, video, filePath, totalBytes, meta, sessionUri, resumedFrom }) {
+function launchJob({
+  uploadId, video, filePath, totalBytes, meta, sessionUri, resumedFrom,
+  identity = null, identityRow = null,
+}) {
   const jobId = genJobId();
-  const logStream = createLogStream(uploadId);
+  const logStream = createLogStream(displayId(uploadId));
   const jobState = {
     jobId,
-    uploadId,
-    videoId: video.id,
-    accountId: meta.accountId,
+    // Display/JSON form: Number when safe, decimal string
+    // when int64 — never a lossy Number (round 19).
+    uploadId: displayId(uploadId),
+    videoId: displayId(video.id),
+    accountId: displayId(meta.accountId),
     channelId: meta.channelId,
     channelTitle: meta.channelTitle || null,
     title: meta.title,
@@ -433,7 +480,7 @@ function launchJob({ uploadId, video, filePath, totalBytes, meta, sessionUri, re
     privacy: meta.privacy,
     categoryId: meta.categoryId,
     isAiContent: meta.isAiContent,
-    templateId: meta.templateId || null,
+    templateId: meta.templateId ? displayId(meta.templateId) : null,
     status: 'pending',
     bytesSent: resumedFrom || 0,
     totalBytes,
@@ -451,17 +498,37 @@ function launchJob({ uploadId, video, filePath, totalBytes, meta, sessionUri, re
     sessionUri: sessionUri || null,
     accessToken: null,
     filePath,
+    // Exact row addressing for every status/progress UPDATE:
+    // physical identity when the caller read the row with
+    // one, else the exact BigInt id (id IS ?). A text/real/
+    // duplicate id can therefore never update another row.
+    uploadIdentity: identity && identityRow
+      && identity.hasValues(identityRow) ? identity : null,
+    uploadIdentityRow: identityRow,
+    uploadIdExact: parseExactId(uploadId),
+    accountIdExact: parseExactId(meta.accountId),
   };
   jobs.set(jobId, entry);
   safeLog(logStream,
     `\n=== ${new Date().toISOString()} ${sessionUri ? 'resuming' : 'starting'} upload job=${jobId} ` +
-    `uploadId=${uploadId} video=${video.id} channel=${meta.channelTitle || meta.channelId} ` +
+    `uploadId=${formatIdForLog(uploadId)} video=${formatIdForLog(video.id)} channel=${meta.channelTitle || meta.channelId} ` +
     `privacy=${meta.privacy} category=${meta.categoryId} ai=${meta.isAiContent ? 1 : 0} ` +
     `title="${meta.title}" bytes=${totalBytes}\n`);
   performUpload(entry).catch((err) => {
     safeLog(logStream, `\n=== unexpected error: ${err && err.message}\n`);
   });
-  return { jobId, uploadId };
+  return { jobId, uploadId: jobState.uploadId };
+}
+
+// UPDATE exactly this job's upload row (see launchJob).
+function updateUploadRow(entry, setSql, params = []) {
+  if (entry.uploadIdentity) {
+    return db.prepare('UPDATE youtube_uploads SET ' + setSql
+      + ' WHERE ' + entry.uploadIdentity.whereSql())
+      .run(...params, ...entry.uploadIdentity.values(entry.uploadIdentityRow));
+  }
+  return db.prepare('UPDATE youtube_uploads SET ' + setSql
+    + ' WHERE id IS ?').run(...params, entry.uploadIdExact);
 }
 
 /**
@@ -471,9 +538,26 @@ function launchJob({ uploadId, video, filePath, totalBytes, meta, sessionUri, re
  * the chosen template, then defaults. Privacy is sent exactly as chosen.
  */
 function start(videoId, opts = {}) {
-  const id = Number(videoId);
-  const video = db.prepare('SELECT * FROM videos WHERE id=?').get(id);
-  if (!video) throw new Error('Video tidak ditemukan.');
+  const id = parseExactId(videoId);
+  if (id === null) {
+    console.error('[youtubeUploader] Upload ditolak: video_id '
+      + formatIdForLog(videoId) + ' bukan integer eksak, jadi '
+      + 'video yang dimaksud tidak bisa ditunjuk tanpa risiko '
+      + 'mengupload video lain.');
+    throw new Error('Video tidak ditemukan.');
+  }
+  const videoRows = db.prepare('SELECT * FROM videos WHERE id IS ?')
+    .safeIntegers(true).all(id);
+  if (videoRows.length !== 1) {
+    if (videoRows.length > 1) {
+      console.error('[youtubeUploader] Upload ditolak: video_id '
+        + id.toString() + ' cocok dengan ' + videoRows.length
+        + ' baris videos; perbaiki id duplikat itu manual agar '
+        + 'tidak salah mengupload video lain.');
+    }
+    throw new Error('Video tidak ditemukan.');
+  }
+  const video = normalizeRow(videoRows[0]);
   const filePath = path.join(uploadDir, video.filename);
   if (!fs.existsSync(filePath)) throw new Error('File video tidak ada di disk.');
   const totalBytes = fs.statSync(filePath).size;
@@ -488,13 +572,15 @@ function start(videoId, opts = {}) {
     (video_id, account_id, channel_id, title, description, tags, is_ai_content,
      template_id, privacy, category_id, status, total_bytes, started_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, CURRENT_TIMESTAMP)`)
-    .run(id, account.id, account.channel_id, resolved.title, resolved.description,
+    .safeIntegers(true)
+    .run(id, parseExactId(account.id), account.channel_id, resolved.title,
+      resolved.description,
       resolved.tags.join(','), resolved.isAiContent ? 1 : 0,
-      resolved.template ? resolved.template.id : null,
+      resolved.template ? parseExactId(resolved.template.id) : null,
       resolved.privacy, resolved.categoryId, totalBytes);
 
   return launchJob({
-    uploadId: Number(info.lastInsertRowid),
+    uploadId: info.lastInsertRowid,
     video,
     filePath,
     totalBytes,
@@ -511,25 +597,53 @@ function start(videoId, opts = {}) {
 }
 
 /** Resume an interrupted upload row via its stored resumable session. */
-async function resume(uploadId) {
-  const row = db.prepare('SELECT * FROM youtube_uploads WHERE id=?').get(Number(uploadId));
-  if (!row) throw new Error('Riwayat upload tidak ditemukan.');
+async function resumeRow(row, identity = null) {
   if (!row.resumable_session_enc) {
     throw new Error('Upload ini tidak punya sesi resumable tersimpan; mulai upload baru.');
   }
   if (row.status === 'done' || row.status === 'cancelled') {
     throw new Error('Upload ini sudah ' + row.status + ' dan tidak bisa dilanjutkan.');
   }
-  const video = db.prepare('SELECT * FROM videos WHERE id=?').get(row.video_id);
-  if (!video) throw new Error('Video tidak ditemukan.');
+  const videoId = parseExactId(row.video_id);
+  const videoRows = videoId === null ? []
+    : db.prepare('SELECT * FROM videos WHERE id IS ?')
+      .safeIntegers(true).all(videoId).map(normalizeRow);
+  if (videoRows.length > 1) {
+    // The stored session belongs to one specific file; a
+    // duplicate video id must not resume with another copy's
+    // file (round 20).
+    console.error('[youtubeUploader] Resume upload id='
+      + formatIdForLog(row.id) + ' ditolak: video_id '
+      + videoId.toString() + ' cocok dengan ' + videoRows.length
+      + ' baris videos; sesi upload dipertahankan dan tidak ada '
+      + 'video lain yang diupload. Perbaiki id duplikat itu manual.');
+    throw new Error('Video upload ini ambigu (id duplikat). '
+      + 'Sesi upload dipertahankan.');
+  }
+  const video = videoRows[0] || null;
+  if (!video) {
+    console.error('[youtubeUploader] Resume upload id='
+      + formatIdForLog(row.id) + ' gagal: video_id '
+      + formatIdForLog(row.video_id) + ' bukan integer eksak '
+      + 'atau videonya tidak ada; sesi upload dipertahankan '
+      + 'dan tidak ada video lain yang diupload.');
+    throw new Error('Video tidak ditemukan.');
+  }
   const filePath = path.join(uploadDir, video.filename);
   if (!fs.existsSync(filePath)) throw new Error('File video tidak ada di disk.');
   const totalBytes = fs.statSync(filePath).size;
-  if (totalBytes !== row.total_bytes) {
+  if (totalBytes !== Number(row.total_bytes)) {
     throw new Error('File video berubah sejak upload dimulai; mulai upload baru agar tidak korup.');
   }
   const account = youtubeManager.getAccount(row.account_id);
-  if (!account) throw new Error('Channel tujuan upload ini sudah diputuskan; mulai upload baru.');
+  if (!account) {
+    console.error('[youtubeUploader] Resume upload id='
+      + formatIdForLog(row.id) + ' gagal: account_id '
+      + formatIdForLog(row.account_id) + ' bukan integer eksak, '
+      + 'ambigu (id duplikat), atau channel-nya sudah '
+      + 'diputuskan; sesi upload dipertahankan.');
+    throw new Error('Channel tujuan upload ini sudah diputuskan; mulai upload baru.');
+  }
   const sessionUri = decryptSecret(row.resumable_session_enc);
   assertAllowedSessionUri(sessionUri);
   // Re-validate the account for real before resuming (explicit user
@@ -542,7 +656,14 @@ async function resume(uploadId) {
       '; sesi upload dipertahankan, periksa halaman YouTube lalu coba lagi.');
   }
   assertNoActiveJob(video.id);
-  db.prepare(`UPDATE youtube_uploads SET status='pending', last_error=NULL WHERE id=?`).run(row.id);
+  if (identity && identity.hasValues(row)) {
+    db.prepare("UPDATE youtube_uploads SET status='pending', "
+      + 'last_error=NULL WHERE ' + identity.whereSql())
+      .run(...identity.values(row));
+  } else {
+    db.prepare(`UPDATE youtube_uploads SET status='pending', last_error=NULL WHERE id IS ?`)
+      .run(parseExactId(row.id));
+  }
   return launchJob({
     uploadId: row.id,
     video,
@@ -561,14 +682,46 @@ async function resume(uploadId) {
       templateId: row.template_id || null,
     },
     sessionUri,
-    resumedFrom: row.bytes_sent || 0,
+    resumedFrom: Number(row.bytes_sent) || 0,
+    identity,
+    identityRow: row,
   });
 }
 
-function persistProgress(jobState) {
+async function resume(uploadId) {
+  // Round 19: a Number conversion turned id 9007199254740993
+  // into ...992 and resumed (or errored) the wrong row while
+  // the real one hung in 'uploading' forever. Parse exactly;
+  // an id that cannot be named exactly is refused + logged.
+  const id = parseExactId(uploadId);
+  if (id === null) {
+    console.error('[youtubeUploader] Resume ditolak: upload id '
+      + formatIdForLog(uploadId) + ' bukan integer eksak '
+      + '(sudah kehilangan presisi atau bukan angka), jadi '
+      + 'baris yang dimaksud tidak bisa ditunjuk tanpa risiko '
+      + 'melanjutkan upload lain.');
+    throw new Error('Riwayat upload tidak ditemukan.');
+  }
+  const identity = resolveRowIdentity(db, 'youtube_uploads');
+  const rows = db.prepare(
+    'SELECT ' + (identity ? identity.selectSql() + ', ' : '')
+    + '* FROM youtube_uploads WHERE id IS ?')
+    .safeIntegers(true).all(id);
+  if (!rows.length) throw new Error('Riwayat upload tidak ditemukan.');
+  if (rows.length > 1) {
+    console.error('[youtubeUploader] Resume ditolak: upload id '
+      + id.toString() + ' cocok dengan ' + rows.length
+      + ' baris youtube_uploads; perbaiki id duplikat itu '
+      + 'manual agar tidak melanjutkan upload yang salah.');
+    throw new Error('Riwayat upload tidak ditemukan.');
+  }
+  return resumeRow(normalizeRow(rows[0]), identity);
+}
+
+function persistProgress(entry) {
   try {
-    db.prepare('UPDATE youtube_uploads SET bytes_sent=?, percent=? WHERE id=?')
-      .run(jobState.bytesSent, jobState.percent, jobState.uploadId);
+    updateUploadRow(entry, 'bytes_sent=?, percent=?',
+      [entry.jobState.bytesSent, entry.jobState.percent]);
   } catch (_) {}
 }
 
@@ -578,7 +731,7 @@ function setConfirmedOffset(entry, offset) {
   jobState.percent = jobState.totalBytes
     ? Math.min(100, Math.floor((jobState.bytesSent / jobState.totalBytes) * 100))
     : 0;
-  persistProgress(jobState);
+  persistProgress(entry);
 }
 
 async function readBody(resp) {
@@ -622,8 +775,8 @@ async function createSession(entry) {
   assertAllowedSessionUri(location);
   entry.sessionUri = location;
   try {
-    db.prepare('UPDATE youtube_uploads SET resumable_session_enc=? WHERE id=?')
-      .run(encryptSecret(location), jobState.uploadId);
+    updateUploadRow(entry, 'resumable_session_enc=?',
+      [encryptSecret(location)]);
   } catch (_) {}
   safeLog(entry.logStream, `=== resumable session created (URI not logged)\n`);
 }
@@ -714,10 +867,9 @@ function finishDone(entry, videoResource) {
   jobState.percent = 100;
   jobState.warning = warnings.length ? warnings.join(' ') : null;
   jobState.finishedAt = Date.now();
-  db.prepare(`UPDATE youtube_uploads SET status='done', youtube_video_id=?, percent=100,
+  updateUploadRow(entry, `status='done', youtube_video_id=?, percent=100,
     bytes_sent=total_bytes, last_error=?, resumable_session_enc=NULL,
-    finished_at=CURRENT_TIMESTAMP WHERE id=?`)
-    .run(ytId, jobState.warning, jobState.uploadId);
+    finished_at=CURRENT_TIMESTAMP`, [ytId, jobState.warning]);
   safeLog(entry.logStream,
     `\n=== ${new Date().toISOString()} upload done youtube_id=${ytId} privacy=${appliedPrivacy || jobState.privacy}` +
     (jobState.warning ? ` warning="${jobState.warning}"` : '') + '\n');
@@ -727,7 +879,7 @@ async function performUpload(entry) {
   const { jobState } = entry;
   jobState.status = 'uploading';
   try {
-    db.prepare(`UPDATE youtube_uploads SET status='uploading' WHERE id=?`).run(jobState.uploadId);
+    updateUploadRow(entry, `status='uploading'`);
   } catch (_) {}
 
   let failures = 0;
@@ -740,7 +892,7 @@ async function performUpload(entry) {
   let highWaterOffset = 0;
   let refreshedOnce = false;
   try {
-    entry.accessToken = await youtubeManager.getAccessToken(jobState.accountId, tokenOpts(entry));
+    entry.accessToken = await youtubeManager.getAccessToken(entry.accountIdExact, tokenOpts(entry));
     let offset = 0;
     // A cached access token can be revoked while the refresh token is
     // still good: on a first 401, force one refresh and retry the
@@ -749,7 +901,7 @@ async function performUpload(entry) {
       try { return await fn(); } catch (err) {
         if (!err || err.status !== 401) throw err;
         entry.accessToken = await youtubeManager.getAccessToken(
-          jobState.accountId, tokenOpts(entry, { forceRefresh: true }));
+          entry.accountIdExact, tokenOpts(entry, { forceRefresh: true }));
         refreshedOnce = true;
         return fn();
       }
@@ -812,7 +964,7 @@ async function performUpload(entry) {
           entry.abortController.signal);
         if (status === 401 && !refreshedOnce) {
           refreshedOnce = true;
-          entry.accessToken = await youtubeManager.getAccessToken(jobState.accountId, tokenOpts(entry, { forceRefresh: true }));
+          entry.accessToken = await youtubeManager.getAccessToken(entry.accountIdExact, tokenOpts(entry, { forceRefresh: true }));
         }
         // Authoritative resume point after any interruption.
         const state = await querySession(entry);
@@ -855,8 +1007,8 @@ async function performUpload(entry) {
         } catch (_) { /* local cancel already recorded */ }
       }
       try {
-        db.prepare(`UPDATE youtube_uploads SET status='cancelled', last_error='Dibatalkan user',
-          resumable_session_enc=NULL, finished_at=CURRENT_TIMESTAMP WHERE id=?`).run(jobState.uploadId);
+        updateUploadRow(entry, `status='cancelled', last_error='Dibatalkan user',
+          resumable_session_enc=NULL, finished_at=CURRENT_TIMESTAMP`);
       } catch (_) {}
       safeLog(entry.logStream, `\n=== ${new Date().toISOString()} upload cancelled\n`);
     } else {
@@ -864,14 +1016,14 @@ async function performUpload(entry) {
       jobState.error = (err && err.message) || String(err);
       const sessionExpired = err && err.code === 'YOUTUBE_SESSION_EXPIRED';
       try {
-        db.prepare(`UPDATE youtube_uploads SET status='error', last_error=?,
+        updateUploadRow(entry, `status='error', last_error=?,
           resumable_session_enc=${sessionExpired ? 'NULL' : 'resumable_session_enc'},
-          finished_at=CURRENT_TIMESTAMP WHERE id=?`).run(jobState.error, jobState.uploadId);
+          finished_at=CURRENT_TIMESTAMP`, [jobState.error]);
       } catch (_) {}
       safeLog(entry.logStream, `\n=== ${new Date().toISOString()} upload error: ${jobState.error}\n`);
       if (err && err.code === 'YOUTUBE_AUTH_ERROR') {
         // Reflect the dead token in the panel instead of "connected".
-        youtubeManager.validateAccount(jobState.accountId).catch(() => {});
+        youtubeManager.validateAccount(entry.accountIdExact).catch(() => {});
       }
     }
   } finally {
@@ -902,6 +1054,13 @@ function listJobs() {
 function sanitizeRow(row) {
   if (!row) return null;
   const { resumable_session_enc, ...rest } = row;
+  // JSON-safe exact ids: unsafe int64 becomes a decimal
+  // string, never a lossy Number or a BigInt.
+  for (const key of Object.keys(rest)) {
+    if (typeof rest[key] === 'bigint' || Buffer.isBuffer(rest[key])) {
+      rest[key] = displayId(rest[key]);
+    }
+  }
   return { ...rest, has_resumable_session: !!resumable_session_enc };
 }
 
@@ -909,15 +1068,54 @@ function getLatestUploadForVideo(videoId) {
   // Chronologically latest row wins. Prioritising an old 'done' hid a
   // newer failed-but-resumable upload (no "Lanjutkan" button, error
   // invisible) behind stale success history.
-  const row = db.prepare(`
-    SELECT * FROM youtube_uploads WHERE video_id=? ORDER BY id DESC LIMIT 1
-  `).get(Number(videoId));
-  return sanitizeRow(row || null);
+  // Round 20: a tie at the maximum id (duplicate rows) or a row
+  // whose id is not an exact integer makes "latest" unprovable —
+  // return null + log once instead of the first copy as truth.
+  const id = parseExactId(videoId);
+  if (id === null) return null;
+  const rows = db.prepare(
+    'SELECT * FROM youtube_uploads WHERE video_id IS ?')
+    .safeIntegers(true).all(id);
+  if (!rows.length) return null;
+  let maxId = null;
+  let winners = [];
+  let unorderable = 0;
+  for (const row of rows) {
+    const exact = parseExactId(row.id);
+    if (exact === null) { unorderable++; continue; }
+    if (maxId === null || exact > maxId) {
+      maxId = exact; winners = [row];
+    } else if (exact === maxId) winners.push(row);
+  }
+  if (unorderable > 0 || winners.length !== 1) {
+    logOnce('latest-upload-ambig:' + id.toString() + ':'
+      + rows.length + ':' + unorderable + ':' + winners.length,
+      '[youtubeUploader] Upload terbaru video_id ' + id.toString()
+      + ' tidak bisa ditentukan: ' + rows.length + ' baris upload, '
+      + unorderable + ' dengan id bukan integer eksak, '
+      + winners.length + ' baris berbagi id terbesar; status '
+      + 'upload video itu tidak ditampilkan agar tidak menebak '
+      + 'baris lain. Perbaiki id duplikat/rusak itu manual.');
+    return null;
+  }
+  return sanitizeRow(winners[0]);
 }
 
 function getUpload(uploadId) {
-  const row = db.prepare('SELECT * FROM youtube_uploads WHERE id=?').get(Number(uploadId));
-  return sanitizeRow(row || null);
+  const id = parseExactId(uploadId);
+  if (id === null) return null;
+  const rows = db.prepare(
+    'SELECT * FROM youtube_uploads WHERE id IS ?')
+    .safeIntegers(true).all(id);
+  if (rows.length > 1) {
+    logOnce('dup-upload:' + id.toString() + ':' + rows.length,
+      '[youtubeUploader] upload id ' + id.toString() + ' cocok '
+      + 'dengan ' + rows.length + ' baris youtube_uploads; '
+      + 'statusnya tidak ditampilkan agar tidak menebak baris '
+      + 'lain. Perbaiki id duplikat itu manual.');
+    return null;
+  }
+  return sanitizeRow(rows[0] || null);
 }
 
 /**
@@ -927,31 +1125,73 @@ function getUpload(uploadId) {
  */
 function reconcileOnBoot({ autoResume = true } = {}) {
   let rows = [];
+  // Round 18: mark ONE physical row (rowid/PK identity).
+  // UPDATE WHERE id=? also errored a healthy upload sharing a
+  // duplicate id, never matched a NULL id, and a lossy int64
+  // id matched nothing. safeIntegers keeps the logged id exact.
+  const identity = resolveRowIdentity(db, 'youtube_uploads');
   try {
     rows = db.prepare(
-      `SELECT * FROM youtube_uploads WHERE status IN ('pending', 'uploading')`
-    ).all();
-  } catch (_) { return; }
+      'SELECT ' + (identity ? identity.selectSql() + ', ' : '')
+      + `* FROM youtube_uploads WHERE status IN ('pending', 'uploading')`
+    ).safeIntegers(true).all();
+  } catch (err) {
+    console.error('[youtubeUploader] Pemeriksaan upload terputus saat '
+      + 'boot gagal: ' + (err && err.message ? err.message : String(err))
+      + '. Upload yang terputus bisa tetap terlihat berjalan.');
+    return;
+  }
+  // Round 17: verify each status UPDATE landed (RAISE(IGNORE)
+  // trigger = silent no-op, upload looks running forever).
+  const markError = (row, message) => {
+    if (!identity || !identity.isUnique(db, row)) {
+      console.error('[youtubeUploader] Upload terputus id='
+        + String(row.id) + ' tidak ditandai error: baris tidak bisa '
+        + 'ditunjuk satu per satu dengan aman (tabel youtube_uploads '
+        + 'tidak punya rowid/primary key yang bisa dipakai atau '
+        + 'id-nya tidak unik), jadi statusnya dibiarkan apa adanya '
+        + 'sampai skema diperbaiki manual.');
+      return;
+    }
+    try {
+      db.prepare("UPDATE youtube_uploads SET status='error', last_error=? WHERE "
+        + identity.whereSql())
+        .run(message, ...identity.values(row));
+      const left = db.prepare('SELECT COUNT(*) AS c FROM youtube_uploads '
+        + 'WHERE ' + identity.whereSql()
+        + " AND status IN ('pending', 'uploading')")
+        .get(...identity.values(row)).c;
+      if (left > 0) {
+        console.error('[youtubeUploader] Penandaan error upload id='
+          + String(row.id) + ' tidak tuntas: statusnya masih '
+          + 'pending/uploading sesudah UPDATE (UPDATE mungkin '
+          + 'diabaikan trigger RAISE(IGNORE); penyebab pastinya '
+          + 'tidak terbukti dari sini) padahal tidak ada upload '
+          + 'berjalan.');
+      }
+    } catch (err) {
+      console.error('[youtubeUploader] Penandaan error upload id='
+        + String(row.id) + ' gagal: '
+        + (err && err.message ? err.message : String(err)));
+    }
+  };
   for (const row of rows) {
     if (autoResume && row.resumable_session_enc) {
-      resume(row.id).catch((err) => {
-        try {
-          db.prepare(`UPDATE youtube_uploads SET status='error', last_error=? WHERE id=?`)
-            .run('Upload terputus restart dan gagal dilanjutkan: ' + err.message, row.id);
-        } catch (_) {}
+      resumeRow(row, identity).catch((err) => {
+        markError(row,
+          'Upload terputus restart dan gagal dilanjutkan: ' + err.message);
       });
       continue;
     }
-    try {
-      db.prepare(`UPDATE youtube_uploads SET status='error',
-        last_error='Upload terputus restart server sebelum sesi resumable terbentuk. Mulai upload baru.'
-        WHERE id=?`).run(row.id);
-    } catch (_) {}
+    markError(row,
+      'Upload terputus restart server sebelum sesi resumable terbentuk. Mulai upload baru.');
   }
 }
 
 function tailLog(uploadId, lines = 100) {
-  const logPath = path.join(logsDir, `youtube-upload-${Number(uploadId)}.log`);
+  const id = parseExactId(uploadId);
+  if (id === null) return '';
+  const logPath = path.join(logsDir, `youtube-upload-${id.toString()}.log`);
   if (!fs.existsSync(logPath)) return '';
   const data = fs.readFileSync(logPath, 'utf8').split('\n');
   return data.slice(-lines).join('\n');
