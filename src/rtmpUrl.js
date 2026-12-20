@@ -43,7 +43,13 @@ function sanitizeRtmpUrl(rtmpUrl) {
   url.password = '';
   url.search = '';
   url.hash = '';
-  return url.href;
+  // Round 31 note: a second scheme glued inside the path
+  // (host/live/key)rtmp://user:pass@host2/live) parses as
+  // path text, so stripping the outer userinfo left the
+  // embedded credential in the display value. Redact any
+  // embedded scheme's credentials; a healthy embedded URL
+  // is preserved exactly.
+  return redactEmbeddedRtmpSchemes(url.href);
 }
 
 // Redact RTMP credentials from free text (ffmpeg log lines echo the full
@@ -394,6 +400,24 @@ function redactRtmpCredentials(text) {
   return out + s.slice(i);
 }
 
+// Redact credentials of a scheme embedded after the first
+// one (glued inside a path: host/live/key)rtmp://user:pass@
+// host2/live). The outer value is left byte-exact — main
+// query/fragment exactness for canonical forms is unchanged
+// — only the embedded token onward is redacted, so a
+// healthy embedded URL survives and differing embedded
+// passwords merely equate (over-block, never leak).
+function redactEmbeddedRtmpSchemes(s) {
+  const re = /rtmps?:\/\//gi;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    if (m.index === 0) continue;
+    return s.slice(0, m.index)
+      + redactRtmpCredentials(s.slice(m.index));
+  }
+  return s;
+}
+
 // Length of the suffix of `text` a streaming log writer must
 // hold back: an RTMP token (or partial scheme) that reaches
 // the end of the pending text may still grow a credential
@@ -403,11 +427,29 @@ function redactRtmpCredentials(text) {
 // followed by a delimiter is safe to emit. Bounded by cap:
 // a longer token is emitted redacted as-is rather than
 // buffering unboundedly.
+// Round 31 minor: a partial scheme at the end of a chunk
+// was only held when the character before it was in a narrow
+// set (start, whitespace, quote, <>, `, ([{, ,;|=), so a
+// second scheme glued on with ) ] } & + ~ * ! \ : . / a
+// control character, or a plain letter (xRTM) was emitted
+// and the next chunk (P://user:pass@host) leaked the
+// password intact through the writer. Now the partial
+// scheme suffix is held whatever precedes it: the longest
+// proper prefix of rtmp:// / rtmps:// (any case, incl. the
+// colon and first slash) ending the text is held, at most
+// 7 chars, so prose is never held beyond that ('for' holds
+// its 'r', a trailing 'rtm' word is over-held until the
+// next chunk or end-of-stream flush — safe). Only the last
+// 7 chars are examined, so the check is O(1) on any prose
+// length. The partial suffix is held even when the token
+// hold exceeds the cap: emitting an over-cap token redacted
+// as-is must not also emit the partial scheme that would
+// let the next chunk's credential through unrecognised.
 function rtmpHoldbackLength(text, cap) {
   const limit = cap || 16384;
   const s = String(text || '');
-  const partial = /(?:^|[\s"'<>`([{,;|=])(r|rt|rtm|rtmp|rtmps|rtmp:|rtmps:|rtmp:\/|rtmps:\/)$/i
-    .exec(s);
+  const partial = /(rtmps:\/|rtmp:\/|rtmps:|rtmp:|rtmps|rtmp|rtm|rt|r)$/i
+    .exec(s.slice(-7));
   let hold = partial ? partial[1].length : 0;
   RTMP_SCHEME_RE.lastIndex = 0;
   let m;
@@ -449,9 +491,11 @@ function rtmpHoldbackLength(text, cap) {
         if (incomplete && chunks > 0) holdFrom = last.index;
       }
     }
-    if (holdFrom !== -1) hold = Math.max(hold, s.length - holdFrom);
+    if (holdFrom !== -1 && s.length - holdFrom <= limit) {
+      hold = Math.max(hold, s.length - holdFrom);
+    }
   }
-  return hold > limit ? 0 : hold;
+  return hold;
 }
 
 // Round 26/27: ONE canonical form for "same RTMP endpoint"
@@ -609,7 +653,13 @@ function canonicalRtmpUrl(rtmpUrl) {
   const rawPath = cut === -1 ? tail : tail.slice(0, cut);
   const rawSuffix = cut === -1 ? '' : tail.slice(cut);
   const path = rawPath.replace(/\/+$/, '');
-  return scheme + '://' + host + port + path + rawSuffix;
+  // Round 31 note: raw path exactness kept a second scheme
+  // glued inside the path (key)rtmp://user:pass@host2/live)
+  // credential and all in the canonical form, which must
+  // never leak. Redact the embedded scheme onward only;
+  // the main path/query stay exact.
+  return redactEmbeddedRtmpSchemes(
+    scheme + '://' + host + port + path + rawSuffix);
 }
 
 // Same push target? a/b: { url, key, keyUnknown }. keyUnknown

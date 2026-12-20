@@ -171,7 +171,12 @@ function secretPrefixSuffixLength(text, secret) {
 // (plus a partial scheme prefix) until a delimiter proves it
 // complete or the stream ends. Bounded: a token longer than
 // the cap is emitted redacted as-is rather than buffering
-// unboundedly.
+// unboundedly. Round 31: the partial scheme suffix (<= 7
+// chars) is held whatever character glues it on — ) ] } & +
+// ~ * ! \ : . / control, a letter (xRTM) — and even when the
+// token hold exceeds the cap, so a split second scheme can
+// never emit its first half and leak the password in the
+// next chunk.
 const RTMP_TOKEN_HOLD_CAP = 16384;
 function rtmpTokenSuffixLength(text) {
   return rtmpHoldbackLength(text, RTMP_TOKEN_HOLD_CAP);

@@ -132,6 +132,9 @@ jobs:
       - name: Round 30 regression tests (>4 fragment passphrase/query redaction, glued URL key redaction)
         run: node scripts/test-round30-redact-fragments-glue.js
 
+      - name: Round 31 regression tests (partial scheme holdback any glue, embedded scheme redaction)
+        run: node scripts/test-round31-partial-scheme-holdback.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 
