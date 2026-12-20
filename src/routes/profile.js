@@ -6,8 +6,11 @@ const { db } = require('../db');
 const youtubeManager = require('../youtubeManager');
 
 const router = express.Router();
+// Express 4 does not catch async handler rejections: a DB throw
+// would hang the request instead of reaching the 500 error handler.
+const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-router.get('/', async (req, res) => {
+router.get('/', asyncHandler(async (req, res) => {
   // No YouTube validation here either (see routes/videos.js): profile
   // shows last known state and must not block on API timeouts.
   const user = db.prepare(`SELECT id, username, created_at, last_login_at, last_login_ip
@@ -46,7 +49,8 @@ router.get('/', async (req, res) => {
       const acc = status.accounts[0];
       youtube = {
         connected: false,
-        state: (acc.validation_state === 'valid' && youtubeManager.validationIsStale(acc))
+        state: (acc.validation_state === 'valid'
+            && (youtubeManager.validationIsStale(acc) || acc.verified === false))
           ? 'unknown' : (acc.validation_state || 'unknown'),
         channelTitle: acc.channel_title,
         channelId: acc.channel_id,
@@ -62,7 +66,7 @@ router.get('/', async (req, res) => {
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
-});
+}));
 
 // Backward-compat: any old form/link posting to /profile or
 // /profile/password is forwarded to the canonical /users/me handlers.

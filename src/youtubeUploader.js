@@ -83,31 +83,98 @@ function timeoutForChunkBytes(length) {
 function sessionTimeoutMs() {
   return deps.requestTimeoutMs || SESSION_REQUEST_TIMEOUT_MS;
 }
-async function fetchWithTimeout(entry, url, options, timeoutMs) {
+async function fetchWithTimeout(entry, url, options, timeoutMs, consume) {
   const cancelSignal = entry && entry.abortController ? entry.abortController.signal : null;
   if (cancelSignal && cancelSignal.aborted) throw abortError();
   const controller = new AbortController();
   let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
-  if (timer.unref) timer.unref();
-  const onCancel = () => controller.abort();
+  let rejectRace;
+  const racePromise = new Promise((_, reject) => { rejectRace = reject; });
+  racePromise.catch(() => {});
+  const timeoutError = () => {
+    const e = new Error('Request ke YouTube timeout sesudah ' + Math.round(timeoutMs / 1000) +
+      ' detik. Coba lanjutkan upload dari panel bila sesi resumable tersedia.');
+    e.code = 'UPLOAD_TIMEOUT';
+    e.retryable = true;
+    return e;
+  };
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try { controller.abort(); } catch (_) {}
+    rejectRace(timeoutError());
+  }, timeoutMs);
+  // No unref: this timer is the only thing bounding a hung
+  // request/body; it is cleared as soon as the race settles.
+  const onCancel = () => {
+    try { controller.abort(); } catch (_) {}
+    rejectRace(abortError());
+  };
   if (cancelSignal) cancelSignal.addEventListener('abort', onCancel, { once: true });
   try {
-    return await fetchImpl()(url, { ...options, signal: controller.signal });
+    // Headers AND body are consumed inside the same timeout/cancel
+    // window: a response whose body stalls after headers must time
+    // out / cancel exactly like a hung connection, never leave the
+    // job in 'uploading' forever. The race also bounds a body read
+    // that ignores the abort signal. Redirects are never followed
+    // automatically (see assertNotRedirect): a session URI must not
+    // bounce the Authorization header / file bytes off the allowlist.
+    const work = (async () => {
+      const resp = await fetchImpl()(url, {
+        ...options,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      return consume ? consume(resp) : resp;
+    })();
+    work.catch(() => { /* losing side of the race: no unhandled rejection */ });
+    return await Promise.race([work, racePromise]);
   } catch (err) {
     if (cancelSignal && cancelSignal.aborted) throw abortError();
-    if (timedOut) {
-      const e = new Error('Request ke YouTube timeout sesudah ' + Math.round(timeoutMs / 1000) +
-        ' detik; upload dilanjutkan dari offset terkonfirmasi.');
-      e.code = 'UPLOAD_TIMEOUT';
-      e.retryable = true;
-      throw e;
-    }
+    if (timedOut) throw timeoutError();
     throw err;
   } finally {
     clearTimeout(timer);
     if (cancelSignal) cancelSignal.removeEventListener('abort', onCancel);
   }
+}
+
+// A redirect from a session URI (or the session-create endpoint) is
+// never followed: fetch runs with redirect:'manual' and any 3xx
+// other than a bare 308 Resume Incomplete (no Location) is rejected,
+// so bytes/token can never be bounced outside the googleapis
+// allowlist. The Location value itself is never logged or surfaced.
+function assertNotRedirect(status, location) {
+  if (status === 301 || status === 302 || status === 303 || status === 307
+      || (status === 308 && location)) {
+    const e = new Error('YouTube mengembalikan redirect (' + status + ') yang tidak diikuti ' +
+      'demi keamanan sesi upload. Upload dihentikan; coba lanjutkan dari panel atau mulai upload baru.');
+    e.code = 'YOUTUBE_REDIRECT_REJECTED';
+    e.status = status;
+    throw e;
+  }
+}
+function headerOf(resp, name) {
+  return resp.headers && typeof resp.headers.get === 'function'
+    ? resp.headers.get(name) : null;
+}
+// Consume a response fully (status + needed headers + body text)
+// inside fetchWithTimeout's window.
+async function consumeResponse(resp) {
+  const location = headerOf(resp, 'location');
+  assertNotRedirect(resp.status, location);
+  return {
+    status: resp.status,
+    location,
+    range: headerOf(resp, 'range'),
+    bodyText: await readBody(resp),
+  };
+}
+function tokenOpts(entry, extra = {}) {
+  return {
+    ...extra,
+    signal: entry.abortController.signal,
+    timeoutMs: deps.requestTimeoutMs || undefined,
+  };
 }
 
 // --- session URI allowlist ------------------------------------------------
@@ -531,12 +598,11 @@ async function createSession(entry) {
       'X-Upload-Content-Type': mime,
     },
     body: JSON.stringify(metadata),
-  }, sessionTimeoutMs());
+  }, sessionTimeoutMs(), consumeResponse);
   if (resp.status !== 200) {
-    throw mapApiError(resp.status, await readBody(resp));
+    throw mapApiError(resp.status, resp.bodyText);
   }
-  const location = resp.headers && typeof resp.headers.get === 'function'
-    ? resp.headers.get('location') : null;
+  const location = resp.location;
   if (!location) throw new Error('YouTube tidak mengembalikan session URI resumable.');
   assertAllowedSessionUri(location);
   entry.sessionUri = location;
@@ -558,15 +624,15 @@ async function querySessionOnce(entry) {
       'Content-Length': '0',
       'Content-Range': `bytes */${jobState.totalBytes}`,
     },
-  }, sessionTimeoutMs());
+  }, sessionTimeoutMs(), consumeResponse);
   if (resp.status === 200 || resp.status === 201) {
-    return { done: true, video: JSON.parse((await readBody(resp)) || '{}') };
+    return { done: true, video: JSON.parse(resp.bodyText || '{}') };
   }
   if (resp.status === 308) {
-    const offset = parseRangeHeader(resp.headers.get('range'));
+    const offset = parseRangeHeader(resp.range);
     return { done: false, offset: offset === null ? 0 : offset };
   }
-  throw mapApiError(resp.status, await readBody(resp));
+  throw mapApiError(resp.status, resp.bodyText);
 }
 
 async function querySession(entry) {
@@ -597,18 +663,18 @@ async function putChunk(entry, offset) {
       'Content-Range': `bytes ${offset}-${offset + length - 1}/${jobState.totalBytes}`,
     },
     body: buffer,
-  }, timeoutForChunkBytes(length));
+  }, timeoutForChunkBytes(length), consumeResponse);
   if (resp.status === 200 || resp.status === 201) {
-    return { done: true, video: JSON.parse((await readBody(resp)) || '{}') };
+    return { done: true, video: JSON.parse(resp.bodyText || '{}') };
   }
   if (resp.status === 308) {
-    const next = parseRangeHeader(resp.headers.get('range'));
+    const next = parseRangeHeader(resp.range);
     // No Range on a 308 means YouTube confirmed nothing new; ask the
     // session for the authoritative offset instead of guessing.
     if (next === null) return querySession(entry);
     return { done: false, offset: next };
   }
-  throw mapApiError(resp.status, await readBody(resp));
+  throw mapApiError(resp.status, resp.bodyText);
 }
 
 function finishDone(entry, videoResource) {
@@ -652,7 +718,7 @@ async function performUpload(entry) {
   let failures = 0;
   let refreshedOnce = false;
   try {
-    entry.accessToken = await youtubeManager.getAccessToken(jobState.accountId);
+    entry.accessToken = await youtubeManager.getAccessToken(jobState.accountId, tokenOpts(entry));
     let offset = 0;
     // A cached access token can be revoked while the refresh token is
     // still good: on a first 401, force one refresh and retry the
@@ -661,7 +727,7 @@ async function performUpload(entry) {
       try { return await fn(); } catch (err) {
         if (!err || err.status !== 401) throw err;
         entry.accessToken = await youtubeManager.getAccessToken(
-          jobState.accountId, { forceRefresh: true });
+          jobState.accountId, tokenOpts(entry, { forceRefresh: true }));
         refreshedOnce = true;
         return fn();
       }
@@ -706,22 +772,33 @@ async function performUpload(entry) {
         if (err && err.code && err.code.startsWith('YOUTUBE_') && !err.retryable && status !== 401) {
           throw err;
         }
+        // Do not decide death yet: a slow-but-legit chunk can time
+        // out after YouTube already kept its bytes. Query the
+        // authoritative offset first; if it advanced past the offset
+        // before this chunk, the upload is making progress and the
+        // consecutive-failure counter resets — otherwise repeated
+        // timeouts with steady progress would kill a healthy upload.
+        const offsetBeforeChunk = offset;
         failures += 1;
-        if (failures > maxConsecutiveFailures()) throw err;
-        safeLog(entry.logStream,
-          `=== chunk at offset ${offset} interrupted (${err && err.message}); ` +
-          `retry ${failures}/${maxConsecutiveFailures()} after backoff, resuming from confirmed offset\n`);
-        await sleep(Math.min(1000 * 2 ** (failures - 1), 30000), entry.abortController.signal);
+        await sleep(Math.min(1000 * 2 ** (Math.min(failures, maxConsecutiveFailures() + 1) - 1), 30000),
+          entry.abortController.signal);
         if (status === 401 && !refreshedOnce) {
           refreshedOnce = true;
-          entry.accessToken = await youtubeManager.getAccessToken(jobState.accountId, { forceRefresh: true });
+          entry.accessToken = await youtubeManager.getAccessToken(jobState.accountId, tokenOpts(entry, { forceRefresh: true }));
         }
         // Authoritative resume point after any interruption.
         const state = await querySession(entry);
         if (state.done) { finishDone(entry, state.video); return; }
         offset = state.offset;
         setConfirmedOffset(entry, offset);
-        safeLog(entry.logStream, `=== resume confirmed offset ${offset}/${jobState.totalBytes}\n`);
+        if (offset > offsetBeforeChunk) failures = 0;
+        safeLog(entry.logStream,
+          `=== chunk at offset ${offsetBeforeChunk} interrupted (${err && err.message}); ` +
+          `resume confirmed offset ${offset}/${jobState.totalBytes}` +
+          (failures === 0
+            ? ' (offset maju, counter kegagalan direset)\n'
+            : `; retry ${failures}/${maxConsecutiveFailures()}\n`));
+        if (failures > maxConsecutiveFailures()) throw err;
       }
     }
     // Offset reached total without a final resource: query once more.
@@ -739,6 +816,7 @@ async function performUpload(entry) {
         try {
           await fetchImpl()(entry.sessionUri, {
             method: 'DELETE',
+            redirect: 'manual',
             headers: { Authorization: 'Bearer ' + entry.accessToken },
             signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout
               ? AbortSignal.timeout(10000) : undefined,

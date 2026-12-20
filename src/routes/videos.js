@@ -15,6 +15,9 @@ const { annotateUsage } = require('../usageCounts');
 const assetGuard = require('../assetGuard');
 
 const router = express.Router();
+// Express 4 does not catch async handler rejections: a DB throw
+// would hang the request instead of reaching the 500 error handler.
+const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const uploadDir = path.join(__dirname, '..', '..', 'public', 'uploads');
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
 
@@ -37,7 +40,7 @@ const upload = multer({
   },
 });
 
-router.get('/', async (req, res) => {
+router.get('/', asyncHandler(async (req, res) => {
   // No YouTube validation here: the assets page must never block on a
   // per-channel API timeout. Modal shows last known validation state;
   // the upload action itself re-validates the chosen channel, and the
@@ -147,7 +150,7 @@ router.get('/', async (req, res) => {
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
-});
+}));
 
 
 // Background content validation + probe + thumbnail for a freshly stored
@@ -560,7 +563,7 @@ router.post('/:id/edit', (req, res) => {
   res.redirect(back + (back.includes('?') ? '&' : '?') + 'notice=Video+updated');
 });
 
-router.post('/:id/regen-thumb', async (req, res) => {
+router.post('/:id/regen-thumb', asyncHandler(async (req, res) => {
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
   const wantsJson = req.xhr || req.headers.accept === 'application/json';
   if (!video) {
@@ -601,7 +604,7 @@ router.post('/:id/regen-thumb', async (req, res) => {
     return res.status(500).json({ ok: false, error: 'Failed to generate thumbnail' });
   }
   return res.redirect('/videos?error=Failed+to+generate+thumbnail');
-});
+}));
 
 // -- Media serving (auth-protected) ---------------------------------------
 
@@ -616,7 +619,7 @@ function safeDownloadName(title, fallbackExt = 'mp4') {
   return clean;
 }
 
-router.get('/:id/metadata', async (req, res) => {
+router.get('/:id/metadata', asyncHandler(async (req, res) => {
   const video = db.prepare('SELECT * FROM videos WHERE id=?').get(req.params.id);
   if (!video) return res.status(404).json({ error: 'Video not found' });
   const filePath = path.join(uploadDir, video.filename);
@@ -662,7 +665,7 @@ router.get('/:id/metadata', async (req, res) => {
   }
 
   res.json({ video, probe: probeData, gopSeconds });
-});
+}));
 
 // Stream a video file inline (for HTML5 <video> preview). Supports HTTP Range.
 // res.sendFile handles 206 Partial Content automatically.

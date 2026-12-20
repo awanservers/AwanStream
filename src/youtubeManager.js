@@ -251,11 +251,20 @@ async function exchangeCodeAndStore(code) {
 /** All connected-channel rows, safe fields only (never tokens). */
 function getAccounts() {
   try {
-    return db.prepare(`SELECT id, channel_id, channel_title, token_type, scope, expiry_date,
+    const rows = db.prepare(`SELECT id, channel_id, channel_title, token_type, scope, expiry_date,
       thumbnail_url, subscriber_count, video_count, view_count, custom_url,
       hidden_subscriber_count,
-      validation_state, last_validated_at, validation_error, created_at, updated_at
+      validation_state, last_validated_at, validation_error, created_at, updated_at,
+      refresh_token
       FROM youtube_accounts ORDER BY id DESC`).all();
+    // `verified` is the single label/choice criterion everywhere
+    // (badge, dot, analytics, upload dropdown): valid AND fresh AND
+    // token still decryptable. The token itself is stripped here and
+    // never leaves the server; only the boolean does.
+    return rows.map((row) => {
+      const { refresh_token, ...safe } = row;
+      return { ...safe, verified: isValidated(row) };
+    });
   } catch (e) {
     return [];
   }
@@ -333,12 +342,57 @@ function getAuthedClient(id) {
   return oauth2;
 }
 
+const ACCESS_TOKEN_TIMEOUT_MS = 30 * 1000;
+let accessTokenTimeoutMsForTest = null;
+function _setAccessTokenTimeoutForTest(ms) {
+  accessTokenTimeoutMsForTest = ms || null;
+}
+// googleapis token calls have no timeout of their own here: a hung
+// refresh must not hang the upload job (or the cancel button) forever.
+async function raceTokenCall(work, { timeoutMs, signal } = {}) {
+  const limit = timeoutMs || accessTokenTimeoutMsForTest || ACCESS_TOKEN_TIMEOUT_MS;
+  if (signal && signal.aborted) {
+    const e = new Error('Upload cancelled'); e.name = 'AbortError'; throw e;
+  }
+  let rejectRace;
+  const racePromise = new Promise((_, reject) => { rejectRace = reject; });
+  racePromise.catch(() => {});
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; rejectRace(new Error('token timeout')); }, limit);
+  // No unref: cleared when the race settles; unref would let a
+  // process with no other handles exit before the timeout fires.
+  const onCancel = () => {
+    const e = new Error('Upload cancelled'); e.name = 'AbortError'; rejectRace(e);
+  };
+  if (signal) signal.addEventListener('abort', onCancel, { once: true });
+  try {
+    const promise = Promise.resolve(work);
+    promise.catch(() => { /* losing side of the race */ });
+    return await Promise.race([promise, racePromise]);
+  } catch (err) {
+    if (signal && signal.aborted) {
+      const e = new Error('Upload cancelled'); e.name = 'AbortError'; throw e;
+    }
+    if (timedOut) {
+      const e = new Error('Pengambilan access token YouTube timeout sesudah ' +
+        Math.round(limit / 1000) + ' detik; periksa koneksi lalu coba lagi atau lanjutkan dari panel.');
+      e.code = 'YOUTUBE_TOKEN_TIMEOUT';
+      e.retryable = true;
+      throw e;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onCancel);
+  }
+}
+
 /** Current access token for one account (refreshing if needed). Never log it. */
-async function getAccessToken(id, { forceRefresh = false } = {}) {
+async function getAccessToken(id, { forceRefresh = false, timeoutMs, signal } = {}) {
   const auth = getAuthedClient(id);
   if (!auth) throw new Error('Channel YouTube yang dipilih tidak terhubung.');
   if (forceRefresh && typeof auth.refreshAccessToken === 'function') {
-    const refreshed = await auth.refreshAccessToken();
+    const refreshed = await raceTokenCall(auth.refreshAccessToken(), { timeoutMs, signal });
     const creds = (refreshed && refreshed.credentials) || refreshed || {};
     if (creds.access_token) {
       try {
@@ -349,7 +403,7 @@ async function getAccessToken(id, { forceRefresh = false } = {}) {
       return creds.access_token;
     }
   }
-  const result = await auth.getAccessToken();
+  const result = await raceTokenCall(auth.getAccessToken(), { timeoutMs, signal });
   const token = typeof result === 'string' ? result : (result && result.token);
   if (!token) throw new Error('Gagal mendapatkan access token YouTube. Hubungkan ulang channel.');
   return token;
@@ -596,5 +650,6 @@ module.exports = {
   disconnect,
   reconcileOnBoot,
   _setGoogleForTest,
+  _setAccessTokenTimeoutForTest,
   _apiErrorLabel: apiErrorLabel,
 };

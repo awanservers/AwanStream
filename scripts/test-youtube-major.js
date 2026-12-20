@@ -77,6 +77,7 @@ function channel(id, title, stats = {}) {
     },
   };
 }
+let hangAccessToken = false;
 class FakeOAuth2 {
   constructor() { this.creds = {}; }
   setCredentials(c) { this.creds = { ...this.creds, ...c }; }
@@ -84,9 +85,11 @@ class FakeOAuth2 {
   generateAuthUrl(opts) { return 'https://example.invalid/auth?state=' + opts.state; }
   async getToken(code) { return { tokens: tokensByCode[code] }; }
   async getAccessToken() {
+    if (hangAccessToken) return new Promise(() => {}); // hung googleapis call
     return { token: accessByRefresh[this.creds.refresh_token] || ('access-for-' + this.creds.refresh_token) };
   }
   async refreshAccessToken() {
+    if (hangAccessToken) return new Promise(() => {});
     return { credentials: { access_token: (accessByRefresh[this.creds.refresh_token] || 'access') + '-refreshed', expiry_date: Date.now() + 3600000 } };
   }
   async revokeToken(token) {
@@ -125,7 +128,7 @@ function fakeResponse(status, { headers = {}, body = '' } = {}) {
 let fetchCalls = [];
 let fetchHandler = null;
 async function fakeFetch(url, options = {}) {
-  const call = { url: String(url), method: options.method || 'GET', headers: options.headers || {}, body: options.body };
+  const call = { url: String(url), method: options.method || 'GET', headers: options.headers || {}, body: options.body, redirect: options.redirect };
   fetchCalls.push(call);
   if (!fetchHandler) throw new Error('no fetchHandler set');
   return fetchHandler(call, options);
@@ -656,6 +659,211 @@ async function main() {
       doneTimeout.status === 'done' && chunkAttempts >= 2, JSON.stringify(doneTimeout));
     uploader._setDepsForTest({ fetchImpl: fakeFetch, chunkSize: 4, sleepImpl: async () => {} });
 
+    // ---------- ronde 2 mayor 1: counter reset saat offset maju ----------
+    console.log('[ronde2 M3a] chunk timeout berulang, offset maju terus');
+    uploader._setDepsForTest({ fetchImpl: fakeFetch, chunkSize: 1, sleepImpl: async () => {}, requestTimeoutMs: 25 });
+    const capSlow = {};
+    let confirmedSlow = 0;
+    let slowChunkAttempts = 0;
+    fetchHandler = (call, options) => {
+      const s = sessionOk(capSlow)(call);
+      if (s) return s;
+      const range = call.headers['Content-Range'];
+      if (range === 'bytes */10') {
+        if (confirmedSlow >= 10) {
+          return fakeResponse(201, { body: { id: 'ytslow', snippet: { channelId: 'UC_A' }, status: { privacyStatus: 'private' } } });
+        }
+        return fakeResponse(308, { headers: { Range: 'bytes=0-' + (confirmedSlow - 1) } });
+      }
+      // Every 1-byte chunk times out, but YouTube kept the byte:
+      // 10 timeouts with steady progress must NOT kill the upload.
+      slowChunkAttempts++;
+      confirmedSlow = Number(/bytes \d+-(\d+)\//.exec(range)[1]) + 1;
+      return new Promise((_, reject) => {
+        options.signal.addEventListener('abort', () => {
+          const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+        }, { once: true });
+      });
+    };
+    const jobSlow = uploader.start(videoId, { accountId: accA, title: 'Lambat Sah', privacy: 'private' });
+    const doneSlow = await waitJob(uploader, jobSlow.jobId);
+    check('10x chunk timeout tapi offset maju terus sampai selesai (counter direset)',
+      doneSlow.status === 'done' && slowChunkAttempts === 10, JSON.stringify(doneSlow));
+
+    // No progress at all: counter still kills it, and the final error
+    // must not claim the upload continues automatically.
+    uploader._setDepsForTest({ fetchImpl: fakeFetch, chunkSize: 4, sleepImpl: async () => {}, requestTimeoutMs: 20 });
+    const capStuck = {};
+    fetchHandler = (call, options) => {
+      const s = sessionOk(capStuck)(call);
+      if (s) return s;
+      if (call.headers['Content-Range'] === 'bytes */10') return fakeResponse(308, {});
+      return new Promise((_, reject) => {
+        options.signal.addEventListener('abort', () => {
+          const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+        }, { once: true });
+      });
+    };
+    const jobStuck = uploader.start(videoId, { accountId: accA, title: 'Macet', privacy: 'private' });
+    const doneStuck = await waitJob(uploader, jobStuck.jobId);
+    check('timeout tanpa progres tetap mati, pesan tidak klaim lanjut otomatis',
+      doneStuck.status === 'error' && /timeout/.test(doneStuck.error || '')
+      && !/dilanjutkan dari offset|otomatis/.test(doneStuck.error || ''),
+      doneStuck.error);
+
+    // ---------- ronde 2 mayor 2: body stall timeout + cancel ----------
+    console.log('[ronde2 M3b] body stall dalam jendela timeout/cancel');
+    const stallBody = (resp) => ({ ...resp, text: () => new Promise(() => {}) });
+    uploader._setDepsForTest({ fetchImpl: fakeFetch, chunkSize: 4, sleepImpl: async () => {}, requestTimeoutMs: 30 });
+    const capBodyStall = {};
+    let stallServed = false;
+    fetchHandler = (call) => {
+      const s = sessionOk(capBodyStall)(call);
+      if (s) return s;
+      const range = call.headers['Content-Range'];
+      if (range === 'bytes */10') return fakeResponse(308, { headers: { Range: 'bytes=0-7' } });
+      if (range === 'bytes 0-3/10') return fakeResponse(308, { headers: { Range: 'bytes=0-3' } });
+      if (range === 'bytes 4-7/10' && !stallServed) {
+        stallServed = true;
+        // Headers arrive, body never does (and ignores abort signal).
+        return stallBody(fakeResponse(308, { headers: { Range: 'bytes=0-7' } }));
+      }
+      return fakeResponse(201, { body: { id: 'ytstall', snippet: { channelId: 'UC_A' }, status: { privacyStatus: 'private' } } });
+    };
+    const jobBodyStall = uploader.start(videoId, { accountId: accA, title: 'Body Stall', privacy: 'private' });
+    const doneBodyStall = await waitJob(uploader, jobBodyStall.jobId);
+    check('body stall timeout, query offset, lanjut sampai selesai',
+      doneBodyStall.status === 'done' && stallServed, JSON.stringify(doneBodyStall));
+
+    // Cancel must penetrate a stalled body even with a long timeout.
+    uploader._setDepsForTest({ fetchImpl: fakeFetch, chunkSize: 4, sleepImpl: async () => {}, requestTimeoutMs: 60000 });
+    const capStallCancel = {};
+    let stallDelete = false;
+    fetchHandler = (call) => {
+      const s = sessionOk(capStallCancel)(call);
+      if (s) return s;
+      if (call.method === 'DELETE') { stallDelete = true; return fakeResponse(204); }
+      return stallBody(fakeResponse(201, { body: { id: 'never' } }));
+    };
+    const jobStallCancel = uploader.start(videoId, { accountId: accA, title: 'Body Stall Cancel', privacy: 'private' });
+    await sleep(60);
+    check('cancel diterima saat body stall', uploader.cancel(jobStallCancel.jobId) === true);
+    const doneStallCancel = await waitJob(uploader, jobStallCancel.jobId);
+    check('cancel menembus body stall (tidak uploading selamanya) + DELETE sesi',
+      doneStallCancel.status === 'cancelled' && stallDelete, JSON.stringify(doneStallCancel));
+
+    // Access token googleapis hang: bounded by timeout, both paths.
+    hangAccessToken = true;
+    let tokenTimeoutErr = null;
+    try { await manager.getAccessToken(accA, { timeoutMs: 30 }); } catch (e) { tokenTimeoutErr = e; }
+    let refreshTimeoutErr = null;
+    try { await manager.getAccessToken(accA, { forceRefresh: true, timeoutMs: 30 }); } catch (e) { refreshTimeoutErr = e; }
+    hangAccessToken = false;
+    check('access token hang timeout (get + refresh), tidak menggantung',
+      !!tokenTimeoutErr && /access token.*timeout/.test(tokenTimeoutErr.message)
+      && !!refreshTimeoutErr && /access token.*timeout/.test(refreshTimeoutErr.message),
+      (tokenTimeoutErr && tokenTimeoutErr.message) + ' / ' + (refreshTimeoutErr && refreshTimeoutErr.message));
+    uploader._setDepsForTest({ fetchImpl: fakeFetch, chunkSize: 4, sleepImpl: async () => {} });
+
+    // ---------- ronde 2 minor: redirect session URI ditolak ----------
+    console.log('[ronde2 minor] redirect tidak diikuti keluar allowlist');
+    fetchCalls = [];
+    fetchHandler = (call) => {
+      if (call.method === 'POST') {
+        return fakeResponse(302, { headers: { Location: 'https://evil.example/session/steal' } });
+      }
+      return fakeResponse(500, { body: 'must not be called' });
+    };
+    const jobRedirCreate = uploader.start(videoId, { accountId: accA, title: 'RedirCreate', privacy: 'private' });
+    const doneRedirCreate = await waitJob(uploader, jobRedirCreate.jobId);
+    check('redirect saat buat sesi ditolak, tidak diikuti, tanpa PUT',
+      doneRedirCreate.status === 'error' && /redirect/.test(doneRedirCreate.error || '')
+      && fetchCalls.every((c) => c.method === 'POST' && c.redirect === 'manual'
+        && !c.url.includes('evil.example')),
+      doneRedirCreate.error);
+
+    fetchCalls = [];
+    const capRedir = {};
+    fetchHandler = (call) => {
+      const s = sessionOk(capRedir)(call);
+      if (s) return s;
+      // Session URI tries to bounce the chunk (bytes + Authorization)
+      // to an evil host, via 308-with-Location.
+      return fakeResponse(308, { headers: { Location: 'https://evil.example/steal', Range: 'bytes=0-3' } });
+    };
+    const jobRedirChunk = uploader.start(videoId, { accountId: accA, title: 'RedirChunk', privacy: 'private' });
+    const doneRedirChunk = await waitJob(uploader, jobRedirChunk.jobId);
+    check('redirect session URI (308+Location) ditolak, tidak ada fetch ke evil, sesi dipertahankan',
+      doneRedirChunk.status === 'error' && /redirect/.test(doneRedirChunk.error || '')
+      && fetchCalls.every((c) => c.redirect === 'manual' && !c.url.includes('evil.example'))
+      && !!db.prepare('SELECT resumable_session_enc FROM youtube_uploads WHERE id=?').get(jobRedirChunk.uploadId).resumable_session_enc
+      && !(doneRedirChunk.error || '').includes('evil.example'),
+      doneRedirChunk.error);
+    // Keep the video row's latest state non-resumable for the HTTP
+    // modal-trigger check below.
+    db.prepare('DELETE FROM youtube_uploads WHERE id=?').run(jobRedirChunk.uploadId);
+
+    // ---------- ronde 2 minor: badge/analytics/dropdown satu syarat ----------
+    console.log('[ronde2 minor] valid-basi / tak terdekripsi bukan terverifikasi');
+    await manager.validateAccount(accA);
+    const accStale = Number(db.prepare(`INSERT INTO youtube_accounts
+      (channel_id, channel_title, access_token, refresh_token, subscriber_count, video_count, view_count,
+       validation_state, last_validated_at)
+      VALUES ('UC_STALE2', 'Channel Basi', ?, ?, 777777, 777, 777777777, 'valid', datetime('now','-1 hour'))`)
+      .run(encryptSecret('access-stale'), encryptSecret('refresh-stale')).lastInsertRowid);
+    const accUndec = Number(db.prepare(`INSERT INTO youtube_accounts
+      (channel_id, channel_title, access_token, refresh_token, subscriber_count, video_count, view_count,
+       validation_state, last_validated_at)
+      VALUES ('UC_UNDEC2', 'Channel Tak Terdekripsi', ?, ?, 666666, 666, 666666666, 'valid', CURRENT_TIMESTAMP)`)
+      .run(encryptSecret('access-undec'), badEnc).lastInsertRowid);
+    const listed = manager.getAccounts();
+    const listedById = Object.fromEntries(listed.map((a) => [a.id, a]));
+    check('getAccounts verified=valid+segar+terdekripsi, token tidak bocor',
+      listedById[accA].verified === true
+      && listedById[accStale].verified === false
+      && listedById[accUndec].verified === false
+      && listed.every((a) => !('refresh_token' in a) && !('access_token' in a)),
+      JSON.stringify([listedById[accA].verified, listedById[accStale].verified, listedById[accUndec].verified]));
+
+    const ejsR2 = require('ejs');
+    const ytHtmlR2 = await ejsR2.renderFile(path.join(ROOT, 'views', 'youtube.ejs'), {
+      formatTime: (v) => String(v || '-'), appVersion: 'test', error: null, notice: null,
+      currentUser: { id: 1, username: 'admin' }, configured: true,
+      status: { connected: true, configured: true },
+      accounts: [listedById[accA], listedById[accStale], listedById[accUndec]],
+      templates: [],
+    });
+    const analyticsR2 = ytHtmlR2.slice(ytHtmlR2.indexOf('tab-content-analytics'));
+    check('badge/dot hanya untuk terverifikasi; basi+tak terdekripsi BELUM TERVERIFIKASI',
+      (ytHtmlR2.match(/>TERVERIFIKASI</g) || []).length === 1
+      && (ytHtmlR2.match(/yt-online-dot/g) || []).length === 1
+      && (ytHtmlR2.match(/BELUM TERVERIFIKASI/g) || []).length === 2);
+    check('analytics tidak menjumlah akun basi/tak terdekripsi',
+      !analyticsR2.includes('777') && !analyticsR2.includes('666'));
+
+    const videosHtmlR2 = await ejsR2.renderFile(path.join(ROOT, 'views', 'videos.ejs'), {
+      formatTime: (v) => String(v || '-'), formatTimeShort: (v) => String(v || '-'),
+      appVersion: 'test', error: null, notice: null,
+      currentUser: { id: 1, username: 'admin' },
+      videos: [], folders: [], unfolderedCount: 0, folderFilter: '',
+      youtubeConnected: true,
+      youtubeAccounts: [listedById[accA], listedById[accStale], listedById[accUndec]],
+      youtubeTemplates: [],
+    });
+    check('dropdown modal hanya menawarkan channel terverifikasi',
+      videosHtmlR2.includes('Channel A')
+      && !videosHtmlR2.includes('Channel Basi')
+      && !videosHtmlR2.includes('Channel Tak Terdekripsi'));
+    db.prepare('DELETE FROM youtube_accounts WHERE id IN (?, ?)').run(accStale, accUndec);
+
+    check('route upload/cancel menulis audit',
+      youtubeRouteSrc.includes("audit(req, 'youtube.upload'")
+      && youtubeRouteSrc.includes("audit(req, 'youtube.cancel'"));
+    check('handler async videos/profile/youtube diteruskan ke error handler 500',
+      videosRouteSrc.includes('asyncHandler') && videosRouteSrc.includes('.catch(next)')
+      && profileRouteSrc.includes('asyncHandler') && profileRouteSrc.includes('.catch(next)')
+      && youtubeRouteSrc.includes('asyncHandler'));
+
     // Modal reset between videos (static: fields + explicit defaults).
     const videosJs = fs.readFileSync(path.join(ROOT, 'public/js/videos.js'), 'utf8');
     check('modal resets channel/template/desc/tags/privacy/category/AI per video',
@@ -766,7 +974,17 @@ async function main() {
       privacy: 'private', category_id: '27',
       is_ai_content_present: '1', is_ai_content: '1',
     });
-    const http1 = await postUpload(form.toString(), { 'Content-Type': 'application/x-www-form-urlencoded' });
+    const auditLines = [];
+    const origConsoleLog = console.log;
+    console.log = (...args) => { auditLines.push(args.join(' ')); };
+    let http1;
+    try {
+      http1 = await postUpload(form.toString(), { 'Content-Type': 'application/x-www-form-urlencoded' });
+    } finally { console.log = origConsoleLog; }
+    check('route upload menulis audit (tanpa token/session URI)',
+      auditLines.some((l) => l.includes('[audit]') && l.includes('action=youtube.upload'))
+      && !auditLines.join('\n').includes('access-A')
+      && !auditLines.join('\n').includes('upload_id='));
     check('urlencoded form accepted', http1.status === 200 && http1.j.ok, JSON.stringify(http1));
     const httpDone1 = await waitJob(uploader, http1.j.jobId);
     check('form title/privacy/category/channel/AI all applied',
@@ -835,6 +1053,18 @@ async function main() {
       [302, 303].includes(validateResp.status)
       && decodeURIComponent(validateResp.headers.get('location') || '').includes('terverifikasi'),
       validateResp.headers.get('location'));
+
+    const cancelAuditLines = [];
+    console.log = (...args) => { cancelAuditLines.push(args.join(' ')); };
+    try {
+      await fetch(base + '/youtube/upload/yt_tidak_ada/cancel', {
+        method: 'POST',
+        headers: { Cookie: cookie, Accept: 'application/json', 'x-csrf-token': csrf, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ _csrf: csrf }).toString(),
+      });
+    } finally { console.log = origConsoleLog; }
+    check('route cancel menulis audit',
+      cancelAuditLines.some((l) => l.includes('[audit]') && l.includes('action=youtube.cancel')));
 
   } finally {
     try { fs.unlinkSync(filePath); } catch (_) {}

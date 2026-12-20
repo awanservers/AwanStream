@@ -16,16 +16,21 @@
     video_count: 0,
     view_count: 0,
     validation_state: 'valid',
+    verified: true,
     last_validated_at: new Date().toISOString(),
     hidden_subscriber_count: 0,
     created_at: status.connectedAt || ''
   }] : []);
   const _templates = (typeof templates !== 'undefined' && templates) ? templates : [];
-  // Analytics hanya menjumlah channel yang valid DAN segar (TTL 10
-  // menit, sama dengan server): akun invalid/stale tidak ikut, dan
-  // subscriber yang disembunyikan tidak dihitung sebagai 0.
+  // Satu syarat untuk badge/dot/analytics: valid DAN segar (TTL 10
+  // menit) DAN token masih bisa didekripsi. Server menghitungnya
+  // sebagai acc.verified (token tidak pernah dikirim ke view);
+  // verified===false (basi / tak terdekripsi) tidak pernah dilabeli
+  // TERVERIFIKASI dan tidak ikut analytics. Fallback segar+valid
+  // hanya untuk render tanpa flag server.
   const _isFreshValid = (acc) => {
-    if (!acc || acc.validation_state !== 'valid' || !acc.channel_id) return false;
+    if (!acc || acc.verified === false) return false;
+    if (acc.validation_state !== 'valid' || !acc.channel_id) return false;
     if (!acc.last_validated_at) return false;
     const raw = String(acc.last_validated_at);
     const t = Date.parse(raw.includes('T') ? raw : raw.replace(' ', 'T') + 'Z');
@@ -136,7 +141,7 @@
                     <%= (acc.channel_title || 'Y')[0].toUpperCase() %>
                   </div>
                 <% } %>
-                <% if (acc.validation_state === 'valid') { %><span class="yt-online-dot" title="Channel terverifikasi terhubung"></span><% } %>
+                <% if (_isFreshValid(acc)) { %><span class="yt-online-dot" title="Channel terverifikasi terhubung"></span><% } %>
               </div>
 
               <div class="yt-channel-details">
@@ -162,10 +167,10 @@
                   </span>
                 </div>
 
-                <% if (acc.validation_state === 'valid') { %>
+                <% if (_isFreshValid(acc)) { %>
                   <div class="yt-badge-active">TERVERIFIKASI</div>
                 <% } else { %>
-                  <div class="yt-badge-active" title="<%= acc.validation_error || '' %>"><%= acc.validation_state === 'invalid' ? 'TIDAK VALID — HUBUNGKAN ULANG' : 'BELUM TERVERIFIKASI' %></div>
+                  <div class="yt-badge-active" title="<%= acc.validation_error || (acc.validation_state === 'valid' ? 'Validasi sudah basi atau token tidak bisa didekripsi — validasi ulang / hubungkan ulang' : '') %>"><%= acc.validation_state === 'invalid' ? 'TIDAK VALID — HUBUNGKAN ULANG' : 'BELUM TERVERIFIKASI' %></div>
                 <% } %>
               </div>
             </div>

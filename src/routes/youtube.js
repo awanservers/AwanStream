@@ -18,8 +18,11 @@ function parseFieldsIfMultipart(req, res, next) {
 }
 
 const router = express.Router();
+// Express 4 does not catch async handler rejections: a DB throw
+// would hang the request instead of reaching the 500 error handler.
+const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-router.get('/', async (req, res) => {
+router.get('/', asyncHandler(async (req, res) => {
   // "Connected" must be validated against the API, not just a DB row.
   // Stale-only (TTL applies to valid/invalid/unknown alike) and
   // parallel; forced re-validation is the explicit button below.
@@ -45,7 +48,7 @@ router.get('/', async (req, res) => {
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
-});
+}));
 
 // Step 1 of OAuth: redirect to Google consent screen.
 router.get('/connect', (req, res) => {
@@ -184,6 +187,7 @@ router.post('/templates/:id/delete', (req, res) => {
 router.post('/upload/:videoId', parseFieldsIfMultipart, async (req, res) => {
   const videoId = Number(req.params.videoId);
   const body = req.body || {};
+  audit(req, 'youtube.upload', 'videoId=' + videoId + ' accountId=' + (body.account_id || '-'));
   const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json');
   try {
     // Validate the chosen channel (or the only channel) if its last
@@ -252,6 +256,7 @@ router.get('/upload/:jobId/progress', (req, res) => {
 });
 
 router.post('/upload/:jobId/cancel', (req, res) => {
+  audit(req, 'youtube.cancel', 'jobId=' + req.params.jobId);
   const ok = youtubeUploader.cancel(req.params.jobId);
   if (req.xhr || (req.headers.accept || '').includes('application/json')) {
     return res.json({ ok });

@@ -528,7 +528,19 @@
 <!-- YouTube Upload Modal -->
 <%
   const _ytAccounts = (typeof youtubeAccounts !== 'undefined' && youtubeAccounts) ? youtubeAccounts : [];
-  const _ytValidAccounts = _ytAccounts.filter(a => a.validation_state === 'valid' && a.channel_id);
+  // Pilihan channel memakai syarat yang sama dengan badge/analytics:
+  // valid + segar (TTL 10 menit) + token terdekripsi (acc.verified
+  // dari server). Akun valid-tapi-basi / tak terdekripsi tidak
+  // ditawarkan sebagai tujuan upload.
+  const _ytIsVerified = (a) => {
+    if (!a || a.verified === false) return false;
+    if (a.validation_state !== 'valid' || !a.channel_id) return false;
+    if (!a.last_validated_at) return false;
+    const raw = String(a.last_validated_at);
+    const t = Date.parse(raw.includes('T') ? raw : raw.replace(' ', 'T') + 'Z');
+    return Number.isFinite(t) && (Date.now() - t) <= 10 * 60 * 1000;
+  };
+  const _ytValidAccounts = _ytAccounts.filter(_ytIsVerified);
   const _ytTemplates = (typeof youtubeTemplates !== 'undefined' && youtubeTemplates) ? youtubeTemplates : [];
 %>
 <dialog id="upload-youtube" class="modal">
