@@ -192,6 +192,9 @@ jobs:
       - name: YouTube live event + asset rotation tests (stubbed API)
         run: node scripts/test-youtube-live-rotation.js
 
+      - name: YouTube panel OAuth credentials tests (encrypted storage, .env fallback)
+        run: node scripts/test-youtube-credentials.js
+
       - name: Codec validation test (dry run)
         run: node scripts/test-codec.js || true
 

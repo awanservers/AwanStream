@@ -2,6 +2,10 @@
 
 Panduan setup OAuth credentials di Google Cloud Console untuk fitur YouTube di AwanStream: upload video dan event live otomatis (termasuk rotasi judul/thumbnail dari jadwal).
 
+Cara utama memasang kredensialnya adalah **form di halaman YouTube panel**
+(tanpa edit file, tanpa restart). File `.env` tetap didukung sebagai
+fallback untuk instalasi lama.
+
 ---
 
 ## Prasyarat
@@ -53,15 +57,39 @@ Wajib sebelum bikin OAuth client.
 2. Klik **Create Credentials** → **OAuth client ID**
 3. Application type: **Web application**
 4. Name: `AwanStream Web Client`
-5. **Authorized redirect URIs** → klik **Add URI**:
+5. **Authorized redirect URIs** → klik **Add URI**, isi alamat callback panel
+   Anda. Form kredensial di halaman YouTube panel menampilkan alamat persisnya
+   (terisi otomatis dari alamat panel yang sedang Anda buka), contoh:
    - Untuk dev lokal: `http://localhost:8080/youtube/callback`
-   - Untuk VPS: `http://your-server-ip:8080/youtube/callback` atau `https://your-domain.com/youtube/callback`
+   - Untuk VPS/domain: `https://your-domain.com/youtube/callback`
 6. Klik **Create**
 7. Copy **Client ID** dan **Client Secret** dari modal yang muncul
 
-### 5. Tambahkan ke `.env`
+### 5. Isi form kredensial di panel (cara utama)
 
-Edit file `.env` di root project:
+1. Buka halaman **YouTube** di panel AwanStream.
+2. Di kartu **Kredensial OAuth Google**, tempel **Client ID** dan
+   **Client Secret** dari step 4.
+3. **Redirect URI** sudah terisi otomatis dari alamat panel yang sedang Anda
+   buka — pastikan alamat yang sama persis sudah didaftarkan di step 4.
+4. Klik **Simpan Kredensial**. Langsung berlaku, **tanpa restart**.
+
+Client Secret disimpan terenkripsi di database dan tidak pernah ditampilkan
+lagi di panel. Status di kartu itu menunjukkan sumber kredensial yang aktif
+(panel / `.env` / belum diset) dengan Client ID tersamar. Kredensial panel
+bisa diganti kapan saja lewat form yang sama, atau dihapus dengan tombol
+**Hapus Kredensial Panel** (sesudah itu panel kembali memakai `.env` bila
+ada, atau belum diset). Mengganti Client ID ke aplikasi Google lain saat
+channel sudah terhubung bisa membuat channel lama perlu dihubungkan ulang;
+token lama tidak dihapus otomatis.
+
+> **Penting:** Redirect URI harus **persis sama** dengan yang didaftarkan di
+> step 4 (case-sensitive, slash sensitive, path persis `/youtube/callback`).
+
+#### Alternatif: `.env` (fallback)
+
+Instalasi lama yang sudah memakai `.env` tetap jalan tanpa diubah. Untuk
+memasang lewat `.env`, edit file `.env` di root project lalu restart:
 
 ```env
 YOUTUBE_CLIENT_ID=your-id.apps.googleusercontent.com
@@ -69,18 +97,13 @@ YOUTUBE_CLIENT_SECRET=GOCSPX-your-secret
 YOUTUBE_REDIRECT_URI=http://localhost:8080/youtube/callback
 ```
 
-> **Penting:** `YOUTUBE_REDIRECT_URI` harus **persis sama** dengan yang didaftarkan di step 4 (case-sensitive, slash sensitive).
+Bila kredensial panel dan `.env` sama-sama ada, yang dipakai adalah
+kredensial **panel**.
 
-### 6. Restart AwanStream
+### 6. Connect Account
 
-```bash
-npm start
-```
-
-### 7. Connect Account
-
-1. Buka `http://localhost:8080/youtube`
-2. Klik **Connect YouTube**
+1. Buka halaman **YouTube** di panel
+2. Klik **Login dengan YouTube**
 3. Browser akan redirect ke halaman consent Google
 4. Login dengan akun yang punya channel target
 5. Kalau muncul warning "Google hasn't verified this app" — klik **Advanced** → **Go to AwanStream (unsafe)**. Ini wajar untuk app dalam status Testing, aman karena ini app kamu sendiri.
@@ -102,7 +125,8 @@ Setelah connect, halaman `/youtube` akan menampilkan:
 ## Troubleshooting
 
 ### "Error 400: redirect_uri_mismatch"
-Redirect URI di `.env` tidak match dengan yang di Google Cloud Console. Cek:
+Redirect URI yang aktif (lihat status di kartu Kredensial OAuth Google —
+dari panel atau `.env`) tidak match dengan yang di Google Cloud Console. Cek:
 - Protokol (http vs https)
 - Port (8080 vs port lain)
 - Trailing slash (jangan ada)
@@ -156,9 +180,11 @@ dibuat ulang.
 
 Kalau pakai VPS dengan domain & HTTPS:
 
-1. Update `YOUTUBE_REDIRECT_URI=https://your-domain.com/youtube/callback`
-2. Update redirect URI di Google Cloud Console juga
-3. Restart app
+1. Buka panel lewat domain itu, lalu simpan ulang form kredensial di halaman
+   YouTube — Redirect URI terisi otomatis `https://your-domain.com/youtube/callback`
+   (atau edit manual di form). Tanpa restart.
+2. Daftarkan redirect URI yang sama persis di Google Cloud Console.
+   (Cara `.env`: update `YOUTUBE_REDIRECT_URI` lalu restart app.)
 
 Untuk production yang serious (publish app, bukan testing):
 - Submit OAuth consent screen for verification (proses Google review, bisa beberapa minggu)
@@ -168,6 +194,11 @@ Untuk production yang serious (publish app, bukan testing):
 
 ## Security
 
-- `YOUTUBE_CLIENT_SECRET` itu **secret** — jangan commit ke git, sudah di-`.gitignore` lewat `.env`
-- Refresh token disimpan di SQLite (`db/awanstream.db`), juga sudah di-`.gitignore`
-- Untuk extra security di production: enkripsi refresh token sebelum simpan ke DB (Phase 2 enhancement)
+- Client Secret itu **secret** — jangan commit ke git dan jangan dibagikan.
+  Lewat form panel ia disimpan terenkripsi (AES-256-GCM) di SQLite dan tidak
+  pernah ditampilkan lagi; lewat `.env` file itu sudah di-`.gitignore`
+- Refresh token channel juga disimpan terenkripsi di SQLite
+  (`db/awanstream.db`, di-`.gitignore`); jaga file database dan
+  `SESSION_SECRET`/`ENCRYPTION_KEY` baik-baik — tanpa secret itu, kredensial
+  dan token tersimpan tidak bisa didekripsi dan harus dimasukkan/dihubungkan
+  ulang
