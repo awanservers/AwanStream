@@ -6,6 +6,7 @@ const { db } = require('../db');
 const { audit } = require('../audit');
 const { guardNumericParams } = require('../inputUtils');
 const { validatePostedFields } = require('../postedFields');
+const { verifyPassword } = require('../passwords');
 
 const router = express.Router();
 // Path ids digit-only: /users/1e3/delete must not target user 1000.
@@ -37,7 +38,7 @@ router.get('/', (req, res) => {
 
 // Edit own username.
 router.post('/me', (req, res) => {
-  const newUsername = (req.body.username || '').trim();
+  const newUsername = (typeof req.body.username === 'string' ? req.body.username : '').trim();
   const back = (msg, isError = false) =>
     res.redirect('/users?' + (isError ? 'error=' : 'notice=') + encodeURIComponent(msg));
   const postedMe = validatePostedFields(db, req.body || {}, { req });
@@ -63,9 +64,9 @@ router.post('/me', (req, res) => {
 // Change own password (must verify current).
 router.post('/me/password', (req, res) => {
   audit(req, 'user.change-own-password');
-  const current = req.body.current_password || '';
-  const next = req.body.new_password || '';
-  const confirm = req.body.confirm_password || '';
+  const current = typeof req.body.current_password === 'string' ? req.body.current_password : '';
+  const next = typeof req.body.new_password === 'string' ? req.body.new_password : '';
+  const confirm = typeof req.body.confirm_password === 'string' ? req.body.confirm_password : '';
 
   const back = (msg, isError = false) =>
     res.redirect('/users?' + (isError ? 'error=' : 'notice=') + encodeURIComponent(msg));
@@ -82,7 +83,7 @@ router.post('/me/password', (req, res) => {
   ).get(req.session.userId);
   if (!user) return res.redirect('/logout');
 
-  if (!bcrypt.compareSync(current, user.password_hash)) {
+  if (!verifyPassword(current, user.password_hash)) {
     return back('Password sekarang salah.', true);
   }
 
@@ -101,9 +102,9 @@ router.post('/me/password', (req, res) => {
 // Create a new admin user.
 router.post('/', (req, res) => {
   audit(req, 'user.create', req.body && req.body.username);
-  const username = (req.body.username || '').trim();
-  const password = req.body.password || '';
-  const confirm  = req.body.confirm_password || '';
+  const username = (typeof req.body.username === 'string' ? req.body.username : '').trim();
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  const confirm  = typeof req.body.confirm_password === 'string' ? req.body.confirm_password : '';
 
   const back = (msg, isError = false) =>
     res.redirect('/users?' + (isError ? 'error=' : 'notice=') + encodeURIComponent(msg));
@@ -129,9 +130,9 @@ router.post('/', (req, res) => {
 router.post('/:id/reset-password', (req, res) => {
   audit(req, 'user.reset-password', 'id=' + req.params.id);
   const targetId = Number(req.params.id);
-  const newPassword = req.body.new_password || '';
-  const confirm     = req.body.confirm_password || '';
-  const myPassword  = req.body.my_password || '';
+  const newPassword = typeof req.body.new_password === 'string' ? req.body.new_password : '';
+  const confirm     = typeof req.body.confirm_password === 'string' ? req.body.confirm_password : '';
+  const myPassword  = typeof req.body.my_password === 'string' ? req.body.my_password : '';
 
   const back = (msg, isError = false) =>
     res.redirect('/users?' + (isError ? 'error=' : 'notice=') + encodeURIComponent(msg));
@@ -143,7 +144,7 @@ router.post('/:id/reset-password', (req, res) => {
   if (!myPassword) return back('Konfirmasi password kamu sendiri.', true);
 
   const me = db.prepare('SELECT password_hash FROM users WHERE id=?').get(req.session.userId);
-  if (!me || !bcrypt.compareSync(myPassword, me.password_hash)) {
+  if (!verifyPassword(myPassword, me ? me.password_hash : null)) {
     return back('Password kamu (untuk konfirmasi) salah.', true);
   }
 
@@ -165,7 +166,7 @@ router.post('/:id/reset-password', (req, res) => {
 router.post('/:id/delete', (req, res) => {
   audit(req, 'user.delete', 'id=' + req.params.id);
   const targetId = Number(req.params.id);
-  const myPassword = req.body.my_password || '';
+  const myPassword = typeof req.body.my_password === 'string' ? req.body.my_password : '';
 
   const back = (msg, isError = false) =>
     res.redirect('/users?' + (isError ? 'error=' : 'notice=') + encodeURIComponent(msg));
@@ -177,7 +178,7 @@ router.post('/:id/delete', (req, res) => {
   }
 
   const me = db.prepare('SELECT password_hash FROM users WHERE id=?').get(req.session.userId);
-  if (!me || !bcrypt.compareSync(myPassword, me.password_hash)) {
+  if (!verifyPassword(myPassword, me ? me.password_hash : null)) {
     return back('Password kamu (untuk konfirmasi) salah.', true);
   }
 

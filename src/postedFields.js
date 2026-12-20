@@ -50,6 +50,25 @@
 // video_id = 400 'tidak ditemukan', likewise user/folder/group/
 // channel ids and audio status). smart_stop_viewers is a strict
 // numeric field here so junk is never swallowed on any post.
+// Round 8: the not-yet-available feature fields are rejected HERE,
+// in the one validator every mutating POST runs (body and query),
+// instead of per-route helpers that only some paths called:
+// smart_stop_viewers>0, unlist_replay_after=1,
+// auto_youtube_event=1, use_youtube_api=1 and a filled yt_privacy
+// used to be swallowed on stream create/edit/schedule, schedule
+// edit/duplicate/resume/delete, playlist create and every other
+// POST that never called the route-local helper, while the row
+// stored 0/empty behind a success notice. Junk shapes already
+// reject above (boolean/numeric/enum strict); 0/false/absent/empty
+// stays allowed (the disabled UI controls send nothing). Only the
+// safe actions that never call this validator (pause/stop/cancel/
+// logout) may carry these fields. A filled `type` is likewise
+// strict everywhere: it must equal the endpoint's own type
+// (folder/asset type, or the playlist group's type via
+// options.expectedType) and rejects outright on endpoints with no
+// type context (type=video on POST /streams used to be swallowed;
+// includeType used to disable the expected-type check entirely, so
+// type=video rode along on a thumbnail group's pull-file).
 // Out of scope here: pola cepat/subset fields (mode_video,
 // mode_audio, subset_*) and free-text fields, which keep their
 // existing scalar handling.
@@ -118,6 +137,26 @@ const ENUM_FIELDS = [
 ];
 
 const PLAYLIST_TYPES = ['video', 'muxing', 'title', 'thumbnail'];
+
+// Not-yet-available feature fields (disabled in the UI with a
+// "Belum Tersedia" badge, never consumed by the scheduler/stream
+// engine): an ACTIVE value posted anyway rejects honestly on
+// every mutating POST, body or query, instead of being swallowed
+// while nothing is stored/applied. 0/false/absent/empty is the
+// form's "not requested" and stays allowed.
+const UNAVAILABLE_BOOLEANS = [
+  ['unlist_replay_after',
+    'Fitur Unlist Replay setelah selesai belum tersedia. '
+    + 'Tidak ada yang disimpan.'],
+  ['auto_youtube_event',
+    'Fitur Buat Event Otomatis di YouTube belum tersedia. '
+    + 'Silakan gunakan RTMP Key manual. Tidak ada yang disimpan.'],
+  ['use_youtube_api',
+    'Fitur Buat siaran YouTube otomatis (pakai API) belum tersedia. '
+    + 'Gunakan stream key manual. Tidak ada yang disimpan.'],
+];
+const UNAVAILABLE_BOOLEAN_FIELDS = new Set(
+  UNAVAILABLE_BOOLEANS.map(([f]) => f));
 
 // Id-list fields: every token strict (parseIdList — '1e3', null,
 // nested arrays, empty comma segments are junk, never dropped).
@@ -243,6 +282,11 @@ const TIME_FIELDS = [
  * ownership context, or naming another admin's group, rejects —
  * round 6 found bulk-delete audio + another admin's
  * title_playlist_id succeeding because the caller passed none.
+ * options.expectedType: the one `type` value this endpoint
+ * accepts (a playlist group's type); null rejects a filled
+ * `type` (no type context); omitted derives from folderType, or
+ * — with includeType and no group yet (playlist create) — allows
+ * any playlist type.
  * options.folderType: 'video'|'audio'|'image' for asset endpoints
  * (a folder of another type rejects); omitted/null means the
  * endpoint has no folder and a filled folder_id rejects.
@@ -287,14 +331,19 @@ function validateOne(db, body, options, accessible) {
   const shapeOnly = !!(options && options.shapeOnly);
   const folderType = options && 'folderType' in options
     ? options.folderType : null;
-  // On a typed asset endpoint a filled `type` must be that type;
-  // playlist endpoints (includeType) judge `type` as a playlist
-  // type instead, even when they also take an image folder
-  // (thumbnail pull/upload/delete).
+  // A filled `type` must be the endpoint's own type: the folder/
+  // asset type on typed asset endpoints, the playlist group's
+  // type on playlist endpoints (options.expectedType — includeType
+  // alone only narrows the whitelist to playlist types, for the
+  // create endpoint where any of them may be chosen). An endpoint
+  // with no type context (expectedType null: streams, schedules,
+  // youtube, users, history, auth, ...) rejects a filled `type`
+  // outright instead of swallowing type=video behind success.
   const expectedType = options && options.expectedType !== undefined
     ? options.expectedType
-    : (!(options && options.includeType) && typeof folderType === 'string'
-      ? folderType : null);
+    : ((options && options.includeType)
+      ? undefined
+      : (typeof folderType === 'string' ? folderType : null));
   const ids = {};
   const booleans = {};
   const enums = {};
@@ -323,6 +372,16 @@ function validateOne(db, body, options, accessible) {
 
   for (const [field, label] of BOOLEAN_FIELDS) {
     if (b[field] === undefined || skip.has(field)) continue;
+    // An empty not-yet-available boolean is "not requested" (the
+    // disabled control sends nothing; a form may send ''), never
+    // an active request — same as smart_stop_viewers='' and
+    // yt_privacy=''. Other booleans keep the strict shape.
+    if (UNAVAILABLE_BOOLEAN_FIELDS.has(field)
+        && (b[field] === null
+          || (typeof b[field] === 'string' && b[field].trim() === ''))) {
+      booleans[field] = undefined;
+      continue;
+    }
     const parsed = parseBooleanField(b[field]);
     if (parsed.error) {
       return { error: label + ' tidak valid: harus 1/true atau 0/false. '
@@ -341,10 +400,14 @@ function validateOne(db, body, options, accessible) {
     if (parsed.error) {
       return { error: label + ' tidak valid. Tidak ada yang disimpan.' };
     }
-    if (field === 'type' && expectedType && parsed.value
+    if (field === 'type' && parsed.value
+        && expectedType !== undefined
         && parsed.value !== expectedType) {
-      return { error: 'Tipe tidak valid di sini: harus ' + expectedType
-        + '. Tidak ada yang disimpan.' };
+      return { error: expectedType
+        ? 'Tipe tidak valid di sini: harus ' + expectedType
+          + '. Tidak ada yang disimpan.'
+        : 'Tipe tidak berlaku di sini. Kosongkan pilihan tipe itu. '
+          + 'Tidak ada yang disimpan.' };
     }
     enums[field] = parsed.value;
   }
@@ -502,6 +565,23 @@ function validateOne(db, body, options, accessible) {
     if (typeof raw !== 'string' || !isValid(raw.trim())) {
       return { error: label + ' tidak valid. Tidak ada yang disimpan.' };
     }
+  }
+
+  // Not-yet-available features: an active value rejects on every
+  // path that validates (all mutating POSTs, body and query —
+  // delete included; only pause/stop/cancel/logout never call
+  // this). Junk shapes already rejected above; 0/absent/empty
+  // parsed to 0/undefined and passes.
+  if (numbers.smart_stop_viewers > 0) {
+    return { error: 'Fitur Smart Stop belum tersedia. Kosongkan/isi 0 '
+      + 'Smart Stop-nya. Tidak ada yang disimpan.' };
+  }
+  for (const [field, message] of UNAVAILABLE_BOOLEANS) {
+    if (booleans[field] === 1) return { error: message };
+  }
+  if (enums.yt_privacy) {
+    return { error: 'Fitur privasi siaran YouTube otomatis belum '
+      + 'tersedia. Gunakan stream key manual. Tidak ada yang disimpan.' };
   }
 
   return { ids, booleans, enums, lists, numbers };

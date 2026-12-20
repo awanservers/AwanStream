@@ -5,6 +5,7 @@ const { hasAnyUser, sessionUser } = require('../auth');
 const rateLimit = require('../rateLimit');
 const { audit } = require('../audit');
 const { validatePostedFields } = require('../postedFields');
+const { verifyPassword } = require('../passwords');
 
 const router = express.Router();
 
@@ -103,7 +104,11 @@ router.post('/login', loginLimiter, (req, res) => {
     });
   }
   const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username.trim());
-  if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+  // Always one cost-10 bcrypt compare (dummy hash for a ghost
+  // username, incl. array/empty password): short-circuiting on
+  // !user answered ghosts in 2-3ms vs 84-110ms for a real user,
+  // a username-enumeration timing oracle behind the identical 401.
+  if (!verifyPassword(password, user ? user.password_hash : null)) {
     rateLimit.recordFailure(userKey, 10);
     const status = req.rateLimit ? req.rateLimit.recordFailure() : null;
     // Audit log: failed attempt with redacted username.

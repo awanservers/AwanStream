@@ -83,8 +83,23 @@ guardNumericParams(router, ['id', 'titleId', 'itemId'], {
 // item_ids=1e3/folder_id=99999 all used to succeed because only
 // the boolean/enum/id subset was checked here.
 function postedFieldError(body, skip, req, extra) {
+  // A filled `type` must be THIS group's type (type=video posted
+  // to a thumbnail group's pull-file used to be swallowed while
+  // the item was added). No group / another admin's group: no
+  // type context, so a filled `type` rejects without naming the
+  // other group's type. Callers may override via extra.
+  let expectedType = null;
+  const groupId = req && req.params ? req.params.id : null;
+  if (groupId !== null && groupId !== undefined) {
+    const group = db.prepare('SELECT * FROM playlists WHERE id=?')
+      .get(Number(groupId));
+    if (group && canAccessPlaylist(group, req)) {
+      expectedType = group.type || 'video';
+    }
+  }
   const checked = validatePostedFields(db, body || {}, {
     includeType: true,
+    expectedType,
     skip,
     req,
     ...(extra || {}),
@@ -360,8 +375,14 @@ router.post('/', (req, res) => {
   // Type is an enum: one whitelist value exactly. type[x]=title
   // (object) or a repeated type (array, valid-first) is an error,
   // never dropped to the 'video' default / first value.
+  // Body `type` chooses the new group's type; a query-string
+  // `type` is never applied, so it must at least agree with the
+  // chosen type instead of riding along swallowed.
+  const bodyType = typeof req.body.type === 'string'
+    && PLAYLIST_TYPES.includes(req.body.type) ? req.body.type : 'video';
   const posted = validatePostedFields(db, req.body, {
     includeType: true,
+    expectedType: bodyType,
     req,
   });
   const type = (posted.enums && posted.enums.type) || 'video';
@@ -520,6 +541,7 @@ function handleEditPlaylist(req, res) {
   // type[x]=... or a repeated type must not be dropped/first-wins.
   const posted = validatePostedFields(db, req.body, {
     includeType: true,
+    expectedType: type,
     req,
   });
   if (posted.error) return fail(posted.error);
@@ -629,6 +651,7 @@ router.post('/:id/sync', express.json(), (req, res) => {
   if (!body) return fail('Data sync tidak valid');
   const postedSync = validatePostedFields(db, body, {
     includeType: true,
+    expectedType: playlist.type || 'video',
     req,
   });
   if (postedSync.error) return fail(postedSync.error);
@@ -797,6 +820,7 @@ router.post('/:id/settings', (req, res) => {
     back0 + (back0.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(errMsg));
   const posted = validatePostedFields(db, req.body, {
     includeType: true,
+    expectedType: playlist.type || 'video',
     req,
   });
   if (posted.error) return failSettings(posted.error);
