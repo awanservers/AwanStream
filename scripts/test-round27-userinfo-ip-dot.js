@@ -372,11 +372,21 @@ async function scenarioWire() {
     'rtmp://127.0.0.1:PORT/live2/KEYWIRE');
   const userinfo = await captureConnect(
     'rtmp://user:passwire@127.0.0.1:PORT/live2/KEYWIRE');
+  // The RTMP chunk header (0xc3) lands inside the tcUrl
+  // string and splits the printable runs; where exactly
+  // depends on the ffmpeg build (flashVer length), e.g.
+  // '127.0.0.1:|42419/' locally vs '127.0.0.1:3|9943/'
+  // in CI. Rejoin the runs before normalising the
+  // ephemeral listener port, so the comparison is about
+  // the AMF content, not the chunk boundary.
   const norm = (s) => wireStrings(s)
-    .replace(/127\.0\.0\.1:\|\d+\//g, '127.0.0.1:PORT/')
+    .replace(/\|/g, '')
+    .replace(/127\.0\.0\.1:\d+\//g, '127.0.0.1:PORT/')
     .replace(/Lavf[\d.]+/g, 'Lavf');
   check('wire userinfo app/tcUrl identical to clean, no credential',
     clean.txt.includes('live2') && userinfo.txt.includes('live2')
+    && norm(clean.txt).includes('tcUrlrtmp://127.0.0.1:PORT/live2')
+    && norm(userinfo.txt).includes('tcUrlrtmp://127.0.0.1:PORT/live2')
     && norm(clean.txt) === norm(userinfo.txt)
     && !userinfo.txt.includes('passwire')
     && !userinfo.txt.includes('user'),
