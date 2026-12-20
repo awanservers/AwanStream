@@ -79,6 +79,31 @@ function audioRefError(audioId, suffix) {
   return null;
 }
 
+// Smart Stop / unlist-replay are not consumed by the scheduler
+// yet (event phase): the form shows them disabled with a
+// "Belum Tersedia" badge, junk values already reject in
+// validatePostedFields (smart_stop_viewers is a strict numeric
+// field there), and a positive/true value posted anyway rejects
+// honestly instead of riding along behind a success notice while
+// nothing happens — same pattern as auto_youtube_event. Body and
+// query string both count. Returns an error message or null.
+function unavailableFeatureError(req) {
+  const sources = [req.body || {}, req.query || {}];
+  for (const src of sources) {
+    const smart = parseNumericField(src.smart_stop_viewers, 'integer', 0, 100000000);
+    if (!smart.error && smart.value > 0) {
+      return 'Fitur Smart Stop belum tersedia. Kosongkan/isi 0 '
+        + 'Smart Stop-nya. Tidak ada yang disimpan.';
+    }
+    const unlist = parseBooleanField(src.unlist_replay_after);
+    if (!unlist.error && unlist.value === 1) {
+      return 'Fitur Unlist Replay setelah selesai belum tersedia. '
+        + 'Tidak ada yang disimpan.';
+    }
+  }
+  return null;
+}
+
 const PRESETS = {
   youtube:  { label: 'YouTube',  url: 'rtmps://a.rtmps.youtube.com/live2' },
   facebook: { label: 'Facebook', url: 'rtmps://live-api-s.facebook.com:443/rtmp' },
@@ -421,6 +446,8 @@ router.post('/', (req, res) => {
   if (autoYtField.value === 1) {
     return fail(encodeURIComponent('Fitur Buat Event Otomatis di YouTube belum tersedia. Silakan gunakan RTMP Key manual.'));
   }
+  const unavailableCreate = unavailableFeatureError(req);
+  if (unavailableCreate) return fail(encodeURIComponent(unavailableCreate));
 
   // Accordion "Pengaturan Tambahan" → channel_name, category, title_playlist_id, thumbnail_playlist_id
   const channelNameValue = scalar(body.channel_name);
@@ -638,6 +665,8 @@ router.post('/:id/toggle', (req, res) => {
   if (posted.error) return fail(posted.error + ' Jadwal tetap di-pause.');
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error + ' Jadwal tetap di-pause.');
+  const unavailableResume = unavailableFeatureError(req);
+  if (unavailableResume) return fail(unavailableResume + ' Jadwal tetap di-pause.');
   const resumeAudioError = audioRefError(stream.audio_id,
     ' Perbaiki pilihan audio stream ini dulu. Jadwal tetap di-pause.');
   if (resumeAudioError) return fail(resumeAudioError);
@@ -710,6 +739,8 @@ router.post('/:id/edit', (req, res) => {
   if (posted.error) return fail(posted.error);
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error);
+  const unavailableEdit = unavailableFeatureError(req);
+  if (unavailableEdit) return fail(unavailableEdit);
   const editAudioError = audioRefError(stream.audio_id,
     ' Perbaiki pilihan audio stream ini dulu, baru edit jadwal.');
   if (editAudioError) return fail(editAudioError);
@@ -765,6 +796,8 @@ router.post('/:id/duplicate', (req, res) => {
   if (posted.error) return fail(posted.error);
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error);
+  const unavailableDup = unavailableFeatureError(req);
+  if (unavailableDup) return fail(unavailableDup);
   const dupAudioError = audioRefError(stream.audio_id,
     ' Perbaiki pilihan audio stream asalnya dulu sebelum menduplikasi jadwal.');
   if (dupAudioError) return fail(dupAudioError);

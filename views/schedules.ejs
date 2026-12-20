@@ -701,19 +701,20 @@
           <!-- UNLIST REPLAY SETELAH SELESAI (Screenshot 4 & 5) -->
           <div style="margin-top: 12px; display: flex; justify-content: flex-start;">
             <label style="display: inline-flex !important; flex-direction: row !important; align-items: center !important; gap: 8px; cursor: pointer; margin: 0; user-select: none;">
-              <input type="checkbox" name="unlist_replay_after" value="1" style="width: 16px; height: 16px; margin: 0; cursor: pointer; accent-color: #3b82f6;">
+              <input type="checkbox" name="unlist_replay_after" value="1" disabled title="Belum tersedia" style="width: 16px; height: 16px; margin: 0; cursor: not-allowed; accent-color: #3b82f6;">
               <span style="font-size: 12.5px; color: #cbd5e1; font-weight: 500;">Unlist Replay setelah selesai</span>
+              <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); font-size: 10px; padding: 2px 6px; border-radius: 4px;">Belum Tersedia</span>
             </label>
           </div>
 
           <!-- SMART STOP CARD (Screenshot 5) -->
           <div class="sh-smart-stop-card">
             <div class="sh-smart-stop-info">
-              <div class="sh-smart-stop-title">Smart Stop</div>
-              <div class="sh-smart-stop-sub">Tunda stop jika penonton &gt; X</div>
+              <div class="sh-smart-stop-title">Smart Stop <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); font-size: 10px; padding: 2px 6px; border-radius: 4px;">Belum Tersedia</span></div>
+              <div class="sh-smart-stop-sub">Tunda stop jika penonton &gt; X (belum tersedia)</div>
             </div>
             <div class="sh-smart-stop-input-wrap">
-              <input type="number" name="smart_stop_viewers" min="0" value="0" class="sh-smart-stop-input">
+              <input type="number" name="smart_stop_viewers" min="0" value="0" class="sh-smart-stop-input" disabled title="Belum tersedia">
             </div>
           </div>
 

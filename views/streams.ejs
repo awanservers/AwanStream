@@ -365,11 +365,11 @@
         <!-- Checkbox: Buat siaran YouTube otomatis (pakai API) -->
         <div class="sh-yt-api-box" id="sh-yt-api-wrap">
           <label class="sh-checkbox-container">
-            <input type="checkbox" name="use_youtube_api" id="sh-check-yt-api" value="1" onchange="shToggleYtApi(this.checked)">
+            <input type="checkbox" name="use_youtube_api" id="sh-check-yt-api" value="1" disabled title="Belum tersedia">
             <div class="sh-checkbox-body">
-              <div class="sh-checkbox-title">Buat siaran YouTube otomatis (pakai API)</div>
+              <div class="sh-checkbox-title">Buat siaran YouTube otomatis (pakai API) <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); font-size: 10px; padding: 2px 6px; border-radius: 4px;">Belum Tersedia</span></div>
               <div class="sh-checkbox-desc">
-                Judul, thumbnail & privasi diatur di sini; stream key otomatis (tak perlu isi manual). Hanya untuk platform YouTube.
+                Fitur ini belum tersedia. Gunakan stream key manual di bawah.
               </div>
             </div>
           </label>
@@ -384,7 +384,7 @@
               <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
                 <div>
                   <label class="sh-label" style="font-size: 10.5px;">Privasi Siaran</label>
-                  <select name="yt_privacy" class="sh-select" style="height: 36px; font-size: 12px; margin-top: 4px;">
+                  <select name="yt_privacy" class="sh-select" disabled title="Belum tersedia" style="height: 36px; font-size: 12px; margin-top: 4px;">
                     <option value="public">Publik</option>
                     <option value="unlisted" selected>Unlisted</option>
                     <option value="private">Pribadi</option>

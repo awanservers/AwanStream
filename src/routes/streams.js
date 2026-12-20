@@ -30,6 +30,23 @@ guardNumericParams(router, ['id'], {
 });
 const uploadDir = path.join(__dirname, '..', '..', 'public', 'uploads');
 
+// "Buat siaran YouTube otomatis (pakai API)" is not implemented
+// (event phase): the form shows it disabled with a "Belum
+// Tersedia" badge, and use_youtube_api=1 posted anyway rejects
+// honestly on create/edit instead of being swallowed while the
+// stream is created with a manual key — same pattern as
+// auto_youtube_event on schedules. Body and query both count.
+function youtubeApiUnavailable(req) {
+  for (const src of [req.body || {}, req.query || {}]) {
+    const parsed = parseBooleanField(src.use_youtube_api);
+    if (!parsed.error && parsed.value === 1) return true;
+  }
+  return false;
+}
+const YOUTUBE_API_UNAVAILABLE =
+  'Fitur Buat siaran YouTube otomatis (pakai API) belum tersedia. '
+  + 'Gunakan stream key manual. Tidak ada yang disimpan.';
+
 const PRESETS = {
   youtube:  { label: 'YouTube',  url: 'rtmps://a.rtmps.youtube.com/live2' },
   facebook: { label: 'Facebook', url: 'rtmps://live-api-s.facebook.com:443/rtmp' },
@@ -388,6 +405,9 @@ router.post('/', (req, res) => {
   if (posted.error) {
     return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
   }
+  if (youtubeApiUnavailable(req)) {
+    return res.redirect(back + '?error=' + encodeURIComponent(YOUTUBE_API_UNAVAILABLE));
+  }
 
   // Playlist/rotation (and video/audio/reuse) ids: filled-but-junk is
   // rejected up front, before any DB write, never dropped to null.
@@ -673,6 +693,9 @@ router.post('/:id/edit', (req, res) => {
   const posted = validatePostedFields(db, req.body, { req });
   if (posted.error) {
     return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
+  }
+  if (youtubeApiUnavailable(req)) {
+    return res.redirect(back + '?error=' + encodeURIComponent(YOUTUBE_API_UNAVAILABLE));
   }
   const platformS = posted.enums.platform || '';
   // Junk playlist/rotation ids reject the whole edit before any

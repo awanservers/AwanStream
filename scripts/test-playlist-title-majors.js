@@ -54,6 +54,16 @@
 //     in the POST query string, is_ai_content=true stored as 0 and
 //     is_ai_content_present=banana forcing not-AI, category_id=999
 //     and video_bitrate=999999M stored verbatim
+//   - reviewer round 7: login/setup validator leaked row existence
+//     to unauthenticated callers (full DB check before credentials;
+//     covered by scripts/test-auth-oracle.js), folder_id real of any
+//     type swallowed on no-folder endpoints (playlist non-thumbnail/
+//     stream/schedule/youtube/user/history/profile), foreign `type`
+//     on typed asset endpoints (type=video on audio rename,
+//     ?type=video on audio/folders/create, body type=audio creating
+//     an audio folder via videos/folders/create), and the enabled
+//     but unconsumed smart_stop_viewers / unlist_replay_after /
+//     use_youtube_api fields (junk swallowed, feature fake-active)
 //
 //   node scripts/test-playlist-title-majors.js
 //
@@ -2305,7 +2315,270 @@ async function main() {
   check('stream stop with junk fields still allowed (safe action)',
     /notice=/.test(r.location), r.location);
 
+  console.log('\n[35] Round 7: folder_id on no-folder endpoints, foreign type, smart stop');
+  // A real folder of ANY type posted to an endpoint with no folder
+  // must reject (folderType defaults to null), one per route family.
+  const folderFamilies = [
+    ['playlist settings', '/playlists/' + PLV + '/settings',
+      [['loop_playlist', '1'], ['shuffle', '0'], ['folder_id', FVID]]],
+    ['playlist create', '/playlists',
+      [['name', 'PL Folder R7'], ['type', 'video'], ['folder_id', FAUD]]],
+    ['playlist title add', '/playlists/' + TITLE + '/titles',
+      [['title', 'Judul Folder R7'], ['folder_id', FIMG]]],
+    ['stream create', '/streams',
+      [['name', 'Stream Folder R7'], ['video_id', V1], ['platform', 'custom'],
+       ['rtmp_url', 'rtmp://host.example/live'], ['stream_key', 'key-folder-r7'],
+       ['folder_id', FVID]]],
+    ['schedule create', '/schedules',
+      [['name', 'Jadwal Folder R7'], ['video_id', V1],
+       ['stream_key', 'key-sched-folder-r7'], ['schedule_type', 'once'],
+       ['start_at', '2099-10-01T10:00'], ['folder_id', FAUD]]],
+    ['youtube template create', '/youtube/templates',
+      [['title', 'Tpl Folder R7'], ['folder_id', FVID]]],
+    ['youtube validate', '/youtube/validate/99999', [['folder_id', FIMG]]],
+    ['youtube disconnect', '/youtube/disconnect/99999',
+      [['id', '99999'], ['folder_id', FVID]]],
+    ['users me', '/users/me', [['username', 'tester'], ['folder_id', FVID]]],
+    ['users create', '/users',
+      [['username', 'folderr7'], ['password', 'secret123'],
+       ['confirm_password', 'secret123'], ['folder_id', FAUD]]],
+    ['history clear', '/history/clear', [['folder_id', FVID]]],
+  ];
+  const histBeforeR7 = db.prepare('SELECT COUNT(*) c FROM stream_history').get().c;
+  for (const [label, path, pairs] of folderFamilies) {
+    r = await post(path, pairs);
+    check(label + ' + real folder_id rejected (no folder here)',
+      /error=/.test(r.location)
+      && decodeURIComponent(r.location).includes('Folder tidak berlaku'),
+      r.location);
+  }
+  check('folder-family rejects stored nothing',
+    !plByName('PL Folder R7') && !streamByName('Stream Folder R7')
+    && !streamByName('Jadwal Folder R7')
+    && !db.prepare("SELECT id FROM youtube_templates WHERE title='Tpl Folder R7'").get()
+    && !db.prepare("SELECT id FROM users WHERE username='folderr7'").get()
+    && db.prepare('SELECT COUNT(*) c FROM stream_history').get().c === histBeforeR7
+    && !titleRows(TITLE).some((x) => x.title === 'Judul Folder R7'));
+  // Query-string copy counts too; blank/0 stays "unfiled" and works.
+  r = await post('/playlists/' + PLV + '/settings?folder_id=' + FVID,
+    [['loop_playlist', '1'], ['shuffle', '0']]);
+  check('playlist settings query folder_id (real) rejected',
+    /error=/.test(r.location), r.location);
+  r = await post('/playlists/' + PLV + '/settings',
+    [['loop_playlist', '1'], ['shuffle', '0'], ['folder_id', '']]);
+  check('playlist settings blank folder_id still allowed',
+    /notice=/.test(r.location), r.location);
+  r = await post('/playlists/' + PLV + '/settings',
+    [['loop_playlist', '1'], ['shuffle', '0'], ['folder_id', '0']]);
+  check('playlist settings folder_id=0 still allowed',
+    /notice=/.test(r.location), r.location);
+  // Disposable stream/schedule/history rows: delete/edit/duplicate/
+  // resume with a real folder reject and leave the row intact.
+  const dispStreamR7 = Number(db.prepare(`INSERT INTO streams
+      (name, video_id, platform, rtmp_url, stream_key, loop_video, re_encode, status)
+    VALUES ('Stream Sekali R7', ?, 'custom', 'rtmp://host.example/live',
+      'key-sekali-r7', 0, 1, 'idle')`).run(V1).lastInsertRowid);
+  r = await post('/streams/' + dispStreamR7 + '/delete', [['folder_id', FVID]]);
+  check('stream delete + real folder_id rejected, stream intact',
+    /error=/.test(r.location) && !!streamByName('Stream Sekali R7'), r.location);
+  r = await post('/streams/' + dispStreamR7 + '/edit', [
+    ['name', 'Stream Sekali R7'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['folder_id', FAUD],
+  ]);
+  check('stream edit + real folder_id rejected', /error=/.test(r.location), r.location);
+  const schedR7 = Number(db.prepare(`INSERT INTO schedules
+      (stream_id, start_at, stop_at, status, schedule_type,
+       daily_time_start, daily_time_stop, mode_duration, paused)
+    VALUES (?, '2099-01-01T03:00:00.000Z', '2099-01-01T05:00:00.000Z',
+      'cancelled', 'daily', '10:00', '12:00', 'fixed', 1)`)
+    .run(dispStreamR7).lastInsertRowid);
+  const timingR7 = [['schedule_type', 'daily'], ['daily_time_start', '13:00'],
+    ['daily_time_stop', '15:00'], ['mode_duration', 'fixed']];
+  r = await post('/schedules/' + schedR7 + '/edit',
+    [...timingR7, ['folder_id', FIMG]]);
+  check('schedule edit + real folder_id rejected, timing unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT daily_time_start FROM schedules WHERE id=?')
+      .get(schedR7).daily_time_start === '10:00', r.location);
+  const streamsBeforeDupR7 = allStreamCount();
+  r = await post('/schedules/' + schedR7 + '/duplicate', [['folder_id', FVID]]);
+  check('schedule duplicate + real folder_id rejected, no copy',
+    /error=/.test(r.location) && allStreamCount() === streamsBeforeDupR7,
+    r.location);
+  r = await post('/schedules/' + schedR7 + '/toggle', [['folder_id', FAUD]]);
+  check('schedule resume + real folder_id rejected, stays paused',
+    /error=/.test(r.location)
+    && db.prepare('SELECT paused FROM schedules WHERE id=?').get(schedR7).paused === 1,
+    r.location);
+  r = await post('/schedules/' + schedR7 + '/delete', [['folder_id', FVID]]);
+  check('schedule delete + real folder_id rejected, schedule intact',
+    /error=/.test(r.location)
+    && !!db.prepare('SELECT id FROM schedules WHERE id=?').get(schedR7),
+    r.location);
+  const histR7 = Number(db.prepare(
+    "INSERT INTO stream_history (stream_name) VALUES ('Hist R7')")
+    .run().lastInsertRowid);
+  r = await post('/history/' + histR7 + '/delete', [['folder_id', FVID]]);
+  check('history delete + real folder_id rejected, entry intact',
+    /error=/.test(r.location)
+    && !!db.prepare('SELECT id FROM stream_history WHERE id=?').get(histR7),
+    r.location);
+  r = await post('/profile?folder_id=' + FVID, [['username', 'tester']]);
+  check('profile post query folder_id (real) rejected',
+    /error=/.test(r.location), r.location);
+
+  // Foreign `type` on a typed endpoint rejects; own type still works.
+  r = await post('/audio/' + A2 + '/rename',
+    [['title', a2Before.title], ['type', 'video']]);
+  check('audio rename + type=video (foreign) rejected',
+    /error=/.test(r.location)
+    && decodeURIComponent(r.location).includes('harus audio'), r.location);
+  r = await post('/audio/' + A2 + '/rename?type=video',
+    [['title', a2Before.title]]);
+  check('audio rename query type=video (foreign) rejected',
+    /error=/.test(r.location), r.location);
+  r = await post('/audio/' + A2 + '/rename',
+    [['title', a2Before.title], ['type', 'audio']]);
+  check('audio rename + type=audio (own) still allowed',
+    /notice=/.test(r.location), r.location);
+  r = await post('/videos/' + V2 + '/edit',
+    [['title', vidBefore.title], ['type', 'audio']]);
+  check('videos edit + type=audio (foreign) rejected',
+    /error=/.test(r.location), r.location);
+  r = await post('/images/' + IMG + '/rename',
+    [['title', imgBefore.title], ['type', 'video']]);
+  check('images rename + type=video (foreign) rejected',
+    /error=/.test(r.location), r.location);
+  for (const [label, path, pairs, folderName] of [
+    ['audio folders/create query type=video', '/audio/folders/create?type=video',
+      [['name', 'Folder Query Asing R7'], ['type', 'audio']], 'Folder Query Asing R7'],
+    ['audio folders/create body type=video', '/audio/folders/create',
+      [['name', 'Folder Body Asing R7'], ['type', 'video']], 'Folder Body Asing R7'],
+    ['videos folders/create body type=audio', '/videos/folders/create',
+      [['name', 'Folder Video Asing R7'], ['type', 'audio']], 'Folder Video Asing R7'],
+    ['videos folders/create query type=audio', '/videos/folders/create?type=audio',
+      [['name', 'Folder Video Query R7'], ['type', 'video']], 'Folder Video Query R7'],
+    ['images folders/create body type=video', '/images/folders/create',
+      [['name', 'Folder Gambar Asing R7'], ['type', 'video']], 'Folder Gambar Asing R7'],
+  ]) {
+    r = await post(path, pairs);
+    check(label + ' rejected, no folder created',
+      /error=/.test(r.location)
+      && !db.prepare('SELECT id FROM folders WHERE name=?').get(folderName),
+      r.location);
+  }
+  r = await post('/videos/folders/create',
+    [['name', 'Folder Video Sah R7'], ['type', 'video']]);
+  check('videos folders/create type=video still works',
+    /notice=/.test(r.location)
+    && !!db.prepare("SELECT id FROM folders WHERE name='Folder Video Sah R7' AND type='video'").get(),
+    r.location);
+  r = await post('/playlists/' + PLV + '/settings',
+    [['loop_playlist', '1'], ['shuffle', '0'], ['type', 'audio']]);
+  check('playlist settings + type=audio (not a playlist type) rejected',
+    /error=/.test(r.location), r.location);
+  r = await post('/playlists/' + PLV + '/settings',
+    [['loop_playlist', '1'], ['shuffle', '0'], ['type', 'video']]);
+  check('playlist settings + own type=video still allowed',
+    /notice=/.test(r.location), r.location);
+
+  // Smart Stop: junk and positive values reject on create/edit/
+  // duplicate/resume; 0/absent works; pause stays a safe action.
+  schedBefore = allSchedCount();
+  for (const [label, extra] of [
+    ['smart_stop_viewers=banana', [['smart_stop_viewers', 'banana']]],
+    ['smart_stop_viewers=-1', [['smart_stop_viewers', '-1']]],
+    ['smart_stop_viewers=1.5', [['smart_stop_viewers', '1.5']]],
+    ['smart_stop_viewers=1e3', [['smart_stop_viewers', '1e3']]],
+    ['smart_stop_viewers=100', [['smart_stop_viewers', '100']]],
+    ['unlist_replay_after=1', [['unlist_replay_after', '1']]],
+  ]) {
+    const nm = 'Jadwal Smart ' + label;
+    r = await post('/schedules', [
+      ['name', nm], ['video_id', V1], ['stream_key', 'key-smart-' + label],
+      ['schedule_type', 'once'], ['start_at', '2099-11-01T10:00'], ...extra,
+    ]);
+    check('schedule create ' + label + ' rejected, nothing stored',
+      /error=/.test(r.location) && !streamByName(nm)
+      && allSchedCount() === schedBefore, r.location);
+  }
+  r = await post('/schedules', [
+    ['name', 'Jadwal Smart Nol'], ['video_id', V1],
+    ['stream_key', 'key-smart-nol'], ['schedule_type', 'once'],
+    ['start_at', '2099-11-02T10:00'], ['smart_stop_viewers', '0'],
+    ['unlist_replay_after', '0'],
+  ]);
+  check('schedule create smart_stop_viewers=0 still works',
+    /notice=/.test(r.location) && !!streamByName('Jadwal Smart Nol')
+    && allSchedCount() === schedBefore + 1, r.location);
+  for (const [label, extra] of [
+    ['smart_stop_viewers=banana', [['smart_stop_viewers', 'banana']]],
+    ['smart_stop_viewers=100', [['smart_stop_viewers', '100']]],
+    ['unlist_replay_after=1', [['unlist_replay_after', '1']]],
+  ]) {
+    r = await post('/schedules/' + schedR7 + '/edit', [...timingR7, ...extra]);
+    check('schedule edit ' + label + ' rejected, timing unchanged',
+      /error=/.test(r.location)
+      && db.prepare('SELECT daily_time_start FROM schedules WHERE id=?')
+        .get(schedR7).daily_time_start === '10:00', r.location);
+    const beforeDup = allStreamCount();
+    r = await post('/schedules/' + schedR7 + '/duplicate', extra);
+    check('schedule duplicate ' + label + ' rejected, no copy',
+      /error=/.test(r.location) && allStreamCount() === beforeDup, r.location);
+    r = await post('/schedules/' + schedR7 + '/toggle', extra);
+    check('schedule resume ' + label + ' rejected, stays paused',
+      /error=/.test(r.location)
+      && db.prepare('SELECT paused FROM schedules WHERE id=?').get(schedR7).paused === 1,
+      r.location);
+  }
+  r = await post('/schedules/' + schedR7 + '/edit?smart_stop_viewers=100',
+    timingR7);
+  check('schedule edit query smart_stop_viewers=100 rejected',
+    /error=/.test(r.location), r.location);
+  r = await post('/schedules/' + schedR7 + '/toggle',
+    [['smart_stop_viewers', '0']]);
+  check('schedule resume smart_stop_viewers=0 still works',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT paused FROM schedules WHERE id=?').get(schedR7).paused === 0,
+    r.location);
+  r = await post('/schedules/' + schedR7 + '/toggle',
+    [['smart_stop_viewers', 'banana']]);
+  check('schedule pause with smart_stop junk still allowed (safe action)',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT paused FROM schedules WHERE id=?').get(schedR7).paused === 1,
+    r.location);
+  // Audit find: use_youtube_api on streams was enabled but never
+  // consumed; =1 now rejects honestly, =0/absent works.
+  r = await post('/streams', [
+    ['name', 'Stream YtApi R7'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['stream_key', 'key-ytapi-r7'],
+    ['use_youtube_api', '1'],
+  ]);
+  check('stream create use_youtube_api=1 rejected (belum tersedia), no stream',
+    /error=/.test(r.location) && !streamByName('Stream YtApi R7'), r.location);
+  r = await post('/streams/' + dispStreamR7 + '/edit', [
+    ['name', 'Stream Sekali R7'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['use_youtube_api', '1'],
+  ]);
+  check('stream edit use_youtube_api=1 rejected',
+    /error=/.test(r.location), r.location);
+  // UI honesty: smart stop / unlist / youtube-api render disabled
+  // with a Belum Tersedia badge.
+  g = await get('/schedules');
+  check('schedules UI smart_stop_viewers disabled + Belum Tersedia',
+    g.status === 200
+    && /name="smart_stop_viewers"[^>]*disabled/.test(g.text)
+    && /name="unlist_replay_after"[^>]*disabled/.test(g.text)
+    && g.text.includes('Smart Stop')
+    && g.text.includes('Belum Tersedia'), String(g.status));
+  g = await get('/streams');
+  check('streams UI use_youtube_api disabled + Belum Tersedia',
+    g.status === 200
+    && /name="use_youtube_api"[^>]*disabled/.test(g.text)
+    && g.text.includes('Belum Tersedia'), String(g.status));
+
 }
+
 
 
 main().then(() => finish(), (e) => { console.error('TEST CRASH:', e); failed++; finish(); });

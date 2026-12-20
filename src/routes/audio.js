@@ -167,7 +167,7 @@ router.post('/folders/:id/delete', (req, res) => {
 router.post('/folders/create', (req, res) => {
   const { db } = require('../db');
   const postedCreate = validatePostedFields(db, req.body || {},
-    { req, folderType: 'audio', skip: ['type'] });
+    { req, folderType: 'audio' });
   if (postedCreate.error) {
     const redirect0 = safeRedirectPath(req.body.redirect || req.query.redirect, '/audio');
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {

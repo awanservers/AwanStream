@@ -454,7 +454,7 @@ router.post('/:id/delete', (req, res) => {
 router.post('/folders/create', (req, res) => {
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/videos');
   const postedCreate = validatePostedFields(db, req.body || {},
-    { req, folderType: 'video', skip: ['type'] });
+    { req, folderType: 'video' });
   if (postedCreate.error) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
       return res.status(400).json({ ok: false, error: postedCreate.error });

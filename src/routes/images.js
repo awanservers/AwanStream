@@ -618,7 +618,7 @@ router.post('/:id/move-folder', express.json(), (req, res) => {
 router.post('/folders/create', (req, res) => {
   const { db } = require('../db');
   const postedCreate = validatePostedFields(db, req.body || {},
-    { req, folderType: 'image', skip: ['type'] });
+    { req, folderType: 'image' });
   if (postedCreate.error) {
     const redirect0 = safeRedirectPath(req.body.redirect || req.query.redirect, '/images');
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {

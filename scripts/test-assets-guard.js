@@ -430,7 +430,14 @@ async function main() {
   r = await post('/videos/folders/create', [['name', '  folder video '], ['type', 'video']]);
   check('nama folder dobel (beda case/spasi) -> error',
     isError(r) && countFolders() === before, r.location);
+  // Round 7: a foreign type on a typed folders/create endpoint
+  // rejects (type=audio no longer creates an audio folder through
+  // the video endpoint); same name in another type is created
+  // through that type's own endpoint instead.
   r = await post('/videos/folders/create', [['name', 'Folder Video'], ['type', 'audio']]);
+  check('type asing di videos/folders/create -> error, tidak tercipta',
+    isError(r) && countFolders() === before, r.location);
+  r = await post('/audio/folders/create', [['name', 'Folder Video'], ['type', 'audio'], ['redirect', '/audio']]);
   check('nama sama beda tipe -> boleh', isNotice(r) && countFolders() === before + 1, r.location);
   r = await post('/audio/folders/create', [['name', 'Folder Audio'], ['type', 'audio'], ['redirect', '/audio']]);
   check('folder audio dobel -> error', isError(r), r.location);

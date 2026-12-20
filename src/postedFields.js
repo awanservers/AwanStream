@@ -35,6 +35,21 @@
 // endpoint (options.folderType: a type string, or null when the
 // endpoint has no folder), and known fields in the POST query
 // string are validated too (options.req carries req.query).
+// Round 7: folderType defaults to null — an endpoint that does not
+// declare an asset folder rejects a filled folder_id outright
+// (round 6 left folderType:null supported but no caller passed it,
+// so a real folder of any type rode along on playlist/stream/
+// schedule/youtube/user/history/auth posts). A filled `type` on a
+// typed asset endpoint must be that endpoint's own type
+// (type=video on an audio rename, ?type=video on
+// audio/folders/create). options.shapeOnly (login/setup, the only
+// unauthenticated posts) validates field SHAPE only — boolean/enum/
+// numeric/id-token — with no DB existence, status, type, or
+// ownership lookup: round 6's full check turned login into an
+// oracle (wrong password + real video_id = 401 generic, + ghost
+// video_id = 400 'tidak ditemukan', likewise user/folder/group/
+// channel ids and audio status). smart_stop_viewers is a strict
+// numeric field here so junk is never swallowed on any post.
 // Out of scope here: pola cepat/subset fields (mode_video,
 // mode_audio, subset_*) and free-text fields, which keep their
 // existing scalar handling.
@@ -94,9 +109,10 @@ const ENUM_FIELDS = [
   ['preset', 'Preset encoder',
     ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']],
   // `type` is a playlist type on playlist forms and a folder type
-  // on folders/create (which skips it and checks its own); anywhere
-  // else a filled value must still be one of the real types, never
-  // junk swallowed behind success. includeType narrows this to
+  // on folders/create; on a typed asset endpoint it must equal
+  // that endpoint's type (expectedType), and anywhere else a
+  // filled value must still be one of the real types, never junk
+  // swallowed behind success. includeType narrows this to
   // playlist types only.
   ['type', 'Tipe', ['video', 'muxing', 'title', 'thumbnail', 'audio', 'image']],
 ];
@@ -130,6 +146,11 @@ const NUMERIC_FIELDS = [
   ['duration_hours', 'Durasi (jam)', 'decimal', null, 168],
   ['keyframe_interval', 'Interval keyframe', 'integer', 1, 10],
   ['at_second', 'Waktu thumbnail', 'decimal', 0, 86400],
+  // Smart Stop threshold (schedules form): not consumed by the
+  // scheduler yet, but a filled junk value must reject, never be
+  // swallowed behind success. Schedule create/edit/duplicate/
+  // resume additionally reject a positive value as not-yet-available.
+  ['smart_stop_viewers', 'Smart Stop (penonton)', 'integer', 0, 100000000],
 ];
 
 function parseNumericField(v, kind, min, max) {
@@ -211,8 +232,9 @@ const TIME_FIELDS = [
  * with a user-facing message, or { ids, booleans, enums, lists,
  * numbers } holding the parsed BODY values per present field.
  * options.includeType also validates the playlist `type` enum
- * (only meaningful on playlist create/edit/settings; folders/create
- * skips `type` because there it is the folder type).
+ * (only meaningful on playlist endpoints, where `type` is the
+ * playlist type; on typed asset endpoints a filled `type` must
+ * equal options.folderType instead).
  * options.skip lists fields the caller validates itself with a
  * more specific message (e.g. pull-file's image_id file check).
  * Ownership of playlist/rotation references is mandatory: pass
@@ -222,8 +244,11 @@ const TIME_FIELDS = [
  * round 6 found bulk-delete audio + another admin's
  * title_playlist_id succeeding because the caller passed none.
  * options.folderType: 'video'|'audio'|'image' for asset endpoints
- * (a folder of another type rejects), undefined for existence-only
- * on endpoints with no asset folder context.
+ * (a folder of another type rejects); omitted/null means the
+ * endpoint has no folder and a filled folder_id rejects.
+ * options.shapeOnly: validate field shape only, never touching
+ * the DB for existence/status/type/ownership (login/setup — an
+ * unauthenticated caller must not learn what rows exist).
  * options.allowGhostLists / options.allowGhostId: bulk/disconnect
  * endpoints whose own ids/item_ids/id may be stale and are reported
  * by their honest count; every other field still strict.
@@ -259,6 +284,17 @@ function validateOne(db, body, options, accessible) {
     ? body : {};
   const skip = new Set((options && options.skip) || []);
   const allowGhostLists = new Set((options && options.allowGhostLists) || []);
+  const shapeOnly = !!(options && options.shapeOnly);
+  const folderType = options && 'folderType' in options
+    ? options.folderType : null;
+  // On a typed asset endpoint a filled `type` must be that type;
+  // playlist endpoints (includeType) judge `type` as a playlist
+  // type instead, even when they also take an image folder
+  // (thumbnail pull/upload/delete).
+  const expectedType = options && options.expectedType !== undefined
+    ? options.expectedType
+    : (!(options && options.includeType) && typeof folderType === 'string'
+      ? folderType : null);
   const ids = {};
   const booleans = {};
   const enums = {};
@@ -271,7 +307,7 @@ function validateOne(db, body, options, accessible) {
         + 'Tidak ada yang disimpan.' };
     }
     ids[field] = parsed.id;
-    if (!parsed.id) continue;
+    if (!parsed.id || shapeOnly) continue;
     const row = db.prepare(
       `SELECT ${statusCol || 'id'} AS v FROM ${table} WHERE id=?`
     ).get(parsed.id);
@@ -305,6 +341,11 @@ function validateOne(db, body, options, accessible) {
     if (parsed.error) {
       return { error: label + ' tidak valid. Tidak ada yang disimpan.' };
     }
+    if (field === 'type' && expectedType && parsed.value
+        && parsed.value !== expectedType) {
+      return { error: 'Tipe tidak valid di sini: harus ' + expectedType
+        + '. Tidak ada yang disimpan.' };
+    }
     enums[field] = parsed.value;
   }
 
@@ -312,14 +353,16 @@ function validateOne(db, body, options, accessible) {
   // rotation_*_playlist_id): junk, ghost, wrong-type, or another
   // admin's group rejects the whole post, applied or not. The
   // ownership check is always wired (see validatePostedFields).
-  const refs = postedPlaylistRefs(db, b, accessible);
+  const refs = postedPlaylistRefs(db, b, accessible, { shapeOnly });
   if (refs.error) return { error: refs.error };
   Object.assign(ids, refs.ids);
 
   // folder_id: empty/0/'null' is "unfiled" (assetGuard convention);
   // anything filled must be a digit id naming a real folder OF THE
   // ENDPOINT'S TYPE (options.folderType) — a video folder posted to
-  // an audio endpoint used to ride along behind success.
+  // an audio endpoint used to ride along behind success, and a real
+  // folder of any type rode along on endpoints with no folder at
+  // all (folderType omitted now means null: no folder here).
   if (b.folder_id !== undefined && !skip.has('folder_id')) {
     const raw = b.folder_id;
     const blank = raw === null
@@ -333,20 +376,23 @@ function validateOne(db, body, options, accessible) {
           + 'Tidak ada yang disimpan.' };
       }
       ids.folder_id = parsed.id;
-      const folder = db.prepare('SELECT id, type FROM folders WHERE id=?')
-        .get(parsed.id);
-      if (!folder) {
-        return { error: 'Folder tidak ditemukan. Pilih folder yang ada '
-          + 'atau kosongkan pilihan itu. Tidak ada yang disimpan.' };
+      // No-folder endpoint: reject before any DB lookup, so the
+      // answer is identical for a real and a ghost folder id
+      // (login/setup must not become a folder-existence oracle).
+      if (folderType === null) {
+        return { error: 'Folder tidak berlaku di sini. Kosongkan '
+          + 'pilihan folder itu. Tidak ada yang disimpan.' };
       }
-      if (options && 'folderType' in options) {
-        if (options.folderType === null) {
-          return { error: 'Folder tidak berlaku di sini. Kosongkan '
-            + 'pilihan folder itu. Tidak ada yang disimpan.' };
+      if (!shapeOnly) {
+        const folder = db.prepare('SELECT id, type FROM folders WHERE id=?')
+          .get(parsed.id);
+        if (!folder) {
+          return { error: 'Folder tidak ditemukan. Pilih folder yang ada '
+            + 'atau kosongkan pilihan itu. Tidak ada yang disimpan.' };
         }
-        if (folder.type !== options.folderType) {
+        if (folder.type !== folderType) {
           return { error: 'Folder itu bukan folder '
-            + options.folderType + '. Pilih folder yang sesuai '
+            + folderType + '. Pilih folder yang sesuai '
             + 'atau kosongkan pilihan itu. Tidak ada yang disimpan.' };
         }
       }
@@ -366,7 +412,7 @@ function validateOne(db, body, options, accessible) {
         + 'Tidak ada yang disimpan.' };
     }
     ids.id = parsed.id;
-    if (parsed.id && !(options && options.allowGhostId)
+    if (parsed.id && !shapeOnly && !(options && options.allowGhostId)
         && !rowExistsSomewhere(db, parsed.id)) {
       return { error: 'Id tidak ditemukan. Tidak ada yang disimpan.' };
     }
@@ -380,7 +426,7 @@ function validateOne(db, body, options, accessible) {
       return { error: `Daftar ${label} tidak valid. Tidak ada yang disimpan.` };
     }
     lists[field] = parsed.ids;
-    if (parsed.ids.length === 0) continue;
+    if (parsed.ids.length === 0 || shapeOnly) continue;
     if (table) {
       const placeholders = parsed.ids.map(() => '?').join(',');
       const existing = new Set(db.prepare(

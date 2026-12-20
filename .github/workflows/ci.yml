@@ -60,6 +60,9 @@ jobs:
       - name: Playlist/title major regression tests (CSV roundtrip, sync, type validation)
         run: node scripts/test-playlist-title-majors.js
 
+      - name: Auth oracle regression tests (login/setup shape-only, rate limit)
+        run: node scripts/test-auth-oracle.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

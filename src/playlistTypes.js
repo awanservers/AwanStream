@@ -62,7 +62,8 @@ function playlistRefError(db, refs) {
 // caller's ownership check (`accessible(id)` when given).
 // Returns { error } or { ids } with one entry per posted field name
 // (null when empty/absent).
-function postedPlaylistRefs(db, body, accessible) {
+function postedPlaylistRefs(db, body, accessible, options) {
+  const shapeOnly = !!(options && options.shapeOnly);
   const ids = {};
   for (const { field, types, label, message } of POSTED_REF_FIELDS) {
     const parsed = parseOptionalId(body ? body[field] : undefined);
@@ -71,7 +72,10 @@ function postedPlaylistRefs(db, body, accessible) {
         + 'Perbaiki pilihan playlist-nya, tidak ada yang disimpan.' };
     }
     ids[field] = parsed.id;
-    if (!parsed.id) continue;
+    // Shape-only (login/setup): token shape is all an
+    // unauthenticated caller may be judged on — existence, type,
+    // and ownership answers would leak what groups exist.
+    if (!parsed.id || shapeOnly) continue;
     const row = db.prepare('SELECT type FROM playlists WHERE id=?').get(parsed.id);
     if (!row || !types.includes(row.type)
         || (accessible && !accessible(parsed.id))) {
