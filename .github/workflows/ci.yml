@@ -120,6 +120,9 @@ jobs:
       - name: Round 26 regression tests (canonical RTMP endpoint equivalence, unknown/orphan mark keys)
         run: node scripts/test-round26-url-equivalence.js
 
+      - name: Round 27 regression tests (userinfo/numeric-IP equivalence, dot-segment/tab exact, orphan retry UI, empty marked URL)
+        run: node scripts/test-round27-userinfo-ip-dot.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

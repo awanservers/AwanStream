@@ -236,7 +236,7 @@
 
           <% if (stopFailed) { %>
             <div class="schedule-stop-failed" style="color:#fbbf24;font-size:12px;margin:8px 0;">
-              Stream gagal dihentikan dan mungkin masih live. Edit, aktifkan, duplikasi, dan hapus jadwal ini ditahan sampai stream benar-benar berhenti.
+              <% if (sc.orphan_stop_failed) { %>Stream jadwal ini sudah tidak ada (orphan), tapi stream-nya mungkin masih live karena gagal dihentikan. Gunakan tombol Coba Hentikan Lagi untuk menghentikannya; edit, aktifkan, duplikasi, dan hapus jadwal ini ditahan sampai stream benar-benar berhenti.<% } else { %>Stream gagal dihentikan dan mungkin masih live. Edit, aktifkan, duplikasi, dan hapus jadwal ini ditahan sampai stream benar-benar berhenti.<% } %>
             </div>
           <% } %>
           <!-- Bottom Action Row -->

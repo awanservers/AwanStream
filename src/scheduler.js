@@ -616,7 +616,11 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
           : markedRow._markBlockReason === 'orphan-unknown'
             ? ' (Target jadwal bertanda tidak diketahui, jadi'
               + ' tidak bisa dibuktikan berbeda.)'
-            : ''));
+            : markedRow._markBlockReason === 'url-unknown'
+              ? ' (URL target jadwal bertanda kosong/tidak'
+                + ' diketahui, jadi tidak bisa dibuktikan'
+                + ' berbeda.)'
+              : ''));
       continue;
     }
 

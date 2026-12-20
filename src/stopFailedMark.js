@@ -6,11 +6,13 @@
 // disappear once its stream is PROVEN stopped (manager not
 // running AND no stream row running, exact safe id).
 //
-// Round 26: endpoint equivalence is canonical (scheme/host
-// case, host trailing dot, default port — src/rtmpUrl.js);
-// an undecryptable marked key or an orphan mark (stream row
-// gone) is unknown, not proven different, and gates while
-// not proven stopped.
+// Round 26/27: endpoint equivalence is canonical (scheme/
+// host case, host trailing dot, default port, dropped
+// userinfo, numeric-IP forms — src/rtmpUrl.js); an
+// undecryptable marked key, an orphan mark (stream row
+// gone), or a marked URL that is empty/whitespace-only is
+// unknown, not proven different, and gates while not
+// proven stopped.
 //
 // Round 25: every path that could push the same stream or
 // the same RTMP url+key again must honour a live mark —
@@ -92,7 +94,9 @@ function markedLiveConflict(db, streamManager, candidate, exclude) {
   const rows = db.prepare(
     'SELECT ' + (identity ? identity.selectSql('sc.') + ', ' : '')
     + 'sc.*, st.rtmp_url AS _rtmp_url, '
-    + 'st.stream_key AS _stream_key_enc '
+    + 'st.stream_key AS _stream_key_enc, '
+    + 'EXISTS(SELECT 1 FROM streams st2 '
+    + 'WHERE st2.id = sc.stream_id) AS _has_stream '
     + 'FROM schedules sc LEFT JOIN streams st '
     + 'ON st.id = sc.stream_id '
     + 'WHERE sc.last_error LIKE ?')
@@ -120,30 +124,47 @@ function markedLiveConflict(db, streamManager, candidate, exclude) {
         keyUnknown: !markedKey && isEncrypted(row._stream_key_enc) },
       { url: candidate && candidate.rtmpUrl, key: myKey,
         keyUnknown: myKeyUnknown });
-    // Round 26 minor: orphan mark — the marked stream row is
-    // gone (legacy delete), so its url/key are unknowable.
-    // While its stream is not proven stopped (manager still
-    // pushing that id) a keyed candidate cannot be proven a
-    // different target, so it gates too; the retry-stop
-    // button still stops it by stream_id. Once proven stopped
-    // (manager idle + no running row) nothing blocks and the
-    // scheduler clears the mark — never blocked forever. An
-    // unsafe/garbage stream_id can neither be proven nor
-    // stopped, so orphan-unknown only gates a safe id (the
-    // same-stream exact match above still gates any id).
-    const orphanUnknown = !row._rtmp_url
-      && !!(candidate && (candidate.rtmpUrl || myKey
-        || myKeyUnknown));
-    if (!sameStream && !sameTarget && !orphanUnknown) continue;
+    // Round 26/27 minor: unknown marked target. An orphan
+    // mark (stream row gone) has unknowable url+key; a
+    // marked stream row whose stored URL is empty or
+    // whitespace-only (round 27: the two used to disagree —
+    // empty gated everything via the orphan path, a
+    // whitespace URL was truthy and let every candidate
+    // through) has an unknowable URL. While the marked
+    // stream is not proven stopped (manager still pushing
+    // that id) a candidate that is not PROVEN a different
+    // target gates too; the retry-stop button still stops
+    // it by stream_id. Proven different means: orphan —
+    // nothing (any pushable candidate gates); URL-unknown
+    // with a known marked key — a known different
+    // candidate key; URL-unknown with no usable marked
+    // key — a candidate with no key at all. Once proven
+    // stopped (manager idle + no running row) nothing
+    // blocks and the scheduler clears the mark — never
+    // blocked forever. An unsafe/garbage stream_id can
+    // neither be proven nor stopped, so unknown-target
+    // only gates a safe id (the same-stream exact match
+    // above still gates any id).
+    const orphan = !row._has_stream;
+    const urlUnknown = !String(row._rtmp_url || '').trim();
+    const candidatePushable = !!(candidate
+      && (String(candidate.rtmpUrl || '').trim()
+        || myKey || myKeyUnknown));
+    const unknownTarget = urlUnknown && (orphan
+      ? candidatePushable
+      : (markedKey
+        ? (myKeyUnknown || myKey === markedKey)
+        : !!(myKey || myKeyUnknown)));
+    if (!sameStream && !sameTarget && !unknownTarget) continue;
     const live = streamLiveState(db, streamManager, row.stream_id);
     if (live.provenStopped) continue;
-    if (!sameStream && !sameTarget && orphanUnknown
+    if (!sameStream && !sameTarget && unknownTarget
       && !live.safe) continue;
     row._markBlockReason = sameStream ? 'same-stream'
       : (sameTarget
         ? ((!markedKey && isEncrypted(row._stream_key_enc))
           || myKeyUnknown ? 'key-unknown' : 'same-target')
-        : 'orphan-unknown');
+        : (orphan ? 'orphan-unknown' : 'url-unknown'));
     return row;
   }
   return null;

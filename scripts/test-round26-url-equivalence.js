@@ -8,9 +8,12 @@
 //     findScheduleConflict. One canonical helper
 //     (src/rtmpUrl.js): scheme/host case, host trailing dot,
 //     default port (1935/443), IPv6 spelling, trailing
-//     slashes. Path case, percent-encoding, userinfo,
+//     slashes. Path case, percent-encoding,
 //     query/fragment, non-default port and key case stay
-//     exact — not proven same, still allowed.
+//     exact — not proven same, still allowed. (Userinfo
+//     was kept exact here; round 27 proved ffmpeg drops
+//     it on the wire, so it is canonicalised away now —
+//     see test-round27.)
 //   Minor: a marked key that no longer decrypts (enc:v1: +
 //     rotated secret) compared null !== candidate and let
 //     the real key push again; unknown now gates on the same
@@ -79,6 +82,8 @@ function scenarioUnit() {
     ['rtmp://[0:0:0:0:0:0:0:1]:1935/live', 'rtmp://[::1]/live'],
     ['rtmp://host:01935/live', 'rtmp://host/live'],
     ['rtmp://host/live//', 'rtmp://host/live'],
+    // Round 27 mayor: ffmpeg drops userinfo on the wire.
+    ['rtmp://user:pass@host/live', 'rtmp://host/live'],
   ];
   for (const [a, b] of eq) {
     check('canonical same ' + a, c(a) === c(b), c(a) + ' vs ' + c(b));
@@ -89,8 +94,6 @@ function scenarioUnit() {
     ['rtmp://host/Live', 'rtmp://host/live'],           // path case
     ['rtmp://host/live%6C', 'rtmp://host/live%6c'],     // percent exact
     ['rtmp://host/live%6c', 'rtmp://host/livel'],       // percent vs raw
-    ['rtmp://user:Pass@host/live', 'rtmp://user:pass@host/live'],
-    ['rtmp://user@host/live', 'rtmp://host/live'],      // userinfo kept
     ['rtmp://host/live?x=1', 'rtmp://host/live'],       // query kept
     ['rtmp://host/live#f', 'rtmp://host/live'],         // fragment kept
     ['rtmp://host//live', 'rtmp://host/live'],          // internal slash

@@ -477,6 +477,44 @@ router.get('/', (req, res) => {
     LEFT JOIN playlists p ON p.id = s.playlist_id
     LEFT JOIN audio_tracks at ON at.id = s.audio_id
   `).safeIntegers(true).all().map(normalizeRow)    .map(toClientStream); // epoch-sorted below, not text order
+  // Round 27 minor: a stop-failed mark whose stream row is
+  // gone (orphan) never reached this list — the JOIN above
+  // drops it — so its "Coba Hentikan Lagi" retry button
+  // was unreachable while the mark gated every candidate.
+  // Append ONLY marked orphans (NOT EXISTS, so a schedule
+  // whose stream exists — including duplicate stream ids,
+  // which the JOIN already lists per copy — is never
+  // doubled, and unmarked legacy orphans stay hidden as
+  // before). The by-token cancel handler resolves the
+  // schedule row alone and stops by stream_id, so the
+  // retry works without a stream row. Token/prefill/
+  // sorting below treat them like any other card.
+  const orphanMarked = db.prepare(
+    'SELECT ' + (rowIdentity ? rowIdentity.selectSql('sc.') + ', ' : '')
+    + 'sc.* FROM schedules sc '
+    + 'WHERE sc.last_error LIKE ? '
+    + 'AND NOT EXISTS(SELECT 1 FROM streams s '
+    + 'WHERE s.id = sc.stream_id)')
+    .safeIntegers(true).all(STOP_FAILED_MARK + '%')
+    .map(normalizeRow)
+    .map((sc) => toClientStream({
+      ...sc,
+      stream_name: 'Stream tidak ditemukan',
+      stream_platform: null,
+      stream_key: null,
+      stream_rtmp_url: null,
+      channel_name: null,
+      stream_category: null,
+      stream_loop_video: null,
+      video_id: null,
+      playlist_id: null,
+      video_title: null,
+      video_thumbnail: null,
+      playlist_name: null,
+      audio_title: null,
+      orphan_stop_failed: 1,
+    }));
+  schedules.push(...orphanMarked);
   const tz = appTz();
   // Prefill token per physical row, fingerprinted over the
   // schedules row alone (same snapshot POST re-reads), bound
