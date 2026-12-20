@@ -208,6 +208,13 @@ function assertAllowedSessionUri(uri) {
 function isTransientError(err) {
   if (!err || err.name === 'AbortError') return false;
   if (err.retryable) return true;
+  // An explicit non-retryable YouTube API error wins over its status:
+  // quota / upload-limit / auth can arrive as 429 or 5xx, and retrying
+  // those in create-session or offset-query only burns quota / hammers
+  // a dead token. (A bare 429 rate-limit and generic 5xx carry
+  // retryable=true from mapApiError and still retry, bounded above.)
+  if (err.retryable === false && err.code
+      && String(err.code).startsWith('YOUTUBE_')) return false;
   if (err.status) return err.status === 429 || err.status >= 500;
   if (err.code && String(err.code).startsWith('YOUTUBE_')) return false;
   return true; // network-level failure (fetch TypeError, socket, DNS)

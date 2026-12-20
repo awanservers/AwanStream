@@ -627,7 +627,7 @@ pending → started → done | error
 - Tabel: `youtube_accounts` (satu baris per channel; token terenkripsi at-rest; `validation_state` valid/invalid/unknown + `last_validated_at`)
 - Multi-channel: upload wajib memilih channel tujuan bila lebih dari satu terhubung — tidak ada fallback "channel terakhir"
 - Exchange OAuth yang gagal mengambil channel tidak menyimpan akun (tidak ada akun hantu) dan token barunya dicabut
-- Disconnect per channel mencabut token channel itu; disconnect semua mencabut token tiap channel secara paralel, yang gagal revoke dipertahankan agar bisa dicoba lagi dari panel. Semua panggilan googleapis di luar upload (exchange `getToken`, revoke, validasi channel, ambil/refresh access token) punya timeout terbatas — satu revoke macet tidak memblokir disconnect semua selamanya
+- Disconnect per channel mencabut token channel itu; disconnect semua mencabut token tiap channel secara paralel, yang gagal revoke dipertahankan agar bisa dicoba lagi dari panel. Semua panggilan googleapis di luar upload (exchange `getToken`, revoke, validasi channel, ambil/refresh access token) punya timeout terbatas — satu revoke macet tidak memblokir disconnect semua selamanya. `getToken` yang resolve sesudah timeout dicabut tokennya di latar (tanpa baris hantu), dan cleanup revoke exchange yang gagal/timeout-lalu-gagal di-retry latar terbatas; batas jujurnya, bila revoke tidak pernah settle, semua retry gagal, atau proses restart sebelum retry latar jalan, token bisa tetap hidup di Google dan perlu dicabut manual di myaccount.google.com/permissions
 
 ### Upload video
 

@@ -80,6 +80,8 @@ function channel(id, title, stats = {}) {
 let hangAccessToken = false;
 let hangGetToken = false;
 const hangRevokeTokens = new Set();
+const deferredGetTokenByCode = {}; // code -> promise resolving late
+const revokeLateFailures = new Map(); // token -> late-fail count left
 class FakeOAuth2 {
   constructor() { this.creds = {}; }
   setCredentials(c) { this.creds = { ...this.creds, ...c }; }
@@ -87,6 +89,7 @@ class FakeOAuth2 {
   generateAuthUrl(opts) { return 'https://example.invalid/auth?state=' + opts.state; }
   async getToken(code) {
     if (hangGetToken) return new Promise(() => {}); // hung googleapis call
+    if (deferredGetTokenByCode[code]) return deferredGetTokenByCode[code];
     return { tokens: tokensByCode[code] };
   }
   async getAccessToken() {
@@ -99,6 +102,16 @@ class FakeOAuth2 {
   }
   async revokeToken(token) {
     revoked.push(token);
+    if (revokeLateFailures.get(token) > 0) {
+      // Server answers only after the client timeout, with a failure:
+      // the token is still alive at that point.
+      revokeLateFailures.set(token, revokeLateFailures.get(token) - 1);
+      return new Promise((_, reject) => {
+        setTimeout(() => {
+          const e = new Error('revoke gagal di server'); e.code = 503; reject(e);
+        }, 80);
+      });
+    }
     if (hangRevokeTokens.has(token)) return new Promise(() => {}); // hung revoke
     if (revokeFailures.has(token)) {
       const e = new Error('network down'); e.code = 503; throw e;
@@ -224,6 +237,50 @@ async function main() {
       && Date.now() - tRevokeQuiet < 5000
       && db.prepare("SELECT COUNT(*) c FROM youtube_accounts WHERE channel_id IS NULL").get().c === 0,
       revokeQuietErr && revokeQuietErr.message);
+
+    // Ronde 4: getToken resolving AFTER its timeout must not leave a
+    // live refresh token with no row tracking it; the background
+    // continuation revokes it. Same for a cleanup revoke that times
+    // out and only then fails at the server: background retry.
+    console.log('[ronde4] getToken telat resolve + revoke timeout lalu gagal');
+    manager._setGoogleCallTimeoutForTest(30);
+    let resolveLateGetToken;
+    deferredGetTokenByCode['code-late'] = new Promise((r) => { resolveLateGetToken = r; });
+    revoked.length = 0;
+    let lateErr = null;
+    try { await manager.exchangeCodeAndStore('code-late'); } catch (e) { lateErr = e; }
+    check('getToken timeout dilaporkan gagal, belum ada revoke/baris',
+      !!lateErr && /timeout/.test(lateErr.message)
+      && !revoked.includes('refresh-late')
+      && db.prepare('SELECT COUNT(*) c FROM youtube_accounts').get().c === 1,
+      lateErr && lateErr.message);
+    resolveLateGetToken({ tokens: { access_token: 'access-late', refresh_token: 'refresh-late', token_type: 'Bearer' } });
+    for (let i = 0; i < 100 && !revoked.includes('refresh-late'); i++) await sleep(10);
+    check('getToken resolve sesudah timeout: token telat dicabut di latar, tanpa baris hantu',
+      revoked.includes('refresh-late')
+      && db.prepare('SELECT COUNT(*) c FROM youtube_accounts').get().c === 1,
+      'revoked=' + revoked.join(','));
+    delete deferredGetTokenByCode['code-late'];
+
+    tokensByCode['code-latefail'] = { access_token: 'access-latefail', refresh_token: 'refresh-latefail', token_type: 'Bearer' };
+    channelByRefresh['refresh-latefail'] = new Error('channel fetch boom');
+    revokeLateFailures.set('refresh-latefail', 1);
+    revoked.length = 0;
+    let lateFailErr = null;
+    const tLateFail = Date.now();
+    try { await manager.exchangeCodeAndStore('code-latefail'); } catch (e) { lateFailErr = e; }
+    check('cleanup revoke timeout: exchange tetap selesai terbatas, tanpa baris hantu',
+      !!lateFailErr && /channel/i.test(lateFailErr.message)
+      && Date.now() - tLateFail < 5000
+      && db.prepare('SELECT COUNT(*) c FROM youtube_accounts').get().c === 1,
+      lateFailErr && lateFailErr.message);
+    for (let i = 0; i < 200
+      && revoked.filter((t) => t === 'refresh-latefail').length < 2; i++) await sleep(10);
+    manager._setGoogleCallTimeoutForTest(null);
+    check('revoke timeout lalu gagal di server: retry latar mencabut token, tanpa baris hantu',
+      revoked.filter((t) => t === 'refresh-latefail').length === 2
+      && db.prepare('SELECT COUNT(*) c FROM youtube_accounts').get().c === 1,
+      'revoked=' + revoked.join(','));
 
     console.log('[status] connected is validated, not a bare row');
     db.prepare("UPDATE youtube_accounts SET validation_state='unknown', last_validated_at=NULL").run();
@@ -688,6 +745,77 @@ async function main() {
       resumeDeadThrew && deadAfter.status === 'error' && !!deadAfter.resumable_session_enc
       && fetchCalls.length === 0);
     await manager.disconnect(accDead);
+
+    // ---------- ronde 4: retryable=false menang atas status 429/5xx ----------
+    // Quota/upload-limit/auth can arrive as 429 or 503; create-session
+    // and offset-query must make exactly ONE fetch for them, while a
+    // 429 rate-limit and a generic 5xx still retry (bounded).
+    console.log('[ronde4] retryable=false: create/query tepat 1 fetch');
+    check('isTransientError menghormati retryable=false YOUTUBE_* sebelum status',
+      uploader._isTransientError(apiErr(429, 'quotaExceeded')) === false
+      && uploader._isTransientError(apiErr(503, 'uploadLimitExceeded')) === false
+      && uploader._isTransientError(apiErr(429, 'authError')) === false
+      && uploader._isTransientError(apiErr(429, 'rateLimitExceeded')) === true
+      && uploader._isTransientError(apiErr(503, 'backendError')) === true);
+    const noRetryCases = [
+      [429, 'quotaExceeded'], [503, 'quotaExceeded'],
+      [429, 'uploadLimitExceeded'], [503, 'uploadLimitExceeded'],
+      [429, 'authError'], [503, 'authError'],
+    ];
+    for (const [status, reason] of noRetryCases) {
+      fetchCalls = [];
+      fetchHandler = () => fakeResponse(status, {
+        body: { error: { code: status, message: reason, errors: [{ reason }] } },
+      });
+      const jobNoRetry = uploader.start(videoId, {
+        accountId: accA, title: 'NoRetryCreate' + status + reason, privacy: 'private',
+      });
+      const doneNoRetry = await waitJob(uploader, jobNoRetry.jobId);
+      check(`create-session ${status} ${reason} tepat 1 fetch, tidak di-retry`,
+        doneNoRetry.status === 'error' && fetchCalls.length === 1,
+        'fetch=' + fetchCalls.length + ' err=' + doneNoRetry.error);
+    }
+    for (const [status, reason] of noRetryCases) {
+      const rowNoRetry = Number(db.prepare(`INSERT INTO youtube_uploads
+        (video_id, account_id, channel_id, title, privacy, category_id, status, bytes_sent, total_bytes, resumable_session_enc)
+        VALUES (?, ?, 'UC_A', ?, 'private', '10', 'error', 4, 10, ?)`)
+        .run(videoId, accA, 'NoRetryQuery' + status + reason,
+          encryptSecret('https://www.googleapis.com/upload/youtube/v3/videos?upload_id=nr' + status + reason))
+        .lastInsertRowid);
+      fetchCalls = [];
+      fetchHandler = () => fakeResponse(status, {
+        body: { error: { code: status, message: reason, errors: [{ reason }] } },
+      });
+      const resumedNoRetry = await uploader.resume(rowNoRetry);
+      const doneQueryNoRetry = await waitJob(uploader, resumedNoRetry.jobId);
+      check(`query-offset ${status} ${reason} tepat 1 fetch, tidak di-retry`,
+        doneQueryNoRetry.status === 'error' && fetchCalls.length === 1,
+        'fetch=' + fetchCalls.length + ' err=' + doneQueryNoRetry.error);
+    }
+    // Still transient: 429 rate-limit on create and generic 503 on
+    // query retry with backoff, but bounded (1 + 5 retries = 6 fetch).
+    fetchCalls = [];
+    fetchHandler = () => fakeResponse(429, {
+      body: { error: { code: 429, message: 'rate', errors: [{ reason: 'rateLimitExceeded' }] } },
+    });
+    const jobRate = uploader.start(videoId, { accountId: accA, title: 'RateLimit429', privacy: 'private' });
+    const doneRate = await waitJob(uploader, jobRate.jobId);
+    check('create-session 429 rateLimitExceeded tetap retry terbatas (6 fetch)',
+      doneRate.status === 'error' && fetchCalls.length === 6,
+      'fetch=' + fetchCalls.length);
+    const rowGeneric503 = Number(db.prepare(`INSERT INTO youtube_uploads
+      (video_id, account_id, channel_id, title, privacy, category_id, status, bytes_sent, total_bytes, resumable_session_enc)
+      VALUES (?, ?, 'UC_A', 'Generic503', 'private', '10', 'error', 4, 10, ?)`)
+      .run(videoId, accA,
+        encryptSecret('https://www.googleapis.com/upload/youtube/v3/videos?upload_id=g503'))
+      .lastInsertRowid);
+    fetchCalls = [];
+    fetchHandler = () => fakeResponse(503, { body: 'backend error' });
+    const resumedGeneric = await uploader.resume(rowGeneric503);
+    const doneGeneric = await waitJob(uploader, resumedGeneric.jobId);
+    check('query-offset 503 generik tetap retry terbatas (6 fetch)',
+      doneGeneric.status === 'error' && fetchCalls.length === 6,
+      'fetch=' + fetchCalls.length);
 
     // ---------- review M3: chunk timeout -> query offset -> resume ----------
     console.log('[review M3] per-request timeout');

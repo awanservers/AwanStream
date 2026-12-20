@@ -167,11 +167,76 @@ function channelFields(channel) {
   };
 }
 
-async function revokeQuietly(oauth2, token) {
-  if (!token) return;
+// True when this exact token is already stored on some account row:
+// then it is tracked (disconnect can revoke it), not an orphan, and a
+// background cleanup must not revoke a live connection out from under
+// the panel (e.g. the user retried connect and Google reissued the
+// same refresh token before the background revoke fired).
+function tokenIsStored(token) {
   try {
-    await withGoogleTimeout(oauth2.revokeToken(token), 'Pencabutan token YouTube');
-  } catch (_) { /* best effort, but never unbounded */ }
+    const rows = db.prepare(
+      'SELECT access_token, refresh_token FROM youtube_accounts').all();
+    return rows.some((row) =>
+      (row.refresh_token && decryptSecret(row.refresh_token) === token)
+      || (row.access_token && decryptSecret(row.access_token) === token));
+  } catch (_) {
+    return false; // cannot prove it is tracked: revoke (security first)
+  }
+}
+
+// Cleanup revoke for a just-issued token that will NOT be stored
+// (exchange failed / getToken resolved after its timeout). The first
+// attempt is awaited but timeout-bounded so the caller never hangs.
+// If that attempt fails — immediately, or late after the timeout when
+// the server finally answers with an error — retry in the background
+// with bounded attempts/backoff instead of silently abandoning a live
+// token with no row to revoke it from later. Honest limit: if the
+// revoke request never settles at all, every bounded retry fails, or
+// the process restarts before a background retry fires, the token can
+// remain alive at Google; the user can still revoke it manually at
+// myaccount.google.com/permissions. (Disconnect is different: a failed
+// revoke there keeps the row, so the token stays revocable in-panel.)
+const REVOKE_BACKGROUND_RETRIES = 3;
+function scheduleBackgroundRevokeRetry(oauth2, token, attempt) {
+  if (attempt > REVOKE_BACKGROUND_RETRIES) return;
+  const delay = googleCallTimeoutMsForTest
+    ? googleCallTimeoutMsForTest
+    : Math.min(5000 * 3 ** (attempt - 1), 45000);
+  // Deliberately ref'd (bounded attempts, finite delay): an unref'd
+  // timer could be dropped when the process is otherwise idle, which
+  // is exactly the abandoned-token outcome this retry exists to avoid.
+  setTimeout(() => {
+    revokeQuietly(oauth2, token, attempt).catch(() => {});
+  }, delay);
+}
+async function revokeQuietly(oauth2, token, attempt = 0) {
+  if (!token) return;
+  if (tokenIsStored(token)) return;
+  let promise;
+  try {
+    promise = Promise.resolve(oauth2.revokeToken(token));
+  } catch (err) {
+    if (!isTokenDeadError(err)) {
+      scheduleBackgroundRevokeRetry(oauth2, token, attempt + 1);
+    }
+    return;
+  }
+  try {
+    await withGoogleTimeout(promise, 'Pencabutan token YouTube');
+  } catch (err) {
+    if (err && err.code === 'YOUTUBE_GOOGLE_TIMEOUT') {
+      // Outcome unknown yet: if the server later confirms the revoke,
+      // done; if it later fails, the token is still alive and no row
+      // tracks it — retry in the background then.
+      promise.then(() => {}, (lateErr) => {
+        if (!isTokenDeadError(lateErr)) {
+          scheduleBackgroundRevokeRetry(oauth2, token, attempt + 1);
+        }
+      });
+    } else if (!isTokenDeadError(err)) {
+      scheduleBackgroundRevokeRetry(oauth2, token, attempt + 1);
+    }
+  }
 }
 
 /**
@@ -182,9 +247,32 @@ async function revokeQuietly(oauth2, token) {
  */
 async function exchangeCodeAndStore(code) {
   const oauth2 = buildOAuthClient();
-  const { tokens } = await withGoogleTimeout(
-    oauth2.getToken(code), 'Penukaran kode OAuth YouTube');
+  const getTokenPromise = Promise.resolve(oauth2.getToken(code));
+  let tokens;
+  try {
+    ({ tokens } = await withGoogleTimeout(
+      getTokenPromise, 'Penukaran kode OAuth YouTube'));
+  } catch (err) {
+    if (err && err.code === 'YOUTUBE_GOOGLE_TIMEOUT') {
+      // The exchange is reported failed and no row is written, but
+      // Google may still issue the token after our timeout. If the
+      // promise eventually resolves, revoke that token in the
+      // background instead of leaving a live refresh token that no
+      // row tracks. (If it rejects, no token was issued to us.)
+      getTokenPromise.then((late) => {
+        const lateTokens = late && late.tokens;
+        const lateToken = lateTokens
+          && (lateTokens.refresh_token || lateTokens.access_token);
+        if (lateToken) return revokeQuietly(oauth2, lateToken);
+        return null;
+      }, () => {});
+    }
+    throw err;
+  }
   if (!tokens || !tokens.access_token) {
+    if (tokens && tokens.refresh_token) {
+      await revokeQuietly(oauth2, tokens.refresh_token);
+    }
     throw new Error('Google tidak mengembalikan access token. Coba hubungkan ulang.');
   }
   oauth2.setCredentials(tokens);
