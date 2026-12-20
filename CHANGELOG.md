@@ -9,6 +9,12 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+### Fixed
+- **Upload YouTube diperbaiki menyeluruh** (QA mayor 2026-12-18): tombol upload di kartu/list video kini benar-benar membuka modal (sebelumnya tidak ada pemicu), dan form mengirim title/deskripsi/tag/privasi/kategori/channel/template/deklarasi Konten AI sebagai urlencoded (server juga menerima multipart lama) — sebelumnya field hilang karena multipart vs urlencoded sehingga pilihan user tidak pernah diterapkan. Privasi dikirim persis (private tetap private, public langsung publish, tidak diam-diam jadi unlisted) dan bila YouTube menerapkan privasi berbeda, panel menampilkan peringatan. Template kini diterapkan (deskripsi/tag/kategori/privasi/deklarasi AI; nama template bukan judul video) dan upload pergi ke channel yang dipilih, bukan channel terakhir; bila ada beberapa channel, pilihan wajib eksplisit.
+- Upload kini resumable sungguhan mengikuti protokol YouTube (session URI + chunk Content-Range + query offset): koneksi putus atau server restart melanjutkan dari byte terakhir yang dikonfirmasi YouTube (sesi tersimpan terenkripsi), bukan mengulang dari nol; sesi kedaluwarsa dilaporkan jujur. Batal upload ikut membatalkan sesi di YouTube. Error kuota/batas upload/rate-limit dipetakan ke pesan jelas dan tidak di-retry otomatis; error file log tidak lagi bisa menjatuhkan proses.
+- Koneksi channel divalidasi ke API (token harus milik channel tersimpan, statistik diperbarui dari API) — baris DB saja tidak lagi dianggap "connected". Exchange OAuth yang gagal mengambil channel tidak meninggalkan akun hantu dan tokennya dicabut. Disconnect mencabut token channel yang dimaksud; disconnect semua mencabut token tiap channel, dan channel yang revoke-nya gagal dipertahankan agar tetap bisa dicabut dari panel.
+- Analytics YouTube tidak lagi mengarang jam tonton/pendapatan dari view count: yang ditampilkan hanya subscriber/video/views nyata dari statistik channel; jam tonton dan pendapatan dinyatakan tidak tersedia dari API/scope saat ini.
+
 ### Removed
 - **Import dari Mega dan MediaFire dihapus tuntas** (keputusan user): downloader khusus kedua sumber itu, dependensi `megajs`, dan seluruh penyebutannya di UI/docs dibuang. URL Mega/MediaFire (termasuk domain resmi .io-nya, subdomain unduhannya, varian trailing dot berapa pun, dan redirect ke sana) kini ditolak dengan pesan jelas, bukan diam-diam diunduh sebagai direct link. Import Google Drive dan direct link tetap seperti sebelumnya; file yang sudah terlanjur terimport tidak disentuh.
 

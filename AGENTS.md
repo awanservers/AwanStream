@@ -40,13 +40,11 @@ Fitur utama:
 - **Codec validation** sebelum stream start (H.264 + AAC check)
 
 ### YouTube Upload
-- **OAuth2 connection** — connect ke YouTube channel via standard Google OAuth flow
-- **Tombol Upload to YouTube** di video library — modal dengan title, privacy (Unlisted default), category
-- **Resumable upload** via `googleapis` library — handle chunked transfer + auto-retry
-- **Progress real-time** dengan polling 2 detik, **resume mode** kalau modal di-close
-- **Cancel mid-upload** via AbortController
-- **Live progress badge** di video row (icon biru dengan percent)
-- **Setelah upload:** "Open in YouTube Studio" + "View on YouTube" untuk edit metadata + publish manual
+- **OAuth2 multi-channel** — tiap channel satu baris; koneksi divalidasi ke API (`channels.list mine=true`, channel_id cocok, validasi segar) sebelum dianggap connected; exchange gagal fetch channel tidak menyimpan akun hantu. Disconnect mencabut token channel yang dimaksud (semua = per-token, gagal revoke mempertahankan baris).
+- **Tombol upload di kartu/list video** membuka modal: channel tujuan (wajib eksplisit bila >1), template (deskripsi/tag/kategori/privasi/deklarasi Konten AI; nama template bukan judul), title, deskripsi, tag, privacy (dikirim persis), category, centang Konten AI (`containsSyntheticMedia`). Form urlencoded; server juga menerima multipart lama.
+- **Resumable sungguhan** protokol YouTube (session URI + chunk Content-Range + query offset), bukan multipart googleapis: putus/restart lanjut dari offset terkonfirmasi (sesi terenkripsi di DB, tidak di-log), cancel ikut DELETE sesi, error kuota dipetakan dan tidak di-retry otomatis, progress per chunk terkonfirmasi, badge persen + tombol lanjutkan di baris video.
+- **Analytics jujur**: hanya subscriber/video/views nyata dari statistik channel; jam tonton/pendapatan tidak tersedia dari API/scope saat ini dan tidak ditebak.
+- Setelah upload: "Open in YouTube Studio" + "View on YouTube"; privasi yang diterapkan YouTube berbeda dari pilihan ditampilkan sebagai peringatan.
 
 ### UI / UX
 - **Sidebar layout** dengan 2 parent groups: **Library** (Videos + Audio + Playlists) + **Streams** (Single Stream + Playlist Stream + Schedules + History)
@@ -99,12 +97,13 @@ src/looper.js          Video loop tool (smooth crossfade + fast mode) dengan
                        transcoder.js — Map jobs, progress, reconcileOnBoot.
 src/audioManager.js    Audio tracks manager (probe, register, remove, list).
                        File disimpan di public/uploads/audio/ (terpisah dari video).
-src/youtubeManager.js  YouTube OAuth — buildOAuthClient, getAuthUrl,
-                       exchangeCodeAndStore, getAuthedClient (auto-refresh
-                       via 'tokens' event), disconnect.
-src/youtubeUploader.js YouTube upload — start, cancel, getProgress, listJobs.
-                       Resumable upload via googleapis. AbortController untuk
-                       cancel. Tabel youtube_uploads track progress + status.
+src/youtubeManager.js  YouTube OAuth multi-channel — exchangeCodeAndStore
+                       (tanpa akun hantu), validateAccount/getStatus
+                       (connected = tervalidasi segar), getAccessToken(id),
+                       disconnect(id?) per-token.
+src/youtubeUploader.js YouTube upload resumable protokol asli (session URI +
+                       chunk + query offset, sesi terenkripsi) — start,
+                       resume, cancel, getProgress, listJobs.
 src/chunkUpload.js     Chunked upload backend (currently disabled di client-side).
 src/routes/auth.js     /login /logout
 src/routes/videos.js   /videos dengan pagination + folder filter

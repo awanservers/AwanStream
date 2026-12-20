@@ -3,11 +3,25 @@ const express = require('express');
 const crypto = require('crypto');
 const youtubeManager = require('../youtubeManager');
 const youtubeUploader = require('../youtubeUploader');
+const multer = require('multer');
 const { db } = require('../db');
+
+// The upload modal historically sent FormData (multipart) while the app
+// only parsed urlencoded bodies, so title/privacy/category silently
+// vanished. The client now sends urlencoded, and this parser also
+// accepts multipart field-only posts so a stale cached page still works.
+const parseFields = multer({ limits: { fields: 32, fieldSize: 64 * 1024 } }).none();
+function parseFieldsIfMultipart(req, res, next) {
+  const ct = String(req.headers['content-type'] || '');
+  if (!ct.startsWith('multipart/form-data')) return next();
+  return parseFields(req, res, next);
+}
 
 const router = express.Router();
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
+  // "Connected" must be validated against the API, not just a DB row.
+  try { await youtubeManager.refreshValidationIfStale(); } catch (_) {}
   const configured = youtubeManager.isConfigured();
   const status = youtubeManager.getStatus();
   const accounts = youtubeManager.getAccounts();
@@ -86,15 +100,25 @@ router.get('/callback', async (req, res) => {
 });
 
 router.post('/disconnect/:id?', async (req, res) => {
-  audit(req, 'youtube.disconnect', 'id=' + (req.params.id || 'all'));
+  const targetId = req.params.id || (req.body && req.body.id) || null;
+  audit(req, 'youtube.disconnect', 'id=' + (targetId || 'all'));
   try {
-    const targetId = req.params.id || req.body.id || null;
+    // With an id: revoke + remove exactly that channel. Without: revoke
+    // every channel's own token; a channel whose revoke fails keeps its
+    // row so the token stays revocable from this panel.
     const result = await youtubeManager.disconnect(targetId);
-    const note = result.alreadyDisconnected
-      ? 'Sudah terputus'
-      : (result.revokeError
-          ? 'Koneksi lokal diputus (peringatan token: ' + result.revokeError + ')'
-          : 'Koneksi channel YouTube berhasil diputuskan');
+    let note;
+    if (result.alreadyDisconnected) {
+      note = 'Sudah terputus';
+    } else if (result.failed && result.failed.length) {
+      note = 'Sebagian channel belum terputus (revoke token gagal, koneksi dipertahankan agar bisa dicoba lagi): ' +
+        result.failed.map((f) => '#' + f.id + ' ' + f.error).join('; ') +
+        (result.disconnectedIds.length ? '. Channel lain berhasil diputuskan.' : '');
+    } else {
+      note = result.disconnectedIds.length > 1
+        ? result.disconnectedIds.length + ' channel YouTube berhasil diputuskan'
+        : 'Koneksi channel YouTube berhasil diputuskan';
+    }
     res.redirect('/youtube?notice=' + encodeURIComponent(note));
   } catch (e) {
     res.redirect('/youtube?error=' + encodeURIComponent(e.message));
@@ -106,7 +130,13 @@ router.post('/templates', (req, res) => {
   try {
     const { title, description, tags, category_id, privacy, is_ai_content } = req.body;
     if (!title || !title.trim()) {
-      return res.redirect('/youtube?error=' + encodeURIComponent('Judul template wajib diisi'));
+      return res.redirect('/youtube?error=' + encodeURIComponent('Nama template wajib diisi'));
+    }
+    if (privacy && !['private', 'unlisted', 'public'].includes(privacy)) {
+      return res.redirect('/youtube?error=' + encodeURIComponent('Privasi template tidak valid'));
+    }
+    if (category_id && !/^\d{1,3}$/.test(String(category_id))) {
+      return res.redirect('/youtube?error=' + encodeURIComponent('Kategori template tidak valid'));
     }
     db.prepare(`INSERT INTO youtube_templates (title, description, tags, category_id, privacy, is_ai_content)
       VALUES (?, ?, ?, ?, ?, ?)`).run(
@@ -134,26 +164,64 @@ router.post('/templates/:id/delete', (req, res) => {
 
 // -- Upload routes --------------------------------------------------------
 
-router.post('/upload/:videoId', (req, res) => {
+router.post('/upload/:videoId', parseFieldsIfMultipart, async (req, res) => {
   const videoId = Number(req.params.videoId);
-  const { title, privacy, category_id } = req.body;
-
+  const body = req.body || {};
+  const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json');
   try {
+    // Validate the chosen channel (or the only channel) if its last
+    // validation is stale, so upload never trusts a bare DB row.
+    let candidateId = body.account_id || null;
+    if (!candidateId) {
+      const accounts = youtubeManager.getAccounts();
+      if (accounts.length === 1) candidateId = accounts[0].id;
+    }
+    if (candidateId) {
+      const v = await youtubeManager.validateAccount(candidateId, { ifStale: true });
+      if (!v.ok) {
+        throw new Error('Channel YouTube belum terverifikasi terhubung' +
+          (v.error ? ' (' + v.error + ')' : '') + '. Periksa halaman YouTube.');
+      }
+    }
+    // Undefined = "not supplied" (template/default applies); a supplied
+    // empty string is the user's explicit choice and is kept.
+    const opt = (v) => (v === undefined ? undefined : v);
     const result = youtubeUploader.start(videoId, {
-      title,
-      privacy,
-      categoryId: category_id,
+      accountId: opt(body.account_id),
+      templateId: opt(body.template_id),
+      title: opt(body.title),
+      description: opt(body.description),
+      tags: opt(body.tags),
+      privacy: opt(body.privacy),
+      categoryId: opt(body.category_id),
+      // Checkbox semantics: marker present => unchecked means explicit
+      // "bukan konten AI"; no marker => template/default decides.
+      isAiContent: body.is_ai_content_present !== undefined
+        ? body.is_ai_content === '1'
+        : (body.is_ai_content !== undefined ? body.is_ai_content === '1' : undefined),
     });
-    if (req.xhr || (req.headers.accept || '').includes('application/json')) {
+    if (wantsJson) {
       return res.json({ ok: true, jobId: result.jobId, uploadId: result.uploadId });
     }
     res.redirect('/videos?notice=' + encodeURIComponent(
-      `YouTube upload started — check progress in video row (job ${result.jobId})`
+      'Upload YouTube dimulai — pantau progres di baris video'
     ));
   } catch (e) {
-    if (req.xhr || (req.headers.accept || '').includes('application/json')) {
+    if (wantsJson) {
       return res.status(400).json({ ok: false, error: e.message });
     }
+    res.redirect('/videos?error=' + encodeURIComponent(e.message));
+  }
+});
+
+router.post('/uploads/:uploadId/resume', (req, res) => {
+  const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json');
+  try {
+    const result = youtubeUploader.resume(Number(req.params.uploadId));
+    if (wantsJson) return res.json({ ok: true, jobId: result.jobId, uploadId: result.uploadId });
+    res.redirect('/videos?notice=' + encodeURIComponent('Upload YouTube dilanjutkan dari sesi sebelumnya'));
+  } catch (e) {
+    if (wantsJson) return res.status(400).json({ ok: false, error: e.message });
     res.redirect('/videos?error=' + encodeURIComponent(e.message));
   }
 });

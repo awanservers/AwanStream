@@ -7,7 +7,8 @@ const youtubeManager = require('../youtubeManager');
 
 const router = express.Router();
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
+  try { await youtubeManager.refreshValidationIfStale(); } catch (_) {}
   const user = db.prepare(`SELECT id, username, created_at, last_login_at, last_login_ip
     FROM users WHERE id=?`).get(req.session.userId);
   if (!user) return res.redirect('/logout');
@@ -27,13 +28,24 @@ router.get('/', (req, res) => {
     ).get().s,
   };
 
-  // Linked YouTube account (if any).
-  let youtube = { connected: false };
+  // Linked YouTube account: only a freshly validated channel counts as
+  // connected; an unvalidated/invalid row is reported as such.
+  let youtube = { connected: false, state: 'none' };
   try {
-    const acc = youtubeManager.getAccount();
-    if (acc) {
+    const status = youtubeManager.getStatus();
+    if (status.connected) {
       youtube = {
         connected: true,
+        state: 'valid',
+        channelTitle: status.channelTitle,
+        channelId: status.channelId,
+        connectedAt: status.connectedAt,
+      };
+    } else if (status.accounts && status.accounts.length) {
+      const acc = status.accounts[0];
+      youtube = {
+        connected: false,
+        state: acc.validation_state || 'unknown',
         channelTitle: acc.channel_title,
         channelId: acc.channel_id,
         connectedAt: acc.created_at,

@@ -781,6 +781,27 @@ document.addEventListener('modal:before-open', (e) => {
   const statusEl = document.getElementById('yt-upload-status');
   const errEl = document.getElementById('yt-upload-error');
   const doneEl = document.getElementById('yt-upload-done');
+  const templateEl = document.getElementById('yt-upload-template');
+
+  // Choosing a template fills description/tags/category/privacy/AI
+  // declaration; the user can still edit every field afterwards and
+  // what is in the form is exactly what gets sent.
+  if (templateEl) {
+    templateEl.addEventListener('change', () => {
+      const opt = templateEl.selectedOptions && templateEl.selectedOptions[0];
+      if (!opt || !opt.value) return;
+      const desc = document.getElementById('yt-upload-description');
+      const tags = document.getElementById('yt-upload-tags');
+      const privacy = document.getElementById('yt-upload-privacy');
+      const category = document.getElementById('yt-upload-category');
+      const ai = document.getElementById('yt-upload-ai');
+      if (desc) desc.value = opt.dataset.description || '';
+      if (tags) tags.value = opt.dataset.tags || '';
+      if (privacy && opt.dataset.privacy) privacy.value = opt.dataset.privacy;
+      if (category && opt.dataset.categoryId) category.value = opt.dataset.categoryId;
+      if (ai) ai.checked = opt.dataset.isAiContent === '1';
+    });
+  }
 
   let currentVideoId = null;
   let currentJobId = null;
@@ -850,6 +871,7 @@ document.addEventListener('modal:before-open', (e) => {
         const ytId = encodeURIComponent(j.youtubeVideoId || '');
         doneEl.innerHTML =
           '✓ Upload selesai!<br>' +
+          (j.warning ? '⚠ ' + j.warning.replace(/</g, '&lt;') + '<br>' : '') +
           '<a href="https://studio.youtube.com/video/' + ytId + '/edit" target="_blank" rel="noopener" class="btn btn-primary" style="margin-top:8px;">Open in YouTube Studio</a> ' +
           '<a href="https://www.youtube.com/watch?v=' + ytId + '" target="_blank" rel="noopener" class="btn" style="margin-top:8px;">View on YouTube</a>';
         statusEl.textContent = '';
@@ -877,12 +899,18 @@ document.addEventListener('modal:before-open', (e) => {
     submitBtn.disabled = true;
     submitBtn.textContent = 'Starting…';
 
-    const fd = new FormData(form);
+    // Urlencoded, NOT FormData/multipart: the server parses urlencoded
+    // bodies, and multipart fields used to vanish silently (title /
+    // privacy / category / channel never arrived).
+    const body = new URLSearchParams(new FormData(form));
     try {
       const r = await fetch('/youtube/upload/' + currentVideoId, {
         method: 'POST',
-        headers: { 'Accept': 'application/json' },
-        body: fd,
+        headers: {
+          'Accept': 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: body.toString(),
       });
       const j = await r.json();
       submitBtn.textContent = 'Start upload';
@@ -910,7 +938,7 @@ document.addEventListener('modal:before-open', (e) => {
 
   cancelBtn.addEventListener('click', async () => {
     if (!currentJobId) return;
-    if (!confirm('Cancel upload? Progress yang sudah dikirim akan hilang.')) return;
+    if (!confirm('Cancel upload? Sesi resumable di YouTube juga dibatalkan.')) return;
     cancelBtn.disabled = true;
     try {
       await fetch('/youtube/upload/' + currentJobId + '/cancel', {
@@ -919,6 +947,25 @@ document.addEventListener('modal:before-open', (e) => {
       });
     } catch (_) {}
     cancelBtn.disabled = false;
+  });
+
+  // Resume an interrupted upload from its stored resumable session.
+  document.querySelectorAll('[data-yt-resume-upload]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      el.disabled = true;
+      try {
+        const r = await fetch('/youtube/uploads/' + el.dataset.ytResumeUpload + '/resume', {
+          method: 'POST',
+          headers: { 'Accept': 'application/json' },
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.ok) throw new Error(j.error || 'Gagal melanjutkan upload');
+        window.location.reload();
+      } catch (e) {
+        el.disabled = false;
+        alert('Gagal melanjutkan upload: ' + e.message);
+      }
+    });
   });
 
   // Watch active jobs in the table (kalau modal closed tapi job masih running).

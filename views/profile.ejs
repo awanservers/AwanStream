@@ -97,6 +97,8 @@
         Connected as <strong><%= youtube.channelTitle %></strong>
         <% if (youtube.connectedAt) { %> · since <%= formatTime(youtube.connectedAt) %><% } %>
       </div>
+    <% } else if (youtube.state && youtube.state !== 'none') { %>
+      <div class="muted small">Koneksi <strong><%= youtube.channelTitle || 'channel' %></strong> belum terverifikasi valid (<%= youtube.state %>) — buka halaman YouTube untuk validasi / hubungkan ulang.</div>
     <% } else { %>
       <div class="muted small">Belum terhubung — connect untuk auto-upload video.</div>
     <% } %>

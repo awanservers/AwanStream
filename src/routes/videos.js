@@ -37,7 +37,9 @@ const upload = multer({
   },
 });
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
+  // Channel list for the upload modal must reflect validated state.
+  try { await youtubeManager.refreshValidationIfStale(); } catch (_) {}
   const folderId = req.query.folder ? Number(req.query.folder) : null;
   const page = Math.max(1, Number(req.query.page) || 1);
   const perPage = 20;
@@ -86,23 +88,30 @@ router.get('/', (req, res) => {
       v.youtube_status = active.status;
       v.youtube_percent = active.percent;
       v.youtube_job_id = active.jobId;
+      v.youtube_upload_id = active.uploadId;
       v.youtube_video_id = null;
     } else {
       const last = youtubeUploader.getLatestUploadForVideo(v.id);
       if (last) {
         v.youtube_status = last.status;
         v.youtube_percent = last.percent;
+        v.youtube_upload_id = last.id;
         v.youtube_video_id = last.youtube_video_id;
         v.youtube_last_error = last.last_error;
-        // Flag interrupted uploads so UI can show a Retry button.
-        v.youtube_interrupted = last.status === 'error' &&
-          last.last_error && /interrupted by server restart/i.test(last.last_error);
+        // Interrupted with a stored resumable session -> "Lanjutkan"
+        // resumes the same session instead of re-uploading from zero.
+        v.youtube_resumable = last.status === 'error' && !!last.has_resumable_session;
+        v.youtube_interrupted = last.status === 'error' && !v.youtube_resumable;
       }
     }
   });
 
   annotateUsage('video', videos);
-  const youtubeConnected = !!youtubeManager.getAccount();
+  const youtubeStatus = youtubeManager.getStatus();
+  const youtubeConnected = youtubeStatus.connected;
+  const youtubeAccounts = youtubeManager.getAccounts();
+  let youtubeTemplates = [];
+  try { youtubeTemplates = db.prepare('SELECT * FROM youtube_templates ORDER BY id DESC').all(); } catch (_) {}
 
   // Annotate each video with stream-readiness assessment for UI badges.
   videos.forEach((v) => {
@@ -127,6 +136,8 @@ router.get('/', (req, res) => {
     folderFilter: req.query.folder || '',
     page, perPage, totalPages, totalCount,
     youtubeConnected,
+    youtubeAccounts,
+    youtubeTemplates,
     error: req.query.error || null,
     notice: req.query.notice || null,
   });

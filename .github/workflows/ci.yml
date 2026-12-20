@@ -84,6 +84,9 @@ jobs:
       - name: Muxing integration tests (playlist muxing, live RTMP push)
         run: node scripts/test-muxing.js
 
+      - name: YouTube major regression tests (stubbed API, resumable upload)
+        run: node scripts/test-youtube-major.js
+
       - name: Codec validation test (dry run)
         run: node scripts/test-codec.js || true
 
