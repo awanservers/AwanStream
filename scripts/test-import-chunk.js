@@ -29,12 +29,16 @@
 //      re-enables the button for retry (import-url.js, fake DOM)
 //  13. reconcile also sweeps unreferenced files in the uploads root
 //      (crash between rename-to-discovered and the DB update)
+//  14. trailing-dot hosts and the official .io domain stay blocked,
+//      including on a real redirect hop from a local server
 // Exits non-zero on the first failure so CI actually gates on it.
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const vm = require('vm');
+const http = require('http');
+const https = require('https');
 const { Readable } = require('stream');
 
 // NOTE: no real-DB reconcile here. downloader.reconcileOnBoot is only
@@ -197,6 +201,15 @@ async function runChecks() {
       // Download subdomains (the old direct-download hosts) too.
       'https://download1234.mediafire.com/abc/song.mp3',
       'https://g.api.mega.co.nz/cs',
+      'https://mega.io/file/abc123',
+      'https://help.mega.io/file/abc123',
+      // Trailing dot (DNS root label) must not slip the blocklist.
+      'https://mega.nz./file/abc123#key',
+      'https://mega.co.nz./file/abc123',
+      'https://mega.io./file/abc123',
+      'https://help.mega.io./file/abc123',
+      'https://www.mediafire.com./file/abc123/song.mp3/file',
+      'https://download1234.mediafire.com./abc/song.mp3',
     ];
     for (const u of removed) {
       assert.throws(() => parseImportUrl(u), /tidak lagi didukung/, u);
@@ -224,11 +237,86 @@ async function runChecks() {
     assert.strictEqual(
       downloader.detectSource('https://mega.nz.example.com/video.mp4'), 'direct');
     assert.strictEqual(
+      downloader.detectSource('https://notmega.io./video.mp4'), 'direct');
+    assert.strictEqual(
+      downloader.detectSource('https://mega.io.example.com/video.mp4'), 'direct');
+    assert.strictEqual(
+      downloader.detectSource('https://drive.google.com./file/d/abc/view'), 'gdrive');
+    assert.strictEqual(
       downloader.detectSource('https://drive.google.com/file/d/abc/view'), 'gdrive');
     assert.strictEqual(
       downloader.detectSource('https://example.com/video.mp4'), 'direct');
     // The removed downloader surface is gone, not just hidden.
     assert.strictEqual(downloader.parseMediaFireFilename, undefined);
+  });
+
+  await ok('redirect hop to a removed host is rejected (real local server)', async () => {
+    // Real HTTP redirector on loopback. safeGet's SSRF guard rightly
+    // refuses loopback as an import target, so the test injects agents
+    // whose lookup maps only the initial (public-looking) host to the
+    // local server; a lookup for any other host fails loudly, proving
+    // a forbidden hop is rejected by parseImportUrl before any
+    // connection to it is attempted.
+    const targets = {
+      '/to-removed-dot': 'https://mega.nz./file/abc123',
+      '/to-removed-dl-dot': 'https://download1234.mediafire.com./abc/song.mp3',
+      '/to-removed-io': 'https://mega.io/file/abc123',
+      '/to-removed-io-sub': 'https://help.mega.io/file/abc123',
+      '/to-removed-io-dot': 'https://mega.io./file/abc123',
+      '/to-final': '/final',
+    };
+    const forbidden = Object.keys(targets).filter((r) => r !== '/to-final');
+    const hits = [];
+    const server = http.createServer((req, res) => {
+      hits.push(req.url);
+      if (req.url === '/final') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('direct-ok');
+        return;
+      }
+      const location = targets[req.url];
+      if (!location) { res.writeHead(404); res.end(); return; }
+      res.writeHead(302, { Location: location });
+      res.end();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const lookups = [];
+    const lookup = (hostname, options, callback) => {
+      if (typeof options === 'function') { callback = options; options = {}; }
+      lookups.push(hostname);
+      if (hostname !== 'redirect.example.test') {
+        return callback(new Error('unexpected lookup: ' + hostname));
+      }
+      if (options && options.all) {
+        return callback(null, [{ address: '127.0.0.1', family: 4 }]);
+      }
+      return callback(null, '127.0.0.1', 4);
+    };
+    const httpAgent = new http.Agent({ lookup });
+    const httpsAgent = new https.Agent({ lookup });
+    try {
+      const base = 'http://redirect.example.test:' + server.address().port;
+      // proxy: false keeps the test hermetic on machines whose
+      // environment sets HTTP(S)_PROXY (axios would route via it).
+      const opts = { httpAgent, httpsAgent, timeout: 5000, proxy: false };
+      for (const route of forbidden) {
+        await assert.rejects(
+          safeGet(base + route, opts), /tidak lagi didukung/, route);
+      }
+      // A redirect to an allowed direct file still works end to end.
+      const res = await safeGet(base + '/to-final', opts);
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(res.data, 'direct-ok');
+      // Only the initial host was ever resolved/connected to, and the
+      // local server saw exactly one request per case (+ the final).
+      assert.deepStrictEqual(
+        lookups.filter((h) => h !== 'redirect.example.test'), []);
+      assert.deepStrictEqual(hits, [...forbidden, '/to-final', '/final']);
+    } finally {
+      httpAgent.destroy();
+      httpsAgent.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   await ok('unsupported extension is rejected before any download', async () => {

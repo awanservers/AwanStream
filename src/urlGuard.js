@@ -79,7 +79,16 @@ function parseImportUrl(raw) {
     throw new Error('URL dengan username/password tidak diizinkan.');
   }
   // URL keeps brackets around IPv6 hostnames: [::1] -> ::1
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  // A single trailing dot is the DNS root label (a dotted host is the
+  // same host as its undotted form), so strip it before EVERY check
+  // below - otherwise dotted localhost/local/removed hosts would
+  // slip past the exact and suffix matches. The returned URL is
+  // canonicalised to the stripped host so downstream hostname
+  // matching (Drive detection) and the actual request see the same
+  // host that was validated.
+  let host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const hadTrailingDot = host.endsWith('.');
+  if (hadTrailingDot) host = host.slice(0, -1);
   if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')
       || host === 'arpa' || host.endsWith('.arpa')) {
     throw new Error('Alamat tujuan tidak diizinkan.');
@@ -91,12 +100,16 @@ function parseImportUrl(raw) {
   // jelas di sini - termasuk subdomain unduhannya dan setiap hop
   // redirect (safeGet memvalidasi ulang tiap hop lewat fungsi ini) -
   // supaya URL lama tidak diam-diam terunduh sebagai direct link.
-  const removedImportHosts = ['mega.nz', 'mega.co.nz', 'mediafire.com'];
+  // The .io entry is that service's official site domain (the .nz
+  // one is its web app); both, plus the legacy .co.nz, are blocked
+  // with subdomains.
+  const removedImportHosts = ['mega.nz', 'mega.co.nz', 'mega.io', 'mediafire.com'];
   if (removedImportHosts.some((h) => host === h || host.endsWith('.' + h))) {
     throw new Error(
       'Import dari Mega/MediaFire tidak lagi didukung. ' +
       'Gunakan link Google Drive atau direct link file.');
   }
+  if (hadTrailingDot) url.hostname = host;
   return url;
 }
 
