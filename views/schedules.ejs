@@ -9,6 +9,8 @@
   // Card times are rendered in the APP timezone (route passes appTz), never
   // the server process timezone.
   const _appTz = (typeof appTz !== 'undefined' && appTz) ? appTz : 'Asia/Jakarta';
+  const _ytAccounts = (typeof youtubeAccounts !== 'undefined' && youtubeAccounts) ? youtubeAccounts : [];
+  const _ytTemplates = (typeof youtubeTemplates !== 'undefined' && youtubeTemplates) ? youtubeTemplates : [];
   function _tzParts(isoStr) {
     if (!isoStr) return null;
     const d = new Date(isoStr);
@@ -212,8 +214,13 @@
             <!-- Metadata List -->
             <div class="schedule-meta-list">
               <div class="schedule-meta-item">
-                KEY: <strong><%= streamKeyDisplay %></strong>
+                KEY: <strong><%= sc.auto_youtube_event ? 'Otomatis (event YouTube)' : streamKeyDisplay %></strong>
               </div>
+              <% if (sc.auto_youtube_event) { %>
+              <div class="schedule-meta-item">
+                Event: <strong>YouTube otomatis<%= sc.use_asset_rotation ? ' + rotasi ' + (sc.asset_rotation_mode === 'random' ? 'acak' : 'berurutan') : '' %><%= sc.yt_event_status ? ' · ' + sc.yt_event_status : '' %></strong>
+              </div>
+              <% } %>
               <div class="schedule-meta-item">
                 Video: <strong>♫ <%= mediaTitle %></strong>
               </div>
@@ -271,7 +278,22 @@
               data-date-range-start="<%= sc.date_range_start || '' %>"
               data-date-range-end="<%= sc.date_range_end || '' %>"
               data-start-local="<%= sc.start_local || '' %>"
-              data-stop-local="<%= sc.stop_local || '' %>" data-start-invalid="<%= sc.start_invalid ? '1' : '0' %>" data-stop-invalid="<%= sc.stop_invalid ? '1' : '0' %>" data-type-invalid="<%= sc.type_invalid ? '1' : '0' %>" data-mode-invalid="<%= sc.mode_invalid ? '1' : '0' %>">
+              data-stop-local="<%= sc.stop_local || '' %>" data-start-invalid="<%= sc.start_invalid ? '1' : '0' %>" data-stop-invalid="<%= sc.stop_invalid ? '1' : '0' %>" data-type-invalid="<%= sc.type_invalid ? '1' : '0' %>" data-mode-invalid="<%= sc.mode_invalid ? '1' : '0' %>"
+              data-auto-youtube-event="<%= sc.auto_youtube_event ? '1' : '0' %>"
+              data-youtube-account-id="<%= sc.youtube_account_id || '' %>"
+              data-use-asset-rotation="<%= sc.use_asset_rotation ? '1' : '0' %>"
+              data-asset-rotation-mode="<%= sc.asset_rotation_mode || 'sequential' %>"
+              data-rotation-title-playlist-id="<%= sc.rotation_title_playlist_id || '' %>"
+              data-rotation-thumbnail-playlist-id="<%= sc.rotation_thumbnail_playlist_id || '' %>"
+              data-default-description="<%= sc.default_description || '' %>"
+              data-default-tags="<%= sc.default_tags || '' %>"
+              data-youtube-title="<%= sc.youtube_title || '' %>"
+              data-youtube-description="<%= sc.youtube_description || '' %>"
+              data-youtube-tags="<%= sc.youtube_tags || '' %>"
+              data-youtube-category="<%= sc.youtube_category || '' %>"
+              data-privacy="<%= sc.privacy || 'public' %>"
+              data-is-ai-content="<%= sc.is_ai_content ? '1' : '0' %>"
+              data-youtube-template="<%= sc.youtube_template || '' %>">
               Edit
             </button>
 
@@ -525,17 +547,14 @@
           <input type="text" id="sch-custom-rtmp-input" class="sh-input" placeholder="rtmp://custom-server/app" oninput="document.getElementById('sch-rtmp-url-val').value = this.value">
         </div>
 
-        <!-- Checkbox: Buat Event Otomatis di YouTube (Disabled - Belum Tersedia) -->
-        <div class="sh-yt-api-box blue-theme" id="sch-yt-event-box" style="opacity: 0.65; cursor: not-allowed;">
-          <label class="sh-checkbox-container" style="cursor: not-allowed;">
-            <input type="checkbox" name="auto_youtube_event" id="sch-check-yt-event" value="1" disabled>
+        <!-- Checkbox: Buat Event Otomatis di YouTube -->
+        <div class="sh-yt-api-box blue-theme" id="sch-yt-event-box">
+          <label class="sh-checkbox-container" style="cursor: pointer;">
+            <input type="checkbox" name="auto_youtube_event" id="sch-check-yt-event" value="1" onchange="schToggleYtEvent(this.checked)">
             <div class="sh-checkbox-body">
-              <div class="sh-checkbox-title" style="display: flex; align-items: center; gap: 8px;">
-                Buat Event Otomatis di YouTube
-                <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); font-size: 10px; padding: 2px 6px; border-radius: 4px;">Belum Tersedia</span>
-              </div>
+              <div class="sh-checkbox-title">Buat Event Otomatis di YouTube</div>
               <div class="sh-checkbox-desc" style="color: #94a3b8; font-size: 11px; margin-top: 4px;">
-                Fitur Buat Event Otomatis di YouTube belum tersedia. Silakan gunakan RTMP Key manual di bawah.
+                Panel membuat event live di channel terpilih saat jadwal mulai dan menutupnya saat jadwal berhenti. Stream key manual tidak dipakai.
               </div>
             </div>
           </label>
@@ -544,34 +563,21 @@
         <!-- CONDITIONAL CONTAINER: WHEN BUAT EVENT OTOMATIS IS CHECKED (Screenshots 1-5) -->
         <div id="sch-yt-event-details" style="display: none; margin-top: 14px;">
           
-          <% const hasConnectedChannels = (typeof channelList !== 'undefined' && channelList && channelList.length > 0); %>
-          
-          <% if (hasConnectedChannels) { %>
-            <!-- STREAM KE CHANNEL -->
+          <% if (_ytAccounts.length > 0) { %>
             <div class="sh-field-group">
-              <label class="sh-label">STREAM KE CHANNEL</label>
-              <div class="sh-channel-dropdown-wrap" id="sch-channel-dropdown">
-                <button type="button" class="sh-channel-trigger" onclick="schToggleChannelDropdown(event)">
-                  <div class="sh-channel-trigger-left">
-                    <div class="sh-channel-avatar-circle" id="sch-curr-avatar" style="background: <%= channelList[0].color || '#ef4444' %>;"><%= channelList[0].code %></div>
-                    <span id="sch-curr-channel-name"><%= channelList[0].name %></span>
-                  </div>
-                  <svg class="sh-channel-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
-                </button>
-                
-                <div class="sh-channel-menu" id="sch-channel-menu" style="display: none;">
-                  <% channelList.forEach((ch, idx) => { %>
-                    <div class="sh-channel-item js-channel-item <%= idx === 0 ? 'selected' : '' %>" data-channel-name="<%= ch.name %>" data-channel-code="<%= ch.code %>" data-channel-color="<%= ch.color || '#ef4444' %>">
-                      <div class="sh-channel-avatar-circle" style="background: <%= ch.color || '#ef4444' %>;"><%= ch.code %></div>
-                      <span><%= ch.name %></span>
-                    </div>
-                  <% }) %>
-                </div>
-                <input type="hidden" name="youtube_channel_name" id="sch-channel-name-val" value="<%= channelList[0].name %>">
+              <label class="sh-label" for="sch-youtube-account-id">STREAM KE CHANNEL</label>
+              <select name="youtube_account_id" id="sch-youtube-account-id" class="sh-select">
+                <option value="" <%= _ytAccounts.length === 1 ? '' : 'selected' %>>-- Pilih channel --</option>
+                <% _ytAccounts.forEach((acc) => { %>
+                  <option value="<%= acc.id %>" <%= _ytAccounts.length === 1 ? 'selected' : '' %>><%= acc.channel_title || ('Channel #' + acc.id) %><%= acc.liveReady ? '' : ' (perlu tautkan ulang)' %><%= acc.verified ? '' : ' (belum terverifikasi)' %></option>
+                <% }) %>
+              </select>
+              <div style="font-size: 11px; color: #94a3b8; margin-top: 4px;">
+                <% if (_ytAccounts.length === 1) { %>Satu channel terhubung dan sudah terpilih; pilihan ini tetap tersimpan di jadwal.<% } else { %>Pilih channel tujuan event secara eksplisit.<% } %>
+                Channel bertanda "perlu tautkan ulang" harus dihubungkan lagi di halaman YouTube agar izin event live diberikan.
               </div>
             </div>
           <% } else { %>
-            <!-- Notice if YouTube Account is NOT connected -->
             <div class="sh-field-group">
               <div style="background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.22); border-radius: 8px; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
                 <div style="display: flex; align-items: center; gap: 10px;">
@@ -580,7 +586,6 @@
                 </div>
                 <a href="/youtube" style="background: #ef4444; color: #ffffff; font-size: 11px; font-weight: 700; padding: 5px 12px; border-radius: 5px; text-decoration: none; white-space: nowrap;">Hubungkan</a>
               </div>
-              <input type="hidden" name="youtube_channel_name" id="sch-channel-name-val" value="">
             </div>
           <% } %>
 
@@ -605,6 +610,9 @@
               <input type="checkbox" name="use_asset_rotation" id="sch-check-asset-rotation" value="1" onchange="schToggleAssetRotation(this.checked)">
               <div class="sh-checkbox-body">
                 <div class="sh-checkbox-title">Gunakan Rotasi Aset (Judul &amp; Thumbnail)</div>
+              <div class="sh-checkbox-desc" style="color: #94a3b8; font-size: 11px; margin-top: 4px;">
+                Setiap jadwal berjalan, judul dan thumbnail berikutnya dari grup terpilih dipakai untuk event.
+              </div>
               </div>
             </label>
 
@@ -634,6 +642,7 @@
 
               <!-- Deskripsi Default -->
               <textarea name="default_description" id="sch-rot-default-desc" class="sh-textarea" rows="3" placeholder="Deskripsi Default..."></textarea>
+              <div style="font-size: 11px; color: #94a3b8;">Deskripsi/tags default dipakai bila item judul terpilih tidak punya deskripsi/tags sendiri.</div>
 
               <!-- Tags Default -->
               <input type="text" name="default_tags" id="sch-rot-default-tags" class="sh-input" placeholder="Tags Default (pisahkan dengan koma)">
@@ -647,7 +656,11 @@
               <label class="sh-label">TEMPLATE (OPSIONAL)</label>
               <select name="youtube_template" id="sch-select-template" class="sh-select">
                 <option value="" selected>-- Pilih Template --</option>
+                <% _ytTemplates.forEach((tpl) => { %>
+                  <option value="<%= tpl.id %>"><%= tpl.title %></option>
+                <% }) %>
               </select>
+              <div style="font-size: 11px; color: #94a3b8; margin-top: 4px;">Template hanya mengisi deskripsi/tags/kategori/privasi yang kosong di bawah.</div>
             </div>
 
             <!-- JUDUL YOUTUBE -->
@@ -943,7 +956,7 @@
           <label class="sh-label">SESI</label>
           <div id="edit-schedule-name" style="font-size: 13px; color: #e2e8f0;"></div>
           <div style="font-size: 11px; color: #94a3b8; margin-top: 3px;">
-            Yang diubah hanya waktunya. Nama, video/playlist, dan stream key diubah di Sesi Aktif.
+            Yang diubah waktu dan konfigurasi event otomatis/rotasi. Nama, video/playlist, dan stream key manual diubah di Sesi Aktif.
             Semua jam dalam zona aplikasi (<%= typeof tzLabel !== 'undefined' ? tzLabel : 'WIB' %>).
           </div>
           <div id="edit-schedule-note" style="font-size: 11px; color: #fbbf24; margin-top: 4px;"></div>
@@ -1019,6 +1032,144 @@
             <div class="sh-field-group">
               <label class="sh-label" for="edit-date-range-end">TANGGAL BERAKHIR JADWAL (opsional)</label>
               <input type="date" name="date_range_end" id="edit-date-range-end" class="sh-input">
+            </div>
+          </div>
+        </div>
+
+        <input type="hidden" name="event_config_present" value="1">
+        <div class="sh-yt-api-box blue-theme" id="edit-yt-event-box" style="margin-top: 14px;">
+          <label class="sh-checkbox-container" style="cursor: pointer;">
+            <input type="checkbox" name="auto_youtube_event" id="edit-check-yt-event" value="1" onchange="editToggleYtEvent(this.checked)">
+            <div class="sh-checkbox-body">
+              <div class="sh-checkbox-title">Buat Event Otomatis di YouTube</div>
+              <div class="sh-checkbox-desc" style="color: #94a3b8; font-size: 11px; margin-top: 4px;">
+                Panel membuat event live di channel terpilih saat jadwal mulai dan menutupnya saat jadwal berhenti. Stream key manual tidak dipakai.
+              </div>
+            </div>
+          </label>
+        </div>
+        <div id="edit-yt-event-details" style="display: none; margin-top: 14px;">
+          <% if (_ytAccounts.length > 0) { %>
+            <div class="sh-field-group">
+              <label class="sh-label" for="edit-youtube-account-id">STREAM KE CHANNEL</label>
+              <select name="youtube_account_id" id="edit-youtube-account-id" class="sh-select">
+                <option value="">-- Pilih channel --</option>
+                <% _ytAccounts.forEach((acc) => { %>
+                  <option value="<%= acc.id %>"><%= acc.channel_title || ('Channel #' + acc.id) %><%= acc.liveReady ? '' : ' (perlu tautkan ulang)' %><%= acc.verified ? '' : ' (belum terverifikasi)' %></option>
+                <% }) %>
+              </select>
+              <div style="font-size: 11px; color: #94a3b8; margin-top: 4px;">Channel bertanda "perlu tautkan ulang" harus dihubungkan lagi di halaman YouTube agar izin event live diberikan.</div>
+            </div>
+          <% } else { %>
+            <div class="sh-field-group">
+              <div style="font-size: 12px; color: #fca5a5;">Belum ada channel YouTube yang terhubung. <a href="/youtube" style="color: #fca5a5;">Hubungkan</a></div>
+            </div>
+          <% } %>
+          <div class="sh-field-group" style="margin-top: 14px;">
+            <label class="sh-label">APAKAH KONTEN AI?</label>
+            <div class="sh-radio-group">
+              <label class="sh-radio-label"><input type="radio" name="is_ai_content" id="edit-ai-yes" value="1"><span>Ya</span></label>
+              <label class="sh-radio-label"><input type="radio" name="is_ai_content" id="edit-ai-no" value="0"><span>Tidak</span></label>
+            </div>
+          </div>
+          <div class="sh-asset-card">
+            <label class="sh-checkbox-container" style="cursor: pointer;">
+              <input type="checkbox" name="use_asset_rotation" id="edit-check-asset-rotation" value="1" onchange="editToggleAssetRotation(this.checked)">
+              <div class="sh-checkbox-body">
+                <div class="sh-checkbox-title">Gunakan Rotasi Aset (Judul &amp; Thumbnail)</div>
+                <div class="sh-checkbox-desc" style="color: #94a3b8; font-size: 11px; margin-top: 4px;">Setiap jadwal berjalan, judul dan thumbnail berikutnya dari grup terpilih dipakai untuk event.</div>
+              </div>
+            </label>
+            <div id="edit-rotation-details" style="display: none; margin-top: 12px;">
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="sh-field-group">
+                  <label class="sh-label" for="edit-title-playlist-id">GRUP JUDUL</label>
+                  <select name="rotation_title_playlist_id" id="edit-title-playlist-id" class="sh-select">
+                    <option value="">-- Pilih Grup Judul --</option>
+                    <% _titlePlaylists.forEach((pl) => { %>
+                      <option value="<%= pl.id %>"><%= pl.name %></option>
+                    <% }) %>
+                  </select>
+                </div>
+                <div class="sh-field-group">
+                  <label class="sh-label" for="edit-thumbnail-playlist-id">GRUP THUMBNAIL</label>
+                  <select name="rotation_thumbnail_playlist_id" id="edit-thumbnail-playlist-id" class="sh-select">
+                    <option value="">-- Pilih Grup Thumbnail --</option>
+                    <% _thumbnailPlaylists.forEach((pl) => { %>
+                      <option value="<%= pl.id %>"><%= pl.name %></option>
+                    <% }) %>
+                  </select>
+                </div>
+              </div>
+              <div class="sh-field-group" style="margin-top: 12px;">
+                <label class="sh-label" for="edit-rotation-mode">MODE ROTASI</label>
+                <select name="asset_rotation_mode" id="edit-rotation-mode" class="sh-select">
+                  <option value="sequential">Berurutan (Sequential)</option>
+                  <option value="random">Acak (Random)</option>
+                </select>
+              </div>
+              <div class="sh-field-group" style="margin-top: 12px;">
+                <label class="sh-label" for="edit-default-desc">DESKRIPSI DEFAULT</label>
+                <textarea name="default_description" id="edit-default-desc" class="sh-input" rows="2" placeholder="Deskripsi default untuk event..."></textarea>
+                <div style="font-size: 11px; color: #94a3b8; margin-top: 4px;">Dipakai bila item judul terpilih tidak punya deskripsi/tags sendiri.</div>
+              </div>
+              <div class="sh-field-group" style="margin-top: 12px;">
+                <label class="sh-label" for="edit-default-tags">TAGS DEFAULT</label>
+                <input type="text" name="default_tags" id="edit-default-tags" class="sh-input" placeholder="tags default, dipisah koma">
+              </div>
+            </div>
+          </div>
+          <div id="edit-manual-details">
+            <div class="sh-field-group" style="margin-top: 14px;">
+              <label class="sh-label" for="edit-yt-template-select">TEMPLATE</label>
+              <select name="youtube_template" id="edit-yt-template-select" class="sh-select">
+                <option value="">-- Tanpa Template --</option>
+                <% _ytTemplates.forEach((tpl) => { %>
+                  <option value="<%= tpl.id %>"><%= tpl.title %></option>
+                <% }) %>
+              </select>
+              <div style="font-size: 11px; color: #94a3b8; margin-top: 4px;">Template hanya mengisi deskripsi/tags/kategori/privasi yang kosong di bawah.</div>
+            </div>
+            <div class="sh-field-group" style="margin-top: 12px;">
+              <label class="sh-label" for="edit-yt-title-input">JUDUL LIVE</label>
+              <input type="text" name="youtube_title" id="edit-yt-title-input" class="sh-input" maxlength="100" placeholder="Judul live (kosong = nama sesi)">
+            </div>
+            <div class="sh-field-group" style="margin-top: 12px;">
+              <label class="sh-label" for="edit-yt-desc-input">DESKRIPSI</label>
+              <textarea name="youtube_description" id="edit-yt-desc-input" class="sh-input" rows="2" placeholder="Deskripsi event..."></textarea>
+            </div>
+            <div class="sh-field-group" style="margin-top: 12px;">
+              <label class="sh-label" for="edit-yt-tags-input">TAGS</label>
+              <input type="text" name="youtube_tags" id="edit-yt-tags-input" class="sh-input" placeholder="tags, dipisah koma">
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px;">
+            <div class="sh-field-group">
+              <label class="sh-label" for="edit-yt-category-select">KATEGORI</label>
+              <select name="youtube_category" id="edit-yt-category-select" class="sh-select">
+                  <option value="People &amp; Blogs">People &amp; Blogs</option>
+                  <option value="Music">Music</option>
+                  <option value="Gaming">Gaming</option>
+                  <option value="Entertainment">Entertainment</option>
+                  <option value="Film &amp; Animation">Film &amp; Animation</option>
+                  <option value="Autos &amp; Vehicles">Autos &amp; Vehicles</option>
+                  <option value="Pets &amp; Animals">Pets &amp; Animals</option>
+                  <option value="Sports">Sports</option>
+                  <option value="Travel &amp; Events">Travel &amp; Events</option>
+                  <option value="News &amp; Politics">News &amp; Politics</option>
+                  <option value="Howto &amp; Style">Howto &amp; Style</option>
+                  <option value="Education">Education</option>
+                  <option value="Science &amp; Technology">Science &amp; Technology</option>
+                  <option value="Nonprofits &amp; Activism">Nonprofits &amp; Activism</option>
+              </select>
+            </div>
+            <div class="sh-field-group">
+              <label class="sh-label" for="edit-yt-privacy-select">PRIVASI</label>
+              <select name="privacy" id="edit-yt-privacy-select" class="sh-select">
+                <option value="public">Public</option>
+                <option value="unlisted">Unlisted</option>
+                <option value="private">Private</option>
+              </select>
             </div>
           </div>
         </div>

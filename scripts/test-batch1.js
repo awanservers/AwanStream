@@ -204,7 +204,7 @@ async function main() {
   check('DB row keeps the raw stream_key', decryptSecret(rowAfter.stream_key) === RAW_KEY);
   const sm = require(path.join(ROOT, 'src', 'streamManager'));
   check('streamManager public API intact (unchanged export list)',
-    Object.keys(sm).sort().join(',') === ['advancePlaylist', 'assertValidRtmpUrl', 'getRetryInfo', 'getStreamRuntimeInfo', 'isRunning', 'reconcileOnBoot', 'shutdown', 'startStream', 'stopStream', 'tailLog'].join(',')
+    Object.keys(sm).sort().join(',') === ['advancePlaylist', 'assertValidRtmpUrl', 'clearRtmpOverride', 'getRetryInfo', 'getStreamRuntimeInfo', 'isRunning', 'reconcileOnBoot', 'shutdown', 'startStream', 'stopStream', 'tailLog'].join(',')
     && Object.values(sm).every((f) => typeof f === 'function'), Object.keys(sm).join(','));
   const full = db.prepare('SELECT * FROM streams WHERE id=?').get(runningId);
   check('SELECT * (as used by start/stop routes) still yields raw key', decryptSecret(full.stream_key) === RAW_KEY);
@@ -251,7 +251,7 @@ async function main() {
   let names = formNames(sched.text);
   check('form region found and has inputs', Object.keys(names).length > 20, String(Object.keys(names).length));
   check('no duplicate active names (YouTube not connected)', dupes(names).length === 0, dupes(names).join(','));
-  for (const n of ['channel_name', 'youtube_channel_name', 'category', 'youtube_category', 'title_playlist_id',
+  for (const n of ['channel_name', 'category', 'youtube_category', 'title_playlist_id',
     'rotation_title_playlist_id', 'thumbnail_playlist_id', 'rotation_thumbnail_playlist_id']) {
     check('control kept: ' + n, names[n] === 1, String(names[n]));
   }
@@ -259,7 +259,7 @@ async function main() {
   sched = await get('/schedules', cookie);
   names = formNames(sched.text);
   check('no duplicate active names (YouTube connected, channel dropdown rendered)', dupes(names).length === 0, dupes(names).join(','));
-  check('channel dropdown hidden input present once', names.youtube_channel_name === 1);
+  check('channel select eksplisit present once', names.youtube_account_id === 1);
   db.prepare('DELETE FROM youtube_accounts').run();
 
   console.log('\n[7] POST /schedules: normal creation still works');
@@ -386,8 +386,8 @@ async function main() {
     ['schedule_type', 'once'], ['start_at', '2099-05-01T10:00'], ['title_playlist_id', T1], ['rotation_title_playlist_id', T2],
     ['youtube_channel_name', 'YT Chan'], ['channel_name', ''], ['youtube_category', 'Education'], ['category', 'Music']], cookie);
   row = db.prepare("SELECT * FROM streams WHERE name='Rot ON'").get();
-  // Auto YouTube-event creation was removed: the flag is rejected with a
-  // clear error and nothing is written (manual RTMP key is the only path).
+  // Fase 2: event otomatis aktif, tapi tanpa channel terhubung/terpilih
+  // permintaan ditolak jelas dan tidak ada yang ditulis.
   check('auto_youtube_event rejected cleanly, nothing written',
     /error=/.test(r.location) && !row, r.location);
   r = await post('/schedules', [['name', 'Rot OFF'], ['video_id', V], ['stream_key', 'ro-1111-2222'],

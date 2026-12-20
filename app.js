@@ -14,6 +14,7 @@ const audioManager = require('./src/audioManager');
 const audioNormalizerService = require('./src/services/audioNormalizerService');
 const youtubeManager = require('./src/youtubeManager');
 const youtubeUploader = require('./src/youtubeUploader');
+const youtubeLive = require('./src/youtubeLive');
 const chunkUpload = require('./src/chunkUpload');
 const bandwidthManager = require('./src/bandwidthManager');
 const { requireAuth, injectUser } = require('./src/auth');
@@ -53,6 +54,11 @@ bootStep('scheduler.reconcileOnBoot', () => scheduler.reconcileOnBoot());
 bootStep('audioManager.reconcileOnBoot', () => audioManager.reconcileOnBoot());
 bootStep('youtubeManager.reconcileOnBoot', () => youtubeManager.reconcileOnBoot());
 bootStep('youtubeUploader.reconcileOnBoot', () => youtubeUploader.reconcileOnBoot());
+// Run event aktif sisa proses lama diselesaikan (broadcast tidak
+// menggantung, tidak dibuat ulang); async + tercatat di run.
+youtubeLive.reconcileOnBoot().catch((err) => {
+  console.error('[boot] youtubeLive.reconcileOnBoot gagal: ' + err.message);
+});
 bootStep('chunkUpload.reconcileOnBoot', () => chunkUpload.reconcileOnBoot());
 if (imageRoutes.reconcileOnBoot) {
   bootStep('imageRoutes.reconcileOnBoot', () => imageRoutes.reconcileOnBoot());

@@ -6,6 +6,7 @@ const { schedulesOverlap } = require('../scheduler/overlap');
 const streamManager = require('../streamManager');
 const audioManager = require('../audioManager');
 const youtubeManager = require('../youtubeManager');
+const youtubeLive = require('../youtubeLive');
 const {
   scalar, parseOptionalId, parseBooleanField, parseEnumField, guardNumericParams,
 } = require('../inputUtils');
@@ -93,10 +94,122 @@ function audioRefError(audioId, suffix) {
 }
 
 // Not-yet-available feature fields (smart_stop_viewers,
-// unlist_replay_after, auto_youtube_event, use_youtube_api,
-// yt_privacy) reject in validatePostedFields on every mutating
-// POST here — create, edit, duplicate, resume, delete — body and
-// query alike. Pausing/cancelling stay safe actions.
+// unlist_replay_after, use_youtube_api, yt_privacy) reject in
+// validatePostedFields on every mutating POST here — create, edit,
+// duplicate, resume, delete — body and query alike.
+// auto_youtube_event=1 (fase 2) is consumed ONLY by create/edit
+// (allowAutoYoutubeEvent); anywhere else it rejects too.
+// Pausing/cancelling stay safe actions.
+
+// ---- Fase 2: konfigurasi event otomatis + rotasi aset --------------------
+// Satu parser untuk create/edit supaya field yang disimpan tidak
+// drift. Channel wajib eksplisit bila >1 terhubung; tepat satu
+// channel boleh kosong di form tapi tetap disimpan eksplisit.
+function parseEventConfig(req, posted, refs) {
+  const body = req.body || {};
+  const auto = posted.booleans.auto_youtube_event === 1;
+  let accountId = posted.ids.youtube_account_id || null;
+  if (auto && !accountId) {
+    const resolved = youtubeLive.resolveAccountId(db, null);
+    if (resolved.error) return { error: resolved.error };
+    accountId = resolved.accountId;
+  }
+  const config = {
+    autoYoutubeEvent: auto ? 1 : 0,
+    useAssetRotation: posted.booleans.use_asset_rotation === 1 ? 1 : 0,
+    assetRotationMode: posted.enums.asset_rotation_mode || 'sequential',
+    youtubeAccountId: accountId,
+    rotationTitlePlaylistId: refs.ids.rotation_title_playlist_id || null,
+    rotationThumbnailPlaylistId: refs.ids.rotation_thumbnail_playlist_id || null,
+    defaultDescription: scalar(body.default_description),
+    defaultTags: scalar(body.default_tags),
+    youtubeTitle: scalar(body.youtube_title),
+    youtubeDescription: scalar(body.youtube_description),
+    youtubeTags: scalar(body.youtube_tags),
+    youtubeCategory: posted.enums.youtube_category || '',
+    privacy: posted.enums.privacy || 'public',
+    isAiContent: posted.booleans.is_ai_content === 0 ? 0 : 1,
+    youtubeTemplate: posted.ids.youtube_template || null,
+  };
+  const check = youtubeLive.validateEventConfig(db, config, {
+    accessiblePlaylist: (id) => playlistAccessible(req, id),
+  });
+  if (check.error) return { error: check.error };
+  return { config };
+}
+async function freshChannelError(config) {
+  if (!config.autoYoutubeEvent) return null;
+  const result = await youtubeLive.validateChannelForLive(config.youtubeAccountId);
+  return result.ok ? null : result.error;
+}
+function scheduleColumnExists(name) {
+  try {
+    return db.prepare('PRAGMA table_info(schedules)').all()
+      .some((c) => c.name === name);
+  } catch (_) { return false; }
+}
+function eventConfigColumns(config) {
+  const all = {
+    auto_youtube_event: config.autoYoutubeEvent,
+    use_asset_rotation: config.useAssetRotation,
+    asset_rotation_mode: config.assetRotationMode,
+    youtube_account_id: config.youtubeAccountId,
+    rotation_title_playlist_id: config.rotationTitlePlaylistId,
+    rotation_thumbnail_playlist_id: config.rotationThumbnailPlaylistId,
+    default_description: config.defaultDescription || null,
+    default_tags: config.defaultTags || null,
+    youtube_title: config.youtubeTitle || null,
+    youtube_description: config.youtubeDescription || null,
+    youtube_tags: config.youtubeTags || null,
+    youtube_category: config.youtubeCategory || null,
+    privacy: config.privacy,
+    is_ai_content: config.isAiContent,
+    youtube_template: config.youtubeTemplate,
+  };
+  // Skema legacy yang belum termigrasi (ensureSchema belum jalan)
+  // tidak punya kolom event baru: jangan gagalkan simpan jadwal
+  // manual hanya karena kolom itu belum ada.
+  const existing = new Set(db.prepare('PRAGMA table_info(schedules)')
+    .all().map((c) => c.name));
+  return Object.fromEntries(
+    Object.entries(all).filter(([name]) => existing.has(name)));
+}
+function normalizedEventConfig(config) {
+  return {
+    autoYoutubeEvent: config.autoYoutubeEvent ? 1 : 0,
+    useAssetRotation: config.useAssetRotation ? 1 : 0,
+    assetRotationMode: config.assetRotationMode || 'sequential',
+    youtubeAccountId: config.youtubeAccountId || null,
+    rotationTitlePlaylistId: config.rotationTitlePlaylistId || null,
+    rotationThumbnailPlaylistId: config.rotationThumbnailPlaylistId || null,
+    defaultDescription: config.defaultDescription || '',
+    defaultTags: config.defaultTags || '',
+    youtubeTitle: config.youtubeTitle || '',
+    youtubeDescription: config.youtubeDescription || '',
+    youtubeTags: config.youtubeTags || '',
+    youtubeCategory: config.youtubeCategory || 'People & Blogs',
+    privacy: config.privacy || 'public',
+    isAiContent: config.isAiContent ? 1 : 0,
+    youtubeTemplate: config.youtubeTemplate || null,
+  };
+}
+function eventConfigChanged(stored, config) {
+  const a = normalizedEventConfig(youtubeLive.configFromSchedule(stored));
+  const b = normalizedEventConfig(config);
+  return Object.keys(b).some((key) => a[key] !== b[key]);
+}
+// Selesaikan broadcast run aktif jadwal ini (pause/cancel/delete).
+// Kegagalan tidak ditelan: run tercatat complete_failed dan tick
+// scheduler mencobanya lagi; pemanggil melaporkan partial-nya.
+async function completeScheduleEvent(sch) {
+  if (!sch || !sch.auto_youtube_event) return null;
+  try {
+    await youtubeLive.completeActiveRunForSchedule(sch.id);
+    return null;
+  } catch (err) {
+    return err.message;
+  }
+}
 
 const PRESETS = {
   youtube:  { label: 'YouTube',  url: 'rtmps://a.rtmps.youtube.com/live2' },
@@ -290,10 +403,11 @@ function findScheduleConflict(candidate, identity, excludeRow, tz) {
       && rowStreamId === wantStreamId;
     // Round 26: canonical endpoint + unknown-key gate via the
     // one shared helper (same as mark gate / scheduler busy).
-    const rowKey = decryptSecret(row.stream_key_enc);
+    const rowKey = row.auto_youtube_event
+      ? null : decryptSecret(row.stream_key_enc);
     const sameTarget = sameRtmpTarget(
-      { url: row.stream_rtmp_url, key: rowKey,
-        keyUnknown: !rowKey && isEncrypted(row.stream_key_enc) },
+      { url: row.auto_youtube_event ? null : row.stream_rtmp_url, key: rowKey,
+        keyUnknown: !row.auto_youtube_event && !rowKey && isEncrypted(row.stream_key_enc) },
       { url: identity.rtmpUrl, key: identity.plainKey,
         keyUnknown: !identity.plainKey
           && isEncrypted(identity.keyEnc) });
@@ -429,11 +543,13 @@ function stopFailedBlockMessage(action) {
 // failed check refuses (true) instead of proceeding blind.
 function markedLiveConflict(sch, rowIdentity, stream) {
   try {
+    const autoEvent = !!(sch && sch.auto_youtube_event);
     return !!stopFailedMark.markedLiveConflict(db, streamManager, {
       streamId: sch && sch.stream_id,
-      rtmpUrl: stream && stream.rtmp_url,
-      plainKey: stream ? decryptSecret(stream.stream_key) : null,
-      keyEnc: stream ? stream.stream_key : null,
+      rtmpUrl: autoEvent ? null : (stream && stream.rtmp_url),
+      plainKey: autoEvent ? null
+        : (stream ? decryptSecret(stream.stream_key) : null),
+      keyEnc: autoEvent ? null : (stream ? stream.stream_key : null),
     }, { identity: rowIdentity, row: sch });
   } catch (e) {
     console.error('[schedules] marked-live check failed:', e.message);
@@ -471,7 +587,13 @@ router.get('/', (req, res) => {
            v.title AS video_title,
            v.thumbnail AS video_thumbnail,
            p.name AS playlist_name,
-           at.title AS audio_title
+           at.title AS audio_title,
+           (SELECT status FROM youtube_live_runs
+             WHERE schedule_id = sc.id ORDER BY id DESC LIMIT 1)
+             AS yt_event_status,
+           (SELECT broadcast_id FROM youtube_live_runs
+             WHERE schedule_id = sc.id ORDER BY id DESC LIMIT 1)
+             AS yt_broadcast_id
     FROM schedules sc
     JOIN streams s ON s.id = sc.stream_id
     LEFT JOIN videos v ON v.id = s.video_id
@@ -577,32 +699,14 @@ router.get('/', (req, res) => {
   const audioFiles = audioManager.listReady();
   const titlePlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'title' ORDER BY name ASC").all();
   const thumbnailPlaylists = db.prepare("SELECT id, name FROM playlists WHERE type = 'thumbnail' ORDER BY name ASC").all();
-  const youtubeAccount = youtubeManager.getAccount();
-  const youtubeConnected = !!youtubeAccount;
-
-  const channelList = [];
+  // Channel untuk pilihan eksplisit event otomatis: field aman saja
+  // (tanpa token) + verified/liveReady dari youtubeManager.
+  const youtubeAccounts = youtubeManager.getAccounts();
+  let youtubeTemplates = [];
   try {
-    const ytRows = db.prepare('SELECT channel_id, channel_title FROM youtube_accounts').all();
-    ytRows.forEach(acc => {
-      if (acc.channel_title) {
-        channelList.push({
-          name: acc.channel_title,
-          code: acc.channel_title.substring(0, 2).toUpperCase(),
-          color: '#ef4444'
-        });
-      }
-    });
+    youtubeTemplates = db.prepare(
+      'SELECT id, title FROM youtube_templates ORDER BY title ASC').all();
   } catch (_) {}
-
-  if (youtubeConnected && youtubeAccount && youtubeAccount.channel_title) {
-    if (!channelList.some(c => c.name.toLowerCase() === youtubeAccount.channel_title.toLowerCase())) {
-      channelList.push({
-        name: youtubeAccount.channel_title,
-        code: youtubeAccount.channel_title.substring(0, 2).toUpperCase(),
-        color: '#ef4444'
-      });
-    }
-  }
 
   res.render('schedules', {
     schedules,
@@ -613,9 +717,8 @@ router.get('/', (req, res) => {
     presets: PRESETS,
     titlePlaylists,
     thumbnailPlaylists,
-    youtubeAccount,
-    youtubeConnected,
-    channelList,
+    youtubeAccounts,
+    youtubeTemplates,
     tzLabel: tzLabel(tz),
     appTz: tz,
     error: req.query.error || null,
@@ -623,7 +726,7 @@ router.get('/', (req, res) => {
   });
 });
 
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const tz = appTz();
   const body = req.body || {};
   const fail = (msg) => res.redirect('/schedules?error=' + msg);
@@ -643,12 +746,21 @@ router.post('/', (req, res) => {
   // playlist_mode, platform, privacy, asset_rotation_mode, ...)
   // posted alongside an existing stream are rejected, not
   // swallowed behind a success notice.
-  const posted = validatePostedFields(db, body, { req });
+  const posted = validatePostedFields(db, body, { req, allowAutoYoutubeEvent: true });
   if (posted.error) return fail(encodeURIComponent(posted.error));
   const createTzError = scheduleTzError(body);
   if (createTzError) return fail(encodeURIComponent(createTzError));
   const refs = postedRefs(req);
   if (refs.error) return fail(encodeURIComponent(refs.error));
+  const eventParsed = parseEventConfig(req, posted, refs);
+  if (eventParsed.error) return fail(encodeURIComponent(eventParsed.error));
+  const eventConfig = eventParsed.config;
+  if (eventConfig.autoYoutubeEvent
+    && !scheduleColumnExists('youtube_account_id')) {
+    return fail(encodeURIComponent(
+      'Skema database belum termigrasi untuk event otomatis. '
+      + 'Restart panel agar migrasi berjalan, lalu coba lagi.'));
+  }
   const streamField = strictIdField(body, 'stream_id', 'Stream');
   const videoField = strictIdField(body, 'video_id', 'Video');
   const audioField = strictIdField(body, 'audio_id', 'Audio overlay');
@@ -680,8 +792,7 @@ router.post('/', (req, res) => {
   const categoryValue = scalar(body.category) || 'Music';
   // Title/thumbnail/rotation groups were validated by postedRefs()
   // above (junk, wrong type, missing, or another admin's group all
-  // reject). Rotation groups are not consumed by the scheduler yet
-  // (separate phase), so they are validated but not stored.
+  // reject); rotation groups are stored on the schedule (fase 2).
   const titlePlaylistInput = refs.ids.title_playlist_id;
   const thumbPlaylistInput = refs.ids.thumbnail_playlist_id;
 
@@ -714,15 +825,27 @@ router.post('/', (req, res) => {
     // Playlist fields posted alongside an existing stream are not
     // applied, but postedRefs() above already rejected any junk or
     // mismatched combination loudly instead of ignoring it.
-    identity = {
-      streamId: effectiveStreamId,
-      plainKey: decryptSecret(existing.stream_key),
-      keyEnc: existing.stream_key,
-      rtmpUrl: existing.rtmp_url,
-    };
+    if (eventConfig.autoYoutubeEvent && existing.platform !== 'youtube') {
+      return fail(encodeURIComponent(
+        'Event otomatis hanya untuk platform YouTube. Tidak ada yang disimpan.'));
+    }
+    identity = eventConfig.autoYoutubeEvent
+      ? { streamId: effectiveStreamId, plainKey: null, keyEnc: null, rtmpUrl: null }
+      : {
+        streamId: effectiveStreamId,
+        plainKey: decryptSecret(existing.stream_key),
+        keyEnc: existing.stream_key,
+        rtmpUrl: existing.rtmp_url,
+      };
   } else {
-    if (!effectiveName || !effectiveKey) {
-      return fail('Nama+sesi+dan+stream+key+harus+diisi');
+    if (!effectiveName || (!effectiveKey && !eventConfig.autoYoutubeEvent)) {
+      return fail(encodeURIComponent(eventConfig.autoYoutubeEvent
+        ? 'Nama sesi harus diisi'
+        : 'Nama sesi dan stream key harus diisi'));
+    }
+    if (eventConfig.autoYoutubeEvent && platformInput && platformInput !== 'youtube') {
+      return fail(encodeURIComponent(
+        'Event otomatis hanya untuk platform YouTube. Tidak ada yang disimpan.'));
     }
 
     const vid = videoIdInput;
@@ -774,7 +897,9 @@ router.post('/', (req, res) => {
     const safeVol = (Number.isFinite(audioVolumeInput) && audioVolumeInput >= 0 && audioVolumeInput <= 10)
       ? String(audioVolumeInput) : '0.3';
 
-    identity = { streamId: null, plainKey: effectiveKey, rtmpUrl: effectiveRtmpUrl };
+    identity = eventConfig.autoYoutubeEvent
+      ? { streamId: null, plainKey: null, keyEnc: null, rtmpUrl: null }
+      : { streamId: null, plainKey: effectiveKey, rtmpUrl: effectiveRtmpUrl };
     newStream = {
       plid,
       values: [
@@ -787,7 +912,7 @@ router.post('/', (req, res) => {
         categoryValue,
         safePlatform,
         effectiveRtmpUrl,
-        encryptSecret(effectiveKey),
+        effectiveKey ? encryptSecret(effectiveKey) : '',
         plid ? 0 : (loopVideoInput ? 1 : 0),
         0, // re_encode = 0 (copy mode)
         '4500k',
@@ -811,6 +936,10 @@ router.post('/', (req, res) => {
   // jam stop kosong mode tetap, sekali jalan lampau) — no silent defaults.
   const timing = parseScheduleTiming(body, tz);
   if (timing.error) return fail(encodeURIComponent(timing.error));
+
+  // Channel event harus tervalidasi segar sebelum jadwal disimpan.
+  const channelError = await freshChannelError(eventConfig);
+  if (channelError) return fail(encodeURIComponent(channelError));
 
   // Round 25 mayor: creating a schedule (existing stream, or
   // a new stream with the same url+key) while a marked row's
@@ -840,9 +969,11 @@ router.post('/', (req, res) => {
       effectiveStreamId = Number(insertStream.lastInsertRowid);
     }
 
+    const eventCols = eventConfigColumns(eventConfig);
+    const eventNames = Object.keys(eventCols);
     db.prepare(`INSERT INTO schedules
-      (stream_id, start_at, stop_at, status, schedule_type, daily_time_start, daily_time_stop, mode_duration, duration_hours, repeat_days, date_range_start, date_range_end, playlist_pattern, paused)
-      VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`).run(
+      (stream_id, start_at, stop_at, status, schedule_type, daily_time_start, daily_time_stop, mode_duration, duration_hours, repeat_days, date_range_start, date_range_end, playlist_pattern, paused${eventNames.length ? ', ' + eventNames.join(', ') : ''})
+      VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0${eventNames.length ? ', ' + eventNames.map(() => '?').join(', ') : ''})`).run(
       effectiveStreamId,
       timing.startIso,
       timing.stopIso,
@@ -855,6 +986,7 @@ router.post('/', (req, res) => {
       timing.dateRangeStart,
       timing.dateRangeEnd,
       'all', // playlist_pattern is not applied; never store a fake pattern
+      ...eventNames.map((n) => eventCols[n]),
     );
   });
 
@@ -1304,7 +1436,7 @@ function planScheduleEdit(sch, body, tz, now = new Date()) {
 
 // Toggle pause/resume schedule. Pausing a LIVE schedule stops the stream:
 // previously only the row changed and RTMP kept pushing without a schedule.
-function toggleSchedule(req, res) {
+async function toggleSchedule(req, res) {
   const resolved = resolveScheduleAction(req);
   if (resolved.error) {
     return res.redirect('/schedules?error='
@@ -1357,6 +1489,13 @@ function toggleSchedule(req, res) {
       try { updateScheduleRow(rowIdentity, sch, 'last_error=NULL', []); }
       catch (_) { /* stale mark only; stream is stopped */ }
     }
+    const eventError = await completeScheduleEvent(sch);
+    if (eventError) {
+      return fail('Jadwal sudah di-pause dan stream dihentikan, tapi '
+        + 'event YouTube gagal diselesaikan: ' + eventError
+        + ' Penyelesaian akan dicoba lagi otomatis; periksa juga '
+        + 'YouTube Studio.');
+    }
     return res.redirect('/schedules?notice=' + encodeURIComponent(
       stop.stopped
         ? 'Jadwal di-pause dan stream yang sedang live dihentikan'
@@ -1400,12 +1539,27 @@ function toggleSchedule(req, res) {
   const resumeAudioError = audioRefError(stream.audio_id,
     ' Perbaiki pilihan audio stream ini dulu. Jadwal tetap di-pause.');
   if (resumeAudioError) return fail(resumeAudioError);
-  const identity = {
-    streamId: sch.stream_id,
-    plainKey: decryptSecret(stream.stream_key),
-    keyEnc: stream.stream_key,
-    rtmpUrl: stream.rtmp_url,
-  };
+  // Resume mengaktifkan lagi event otomatis: konfigurasi tersimpan
+  // divalidasi struktural + channel segar sebelum jadwal jalan.
+  if (sch.auto_youtube_event) {
+    const storedConfig = youtubeLive.configFromSchedule(sch);
+    const configCheck = youtubeLive.validateEventConfig(db, storedConfig, {
+      accessiblePlaylist: (id) => playlistAccessible(req, id),
+    });
+    if (configCheck.error) {
+      return fail(configCheck.error + ' Jadwal tetap di-pause.');
+    }
+    const channelError = await freshChannelError(storedConfig);
+    if (channelError) return fail(channelError + ' Jadwal tetap di-pause.');
+  }
+  const identity = sch.auto_youtube_event
+    ? { streamId: sch.stream_id, plainKey: null, keyEnc: null, rtmpUrl: null }
+    : {
+      streamId: sch.stream_id,
+      plainKey: decryptSecret(stream.stream_key),
+      keyEnc: stream.stream_key,
+      rtmpUrl: stream.rtmp_url,
+    };
 
   // Recurring: advance to next valid future occurrence (never fire missed).
   if ((sch.schedule_type === 'daily' || sch.schedule_type === 'days') && sch.daily_time_start) {
@@ -1468,8 +1622,9 @@ function toggleSchedule(req, res) {
 router.post('/by-token/toggle', toggleSchedule);
 router.post('/:id/toggle', toggleSchedule);
 
-// Edit schedule timing (real edit; stream name/video/key live on Sesi Aktif).
-function editSchedule(req, res) {
+// Edit schedule timing + konfigurasi event otomatis/rotasi
+// (nama/video/stream key manual tetap di Sesi Aktif).
+async function editSchedule(req, res) {
   const resolved = resolveScheduleAction(req);
   if (resolved.error) {
     return res.redirect('/schedules?error='
@@ -1503,18 +1658,47 @@ function editSchedule(req, res) {
   // prefill reposts only).
   const plan = planScheduleEdit(sch, req.body || {}, tz);
   const posted = validatePostedFields(db, req.body,
-    { req, skip: plan.skipFields });
+    { req, skip: plan.skipFields, allowAutoYoutubeEvent: true });
   if (posted.error) return fail(posted.error);
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error);
+  // Form edit baru mengirim marker event_config_present; post lama
+  // tanpa marker hanya mengubah waktu (konfigurasi event tersimpan
+  // tidak disentuh).
+  let eventConfig = null;
+  let configChanged = false;
+  if ((!req.body || req.body.event_config_present === undefined)
+    && posted.booleans.auto_youtube_event === 1) {
+    return fail('Event otomatis YouTube hanya bisa diubah dari '
+      + 'formulir edit jadwal. Tidak ada yang disimpan.');
+  }
+  if (req.body && req.body.event_config_present !== undefined) {
+    const eventParsed = parseEventConfig(req, posted, refs);
+    if (eventParsed.error) return fail(eventParsed.error);
+    eventConfig = eventParsed.config;
+    if (eventConfig.autoYoutubeEvent
+      && !scheduleColumnExists('youtube_account_id')) {
+      return fail('Skema database belum termigrasi untuk event '
+        + 'otomatis. Restart panel agar migrasi berjalan, lalu coba lagi.');
+    }
+    if (eventConfig.autoYoutubeEvent && stream.platform !== 'youtube') {
+      return fail('Event otomatis hanya untuk platform YouTube. '
+        + 'Tidak ada yang disimpan.');
+    }
+    configChanged = eventConfigChanged(sch, eventConfig);
+  }
   const editAudioError = audioRefError(stream.audio_id,
     ' Perbaiki pilihan audio stream ini dulu, baru edit jadwal.');
   if (editAudioError) return fail(editAudioError);
   if (plan.error) return fail(plan.error);
-  if (plan.unchanged) {
+  if (plan.unchanged && !configChanged) {
     return res.redirect('/schedules?notice='
       + encodeURIComponent('Jadwal tidak berubah'));
   }
+  // Channel event tervalidasi segar sebelum perubahan disimpan.
+  const effectiveConfig = eventConfig || youtubeLive.configFromSchedule(sch);
+  const channelError = await freshChannelError(effectiveConfig);
+  if (channelError) return fail(channelError);
   // Round 24 mayor: an explicit edit must not NULL the
   // stop-failed mark (the update below writes last_error=NULL)
   // while the stream is still live/unproven — resume then
@@ -1535,25 +1719,32 @@ function editSchedule(req, res) {
   // A paused schedule may be edited into a conflicting slot (resume is the
   // guard); an active one must not be edited into a conflict.
   if (!sch.paused) {
-    const conflict = findScheduleConflict(plan.candidate, {
-      streamId: sch.stream_id,
-      plainKey: decryptSecret(stream.stream_key),
-      keyEnc: stream.stream_key,
-      rtmpUrl: stream.rtmp_url,
-    }, sch, tz);
+    const conflict = findScheduleConflict(
+      plan.candidate || sch,
+      effectiveConfig.autoYoutubeEvent
+        ? { streamId: sch.stream_id, plainKey: null, keyEnc: null, rtmpUrl: null }
+        : {
+          streamId: sch.stream_id,
+          plainKey: decryptSecret(stream.stream_key),
+          keyEnc: stream.stream_key,
+          rtmpUrl: stream.rtmp_url,
+        }, sch, tz);
     if (conflict) return fail(conflictMessage(conflict));
   }
 
   // Only the planned columns move: unchanged garbage/default
   // fields and irrelevant-section fields keep their exact
-  // stored values instead of a full-row rewrite.
-  const cols = Object.keys(plan.values);
+  // stored values instead of a full-row rewrite. Kolom event
+  // hanya bergerak bila konfigurasi event benar-benar berubah.
+  const values = { ...(plan.values || {}) };
+  if (configChanged) Object.assign(values, eventConfigColumns(eventConfig));
+  const cols = Object.keys(values);
   let updated;
   try {
     updated = updateScheduleRow(rowIdentity, sch,
       cols.map((c) => c + '=?').join(', ')
       + ', status=?, last_error=NULL',
-      [...cols.map((c) => plan.values[c]),
+      [...cols.map((c) => values[c]),
         sch.paused ? 'cancelled' : 'pending']);
   } catch (e) {
     console.error('[schedules] edit write failed:', e.message);
@@ -1606,6 +1797,18 @@ function duplicateSchedule(req, res) {
   const dupAudioError = audioRefError(stream.audio_id,
     ' Perbaiki pilihan audio stream asalnya dulu sebelum menduplikasi jadwal.');
   if (dupAudioError) return fail(dupAudioError);
+  // Salinan PAUSE membawa konfigurasi event asal; konfigurasi rusak
+  // (grup kosong/tipe salah/channel scope lama) tidak diteruskan.
+  // Validasi segar channel terjadi saat salinan di-resume.
+  if (sch.auto_youtube_event) {
+    const configCheck = youtubeLive.validateEventConfig(
+      db, youtubeLive.configFromSchedule(sch), {
+        accessiblePlaylist: (id) => playlistAccessible(req, id),
+      });
+    if (configCheck.error) {
+      return fail(configCheck.error + ' Perbaiki jadwal asal dulu sebelum menduplikasi.');
+    }
+  }
 
   let dupStartIso = sch.start_at;
   let dupStopIso = sch.stop_at;
@@ -1671,9 +1874,11 @@ function duplicateSchedule(req, res) {
 
     const newStreamId = Number(insertStream.lastInsertRowid);
 
+    const eventCols = eventConfigColumns(youtubeLive.configFromSchedule(sch));
+    const eventNames = Object.keys(eventCols);
     db.prepare(`INSERT INTO schedules
-      (stream_id, start_at, stop_at, status, schedule_type, daily_time_start, daily_time_stop, mode_duration, duration_hours, repeat_days, date_range_start, date_range_end, playlist_pattern, paused)
-      VALUES (?, ?, ?, 'cancelled', ?, ?, ?, ?, ?, ?, ?, ?, 'all', 1)`).run(
+      (stream_id, start_at, stop_at, status, schedule_type, daily_time_start, daily_time_stop, mode_duration, duration_hours, repeat_days, date_range_start, date_range_end, playlist_pattern, paused${eventNames.length ? ', ' + eventNames.join(', ') : ''})
+      VALUES (?, ?, ?, 'cancelled', ?, ?, ?, ?, ?, ?, ?, ?, 'all', 1${eventNames.length ? ', ' + eventNames.map(() => '?').join(', ') : ''})`).run(
       newStreamId,
       dupStartIso,
       dupStopIso,
@@ -1685,7 +1890,10 @@ function duplicateSchedule(req, res) {
       sch.repeat_days,
       sch.date_range_start,
       sch.date_range_end,
+      ...eventNames.map((n) => eventCols[n]),
     );
+    // Kursor rotasi salinan mulai dari awal (default kolom 0/NULL),
+    // bukan mewarisi posisi jadwal asal.
   });
 
   try {
@@ -1696,13 +1904,17 @@ function duplicateSchedule(req, res) {
   }
 
   res.redirect('/schedules?notice=' + encodeURIComponent(
-    'Jadwal diduplikasi dalam keadaan PAUSE karena stream key-nya sama persis dengan jadwal asal. ' +
-    'Aktifkan setelah jadwal asal di-pause/dihapus, atau ganti stream key salinan ini di Sesi Aktif.'));
+    sch.auto_youtube_event
+      ? 'Jadwal diduplikasi dalam keadaan PAUSE beserta konfigurasi '
+        + 'event otomatis/rotasinya (kursor rotasi mulai dari awal). '
+        + 'Aktifkan salinan ini untuk menjalankannya.'
+      : 'Jadwal diduplikasi dalam keadaan PAUSE karena stream key-nya sama persis dengan jadwal asal. ' +
+        'Aktifkan setelah jadwal asal di-pause/dihapus, atau ganti stream key salinan ini di Sesi Aktif.'));
 }
 router.post('/by-token/duplicate', duplicateSchedule);
 router.post('/:id/duplicate', duplicateSchedule);
 
-function cancelSchedule(req, res) {
+async function cancelSchedule(req, res) {
   const resolved = resolveScheduleAction(req);
   if (resolved.error) {
     return res.redirect('/schedules?error='
@@ -1752,6 +1964,13 @@ function cancelSchedule(req, res) {
       updateScheduleRow(rowIdentity, sch, 'last_error=NULL', []);
     } catch (_) { /* stop already done; stale mark is cosmetic */ }
   }
+  const eventError = await completeScheduleEvent(sch);
+  if (eventError) {
+    return fail('Jadwal sudah dibatalkan dan stream dihentikan, tapi '
+      + 'event YouTube gagal diselesaikan: ' + eventError
+      + ' Penyelesaian akan dicoba lagi otomatis; periksa juga '
+      + 'YouTube Studio.');
+  }
   res.redirect('/schedules?notice=' + encodeURIComponent(
     stop.stopped
       ? 'Jadwal dibatalkan dan stream yang sedang live dihentikan'
@@ -1763,7 +1982,7 @@ function cancelSchedule(req, res) {
 router.post('/by-token/cancel', cancelSchedule);
 router.post('/:id/cancel', cancelSchedule);
 
-function deleteSchedule(req, res) {
+async function deleteSchedule(req, res) {
   const posted = validatePostedFields(db, req.body, { req });
   if (posted.error) {
     return res.redirect('/schedules?error=' + encodeURIComponent(posted.error));
@@ -1837,6 +2056,13 @@ function deleteSchedule(req, res) {
   }
   const stop = stopLiveStreamAfterDb(sch, ownsLive);
   if (stop.failed) return fail(stopFailedMessage('dihapus'));
+  const eventError = await completeScheduleEvent(sch);
+  if (eventError) {
+    return fail('Jadwal sudah dihapus dan stream dihentikan, tapi '
+      + 'event YouTube gagal diselesaikan: ' + eventError
+      + ' Penyelesaian akan dicoba lagi otomatis; periksa juga '
+      + 'YouTube Studio.');
+  }
   res.redirect('/schedules?notice=' + encodeURIComponent(
     (stop.stopped || stoppedMarked)
       ? 'Jadwal dihapus dan stream yang sedang live dihentikan'

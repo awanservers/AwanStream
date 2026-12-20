@@ -54,7 +54,7 @@
 // in the one validator every mutating POST runs (body and query),
 // instead of per-route helpers that only some paths called:
 // smart_stop_viewers>0, unlist_replay_after=1,
-// auto_youtube_event=1, use_youtube_api=1 and a filled yt_privacy
+// use_youtube_api=1 and a filled yt_privacy
 // used to be swallowed on stream create/edit/schedule, schedule
 // edit/duplicate/resume/delete, playlist create and every other
 // POST that never called the route-local helper, while the row
@@ -69,6 +69,11 @@
 // type context (type=video on POST /streams used to be swallowed;
 // includeType used to disable the expected-type check entirely, so
 // type=video rode along on a thumbnail group's pull-file).
+// Fase 2: auto_youtube_event=1 is a real feature ONLY on the
+// schedule create/edit forms that consume it
+// (options.allowAutoYoutubeEvent, body only — a query-string copy
+// still rejects). Posted anywhere else it rejects instead of being
+// swallowed behind success, same as the unavailable fields.
 // Out of scope here: pola cepat/subset fields (mode_video,
 // mode_audio, subset_*) and free-text fields, which keep their
 // existing scalar handling.
@@ -88,6 +93,7 @@ const ID_FIELDS = [
   ['youtube_template', 'Template YouTube', 'youtube_templates', null, null],
   ['template_id', 'Template YouTube', 'youtube_templates', null, null],
   ['account_id', 'Channel YouTube', 'youtube_accounts', null, null],
+  ['youtube_account_id', 'Channel YouTube', 'youtube_accounts', null, null],
 ];
 
 const BOOLEAN_FIELDS = [
@@ -148,9 +154,6 @@ const UNAVAILABLE_BOOLEANS = [
   ['unlist_replay_after',
     'Fitur Unlist Replay setelah selesai belum tersedia. '
     + 'Tidak ada yang disimpan.'],
-  ['auto_youtube_event',
-    'Fitur Buat Event Otomatis di YouTube belum tersedia. '
-    + 'Silakan gunakan RTMP Key manual. Tidak ada yang disimpan.'],
   ['use_youtube_api',
     'Fitur Buat siaran YouTube otomatis (pakai API) belum tersedia. '
     + 'Gunakan stream key manual. Tidak ada yang disimpan.'],
@@ -383,7 +386,8 @@ function validateOne(db, body, options, accessible) {
     // disabled control sends nothing; a form may send ''), never
     // an active request — same as smart_stop_viewers='' and
     // yt_privacy=''. Other booleans keep the strict shape.
-    if (UNAVAILABLE_BOOLEAN_FIELDS.has(field)
+    if ((UNAVAILABLE_BOOLEAN_FIELDS.has(field)
+        || field === 'auto_youtube_event')
         && (b[field] === null
           || (typeof b[field] === 'string' && b[field].trim() === ''))) {
       booleans[field] = undefined;
@@ -587,6 +591,12 @@ function validateOne(db, body, options, accessible) {
   for (const [field, message] of UNAVAILABLE_BOOLEANS) {
     if (booleans[field] === 1) return { error: message };
   }
+  if (booleans.auto_youtube_event === 1
+      && !(options && options.allowAutoYoutubeEvent)) {
+    return { error: 'Event otomatis YouTube hanya bisa diaktifkan '
+      + 'dari formulir jadwal (Buat Event Otomatis di YouTube). '
+      + 'Tidak ada yang disimpan.' };
+  }
   if (enums.yt_privacy) {
     return { error: 'Fitur privasi siaran YouTube otomatis belum '
       + 'tersedia. Gunakan stream key manual. Tidak ada yang disimpan.' };
@@ -630,7 +640,8 @@ function validatePostedFields(db, body, options) {
     // handles itself; a query-string copy is never handled, so it
     // gets no skip and no ghost allowance.
     const checkedQuery = validateOne(db, query,
-      { ...opts, skip: [], allowGhostLists: [], allowGhostId: false },
+      { ...opts, skip: [], allowGhostLists: [], allowGhostId: false,
+        allowAutoYoutubeEvent: false },
       accessible);
     if (checkedQuery.error) return { error: checkedQuery.error };
   }

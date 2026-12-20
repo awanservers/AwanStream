@@ -9,7 +9,7 @@ const { createRetryPolicy } = require('./stream/retryPolicy');
 const { createHealthMonitor } = require('./stream/healthMonitor');
 const { cleanupStreamEntry, createMuxingEngine } = require('./stream/muxingEngine');
 const { terminateProcess } = require('./processUtils');
-const { decryptSecret } = require('./secretBox');
+const { decryptSecret, encryptSecret } = require('./secretBox');
 const { effectivePlaylistMode } = require('./playlistMode');
 const { playlistRefError } = require('./playlistTypes');
 
@@ -26,6 +26,12 @@ const advanceTimers = new Map();    // streamId -> Timeout for the next playlist
 const generations = new Map();      // streamId -> session generation (stop/start race guard)
 const terminating = new Map();      // streamId -> Promise settling when the old ffmpeg is dead
 const shufflePlayed = new Map();    // streamId -> Set of videoIds played in this shuffle cycle
+// Fase 2: target RTMP ingestion event YouTube per stream yang sedang
+// jalan karena jadwal event otomatis. Retry/advance membaca ulang
+// baris streams (key manual), jadi override ini yang memastikan
+// mereka tetap push ke ingestion event, bukan fallback key manual.
+// Start manual biasa membersihkannya; stop juga.
+const rtmpOverrides = new Map();    // streamId -> { url, key }
 
 const state = {
   running,
@@ -65,7 +71,11 @@ function buildRtmpTarget(rtmpUrl, key) {
   assertValidRtmpUrl(rtmpUrl);
   const trimmed = String(rtmpUrl).trim().replace(/\/+$/, '');
   const plainKey = decryptSecret(key);
-  if (!plainKey) throw new Error('Stream key tidak bisa didekripsi (SESSION_SECRET berubah?). Masukkan ulang stream key.');
+  if (!plainKey) {
+    throw new Error(key
+      ? 'Stream key tidak bisa didekripsi (SESSION_SECRET berubah?). Masukkan ulang stream key.'
+      : 'Stream key kosong. Stream ini dibuat untuk event otomatis YouTube; jalankan lewat jadwalnya, atau isi stream key manual di Edit Stream.');
+  }
   return `${trimmed}/${plainKey}`;
 }
 
@@ -208,6 +218,26 @@ function startStream(stream, videoPath, audioPath, opts = {}) {
   const refError = playlistRefError(db, stream);
   if (refError) {
     throw new Error(refError + '. Perbaiki pilihan playlist stream ini dulu, baru start lagi.');
+  }
+  // Event otomatis: scheduler menyerahkan ingestion event sebagai
+  // override; retry/advance mewarisinya dari map; start manual
+  // biasa (tanpa override, bukan retry/advance) membersihkannya
+  // supaya tidak pernah push ke ingestion event lama.
+  let rtmpOverride = null;
+  if (opts.rtmpOverride && opts.rtmpOverride.url && opts.rtmpOverride.key) {
+    rtmpOverride = { url: opts.rtmpOverride.url, key: opts.rtmpOverride.key };
+    rtmpOverrides.set(stream.id, rtmpOverride);
+  } else if (opts.fromRetry || opts.fromAdvance || opts.afterTerminate) {
+    rtmpOverride = rtmpOverrides.get(stream.id) || null;
+  } else {
+    rtmpOverrides.delete(stream.id);
+  }
+  if (rtmpOverride) {
+    stream = {
+      ...stream,
+      rtmp_url: rtmpOverride.url,
+      stream_key: encryptSecret(rtmpOverride.key),
+    };
   }
   const target = buildRtmpTarget(stream.rtmp_url, stream.stream_key);
   if (stream.playlist_id) {
@@ -456,8 +486,13 @@ function startStream(stream, videoPath, audioPath, opts = {}) {
   proc.on('error', (err) => onDone(null, null, err));
 }
 
+function clearRtmpOverride(streamId) {
+  rtmpOverrides.delete(Number(streamId));
+}
+
 function stopStream(streamId) {
   const id = Number(streamId);
+  rtmpOverrides.delete(id);
   const entry = running.get(id);
   // Invalidate every timer/exit handler captured by the old session.
   bumpGeneration(id);
@@ -689,6 +724,7 @@ module.exports = {
   assertValidRtmpUrl,
   startStream,
   stopStream,
+  clearRtmpOverride,
   isRunning,
   getRetryInfo,
   getStreamRuntimeInfo,
