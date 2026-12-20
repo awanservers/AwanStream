@@ -151,6 +151,30 @@ function findDuplicateTitle(playlistId, title, excludeId) {
   return rows.find(r => r.id !== excludeId && titleKey(r.title) === key) || null;
 }
 
+// Title field limits, shared by add/edit/import. Over-long input is
+// rejected with a clear message, never silently truncated: truncating
+// after the duplicate check let the same 101-character title in twice
+// as two identical 100-character rows.
+const TITLE_MAX = 100;
+const DESCRIPTION_MAX = 5000;
+const TAGS_MAX = 500;
+
+function titleLengthError(title, description, tags) {
+  if (title.length > TITLE_MAX) {
+    return 'Judul maksimal ' + TITLE_MAX + ' karakter (sekarang ' + title.length
+      + '). Pendekkan judulnya, tidak ada yang disimpan.';
+  }
+  if (description.length > DESCRIPTION_MAX) {
+    return 'Deskripsi maksimal ' + DESCRIPTION_MAX + ' karakter (sekarang '
+      + description.length + '). Pendekkan deskripsinya, tidak ada yang disimpan.';
+  }
+  if (tags.length > TAGS_MAX) {
+    return 'Tags maksimal ' + TAGS_MAX + ' karakter (sekarang ' + tags.length
+      + '). Pendekkan tags-nya, tidak ada yang disimpan.';
+  }
+  return null;
+}
+
 router.get('/', (req, res) => {
   const typeFilter = PLAYLIST_TYPES.includes(req.query.type) ? req.query.type : 'video';
   const userId = getCurrentUserId(req);
@@ -767,10 +791,14 @@ router.post('/:id/titles', (req, res) => {
       'Judul hanya bisa ditambahkan ke grup judul'));
   }
   const title = scalar(req.body.title);
-  const description = typeof req.body.description === 'string' ? req.body.description : scalar(req.body.description);
+  const description = (typeof req.body.description === 'string' ? req.body.description : scalar(req.body.description)).trim();
   const tags = scalar(req.body.tags);
   if (!title) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent('Judul harus diisi'));
+  }
+  const lengthError = titleLengthError(title, description, tags);
+  if (lengthError) {
+    return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(lengthError));
   }
   if (findDuplicateTitle(playlistId, title)) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
@@ -781,7 +809,7 @@ router.post('/:id/titles', (req, res) => {
   db.prepare(`
     INSERT INTO playlist_title_items (playlist_id, title, description, tags, position)
     VALUES (?, ?, ?, ?, ?)
-  `).run(playlistId, title.slice(0, 100), description.trim().slice(0, 5000), tags.slice(0, 500), nextPos);
+  `).run(playlistId, title, description, tags, nextPos);
 
   res.redirect('/playlists?type=title&group_id=' + playlistId + '&notice=' + encodeURIComponent('Judul berhasil ditambahkan'));
 });
@@ -794,10 +822,14 @@ router.post('/:id/titles/:titleId/edit', (req, res) => {
   }
   const titleId = Number(req.params.titleId);
   const title = scalar(req.body.title);
-  const description = typeof req.body.description === 'string' ? req.body.description : scalar(req.body.description);
+  const description = (typeof req.body.description === 'string' ? req.body.description : scalar(req.body.description)).trim();
   const tags = scalar(req.body.tags);
   if (!title) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent('Judul harus diisi'));
+  }
+  const lengthError = titleLengthError(title, description, tags);
+  if (lengthError) {
+    return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(lengthError));
   }
   if (findDuplicateTitle(playlistId, title, titleId)) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
@@ -807,7 +839,7 @@ router.post('/:id/titles/:titleId/edit', (req, res) => {
     UPDATE playlist_title_items
     SET title=?, description=?, tags=?
     WHERE id=? AND playlist_id=?
-  `).run(title.slice(0, 100), description.trim().slice(0, 5000), tags.slice(0, 500), titleId, playlistId);
+  `).run(title, description, tags, titleId, playlistId);
 
   res.redirect('/playlists?type=title&group_id=' + playlistId + '&notice=' + encodeURIComponent('Judul berhasil diperbarui'));
 });
@@ -871,16 +903,26 @@ router.post('/:id/titles/import', (req, res) => {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent('File atau teks input kosong'));
   }
 
-  const { rows, skippedEmpty } = parseTitleCsv(textData);
+  let parsed;
+  try {
+    parsed = parseTitleCsv(textData);
+  } catch (parseErr) {
+    // Malformed quoting (unclosed quote, junk after a closing quote):
+    // reject the whole import, never import a merged subset.
+    return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
+      parseErr.message + ' Tidak ada yang diimport.'));
+  }
+  const { rows, skippedEmpty } = parsed;
   if (rows.length === 0) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
       'Tidak ada judul yang bisa diimport dari file/teks itu'));
   }
-  const tooLong = rows.filter(r => r.title.length > 100
-    || r.description.length > 5000 || r.tags.length > 500);
+  const tooLong = rows.filter(r => r.title.length > TITLE_MAX
+    || r.description.length > DESCRIPTION_MAX || r.tags.length > TAGS_MAX);
   if (tooLong.length > 0) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
-      tooLong.length + ' baris melebihi batas (judul maks 100, deskripsi maks 5000, tags maks 500 karakter). '
+      tooLong.length + ' baris melebihi batas (judul maks ' + TITLE_MAX
+      + ', deskripsi maks ' + DESCRIPTION_MAX + ', tags maks ' + TAGS_MAX + ' karakter). '
       + 'Tidak ada yang diimport, perbaiki file lalu coba lagi.'));
   }
 

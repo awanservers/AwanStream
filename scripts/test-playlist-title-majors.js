@@ -10,6 +10,13 @@
 //   - empty titles / duplicate titles in one group
 //   - verification that playlist_mode is per-stream (shared playlist
 //     untouched) and shuffle honours loop=0 (finishes, never wraps)
+//   - reviewer round: over-long title/description/tags rejected in
+//     add/edit (no silent truncation past the duplicate check),
+//     legacy mismatched streams rejected on every schedule path
+//     (create/edit/resume/duplicate/start), wrong-type rotation
+//     fields rejected on stream create/edit, malformed CSV quoting
+//     (unclosed quote / junk after closing quote) rejects the whole
+//     import, apostrophe-formula titles roundtrip exactly
 //
 //   node scripts/test-playlist-title-majors.js
 //
@@ -416,6 +423,289 @@ async function main() {
   check('shared playlist shuffle/loop unchanged by advance',
     (() => { const p = db.prepare('SELECT shuffle, loop_playlist FROM playlists WHERE id=?').get(ADV_PL);
       return p.shuffle === 1 && p.loop_playlist === 1; })());
+
+  console.log('\n[8] CSV malformed quoting + apostrophe roundtrip + tab delimiter');
+  const throwsCsv = (text) => {
+    try { parseTitleCsv(text); return false; } catch (_) { return true; }
+  };
+  check('unclosed quote (comma header) is a parse error, rows not merged',
+    throwsCsv('Judul,Deskripsi,Tags\n"Lagu,desc\nLain,desc2\nKetiga,desc3'));
+  check('unclosed quote (semicolon, no header) is a parse error',
+    throwsCsv('Lagu;"desc tak tertutup\nLain;desc'));
+  check('characters after closing quote are a parse error',
+    throwsCsv('"Lagu"xyz,desc\nLain,desc2'));
+  check('valid comma file with semicolons inside quoted desc still parses',
+    eq(parseTitleCsv('"Lagu","desc; a; b","tags"').rows,
+      [{ title: 'Lagu', description: 'desc; a; b', tags: 'tags' }]));
+  const tabbed = parseTitleCsv(
+    'Judul\tDeskripsi\tTags\n"Lagu Tab"\t"Desc, pakai koma"\ttag1');
+  check('tab-delimited file parses as 3 columns',
+    tabbed.delimiter === '\t' && tabbed.rows.length === 1
+    && tabbed.rows[0].title === 'Lagu Tab'
+    && tabbed.rows[0].description === 'Desc, pakai koma',
+    JSON.stringify(tabbed));
+  const apos = [
+    { title: "'=SUM asli", description: "'@mention", tags: "'-minus" },
+    { title: "'+plus", description: "''=dobel", tags: "'\ttab" },
+    { title: '=SUM rumus', description: '', tags: '' },
+  ];
+  check("literal '= '@ '- '+ titles roundtrip exactly",
+    eq(parseTitleCsv(formatTitleCsv(apos)).rows, apos),
+    JSON.stringify(parseTitleCsv(formatTitleCsv(apos)).rows));
+
+  console.log('\n[9] Title length limits: add/edit/import reject, never truncate');
+  const LIM = mkPlaylist('Grup Batas', 'title');
+  const title101 = 'A'.repeat(101);
+  r = await post('/playlists/' + LIM + '/titles', [['title', title101]]);
+  check('add 101-char title rejected', /error=/.test(r.location)
+    && decodeURIComponent(r.location).includes('maksimal 100')
+    && titleRows(LIM).length === 0, r.location);
+  r = await post('/playlists/' + LIM + '/titles', [['title', title101]]);
+  check('same 101-char title again still rejected (no truncated duplicate)',
+    /error=/.test(r.location) && titleRows(LIM).length === 0, r.location);
+  r = await post('/playlists/' + LIM + '/titles',
+    [['title', 'B'.repeat(100)], ['description', 'd'.repeat(5000)], ['tags', 't'.repeat(500)]]);
+  check('boundary 100/5000/500 accepted intact', /notice=/.test(r.location)
+    && titleRows(LIM).length === 1 && titleRows(LIM)[0].title.length === 100
+    && titleRows(LIM)[0].description.length === 5000
+    && titleRows(LIM)[0].tags.length === 500, r.location);
+  r = await post('/playlists/' + LIM + '/titles',
+    [['title', 'Desc Panjang'], ['description', 'd'.repeat(5001)]]);
+  check('add 5001-char description rejected, nothing stored',
+    /error=/.test(r.location) && titleRows(LIM).length === 1, r.location);
+  r = await post('/playlists/' + LIM + '/titles',
+    [['title', 'Tags Panjang'], ['tags', 't'.repeat(501)]]);
+  check('add 501-char tags rejected, nothing stored',
+    /error=/.test(r.location) && titleRows(LIM).length === 1, r.location);
+  r = await post('/playlists/' + LIM + '/titles', [['title', 'Lagu Kedua']]);
+  const limRows = db.prepare(
+    'SELECT id, title FROM playlist_title_items WHERE playlist_id=? ORDER BY id').all(LIM);
+  const secondId = limRows[1].id;
+  r = await post('/playlists/' + LIM + '/titles/' + secondId + '/edit',
+    [['title', 'b'.repeat(100)]]);
+  check('edit into duplicate title rejected, row unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT title FROM playlist_title_items WHERE id=?').get(secondId).title === 'Lagu Kedua',
+    r.location);
+  r = await post('/playlists/' + LIM + '/titles/' + secondId + '/edit',
+    [['title', title101]]);
+  check('edit to 101-char title rejected, row unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT title FROM playlist_title_items WHERE id=?').get(secondId).title === 'Lagu Kedua',
+    r.location);
+  r = await post('/playlists/' + LIM + '/titles/' + secondId + '/edit',
+    [['title', 'Lagu Kedua'], ['description', 'd'.repeat(5001)]]);
+  check('edit to 5001-char description rejected',
+    /error=/.test(r.location)
+    && db.prepare('SELECT description FROM playlist_title_items WHERE id=?').get(secondId).description === '',
+    r.location);
+  r = await post('/playlists/' + LIM + '/titles/' + secondId + '/edit',
+    [['title', 'Lagu Kedua'], ['tags', 't'.repeat(501)]]);
+  check('edit to 501-char tags rejected',
+    /error=/.test(r.location)
+    && db.prepare('SELECT tags FROM playlist_title_items WHERE id=?').get(secondId).tags === '',
+    r.location);
+
+  const IMP = mkPlaylist('Grup Import Batas', 'title');
+  r = await importCsv(IMP, 'Judul,Deskripsi,Tags\nJudul Valid,desc,tag\n'
+    + title101 + ',desc,tag');
+  check('import with 101-char title rejects whole file (valid row not imported)',
+    /error=/.test(r.location) && titleRows(IMP).length === 0, r.location);
+  r = await importCsv(IMP, 'Judul,Deskripsi,Tags\nJudul Valid,'
+    + 'd'.repeat(5001) + ',tag');
+  check('import with 5001-char description rejects whole file',
+    /error=/.test(r.location) && titleRows(IMP).length === 0, r.location);
+  r = await importCsv(IMP, 'Judul,Deskripsi,Tags\nJudul Valid,desc,'
+    + 't'.repeat(501));
+  check('import with 501-char tags rejects whole file',
+    /error=/.test(r.location) && titleRows(IMP).length === 0, r.location);
+  r = await importCsv(IMP, 'Judul,Deskripsi,Tags\n"Lagu,desc\nLain,desc2');
+  check('import unclosed quote rejects whole file, nothing merged/imported',
+    /error=/.test(r.location)
+    && decodeURIComponent(r.location).includes('tidak tertutup')
+    && titleRows(IMP).length === 0, r.location);
+  r = await importCsv(IMP, '"Lagu"xyz,desc\nLain,desc2');
+  check('import junk after closing quote rejects whole file',
+    /error=/.test(r.location) && titleRows(IMP).length === 0, r.location);
+  r = await importCsv(IMP, 'Judul\tDeskripsi\tTags\nLagu Tab\tDesc tab\ttag');
+  check('tab-delimited import succeeds',
+    /notice=/.test(r.location) && titleRows(IMP).length === 1
+    && titleRows(IMP)[0].title === 'Lagu Tab', r.location);
+
+  console.log('\n[10] Remove-item: last muxing video cannot be removed');
+  const MUX1 = mkPlaylist('Muxing Satu Video', 'muxing');
+  const muxItemId = Number(db.prepare(
+    'INSERT INTO playlist_items (playlist_id, video_id, position) VALUES (?,?,1)')
+    .run(MUX1, V1).lastInsertRowid);
+  db.prepare('INSERT INTO playlist_audio_items (playlist_id, audio_id, position) VALUES (?,?,1)')
+    .run(MUX1, A1);
+  r = await post('/playlists/' + MUX1 + '/remove-item/' + muxItemId, []);
+  check('remove last muxing video rejected, item intact',
+    /error=/.test(r.location) && eq(itemIds(MUX1), [V1]), r.location);
+  db.prepare('INSERT INTO playlist_items (playlist_id, video_id, position) VALUES (?,?,2)')
+    .run(MUX1, V2);
+  r = await post('/playlists/' + MUX1 + '/remove-item/' + muxItemId, []);
+  check('remove muxing video allowed when another remains',
+    /notice=/.test(r.location) && eq(itemIds(MUX1), [V2]), r.location);
+
+  console.log('\n[11] Legacy mismatched stream: every schedule path + start reject');
+  const mkStreamRow = (name, playlistId, titlePlid, thumbPlid) => Number(db.prepare(`
+    INSERT INTO streams (name, video_id, playlist_id, title_playlist_id,
+      thumbnail_playlist_id, platform, rtmp_url, stream_key, loop_video,
+      re_encode, status)
+    VALUES (?, ?, ?, ?, ?, 'custom', 'rtmp://host.example/live', 'key-legacy', 0, 1, 'idle')`)
+    .run(name, V1, playlistId, titlePlid, thumbPlid).lastInsertRowid);
+  // Legacy row written before type validation: title group as source.
+  const LEGACY = mkStreamRow('Stream Legacy Salah Tipe', TITLE, null, null);
+  const VALID = mkStreamRow('Stream Valid Jadwal', PLV, TITLE, THUMB);
+  const schedCount = (sid) => db.prepare(
+    'SELECT COUNT(*) c FROM schedules WHERE stream_id=?').get(sid).c;
+  r = await post('/schedules', [
+    ['stream_id', LEGACY], ['schedule_type', 'once'],
+    ['start_at', '2099-01-01T10:00'],
+  ]);
+  check('schedule create for legacy stream rejected, no schedule stored',
+    /error=/.test(r.location) && schedCount(LEGACY) === 0, r.location);
+  r = await post('/schedules', [
+    ['stream_id', LEGACY], ['schedule_type', 'once'],
+    ['start_at', '2099-01-01T10:00'],
+    ['playlist_id', PLV], ['title_playlist_id', TITLE],
+    ['thumbnail_playlist_id', THUMB],
+  ]);
+  check('legacy stream + correct posted fields still rejected (stored combo checked)',
+    /error=/.test(r.location) && schedCount(LEGACY) === 0, r.location);
+  r = await post('/schedules', [
+    ['stream_id', VALID], ['schedule_type', 'once'],
+    ['start_at', '2099-01-01T10:00'], ['title_playlist_id', THUMB],
+  ]);
+  check('valid stream + wrong-type posted field rejected, no schedule stored',
+    /error=/.test(r.location) && schedCount(VALID) === 0, r.location);
+  r = await post('/streams/' + LEGACY + '/schedule',
+    [['start_at', '2099-01-01T10:00']]);
+  check('POST /streams/:id/schedule for legacy stream rejected',
+    /error=/.test(r.location) && schedCount(LEGACY) === 0, r.location);
+  const legacySchedId = Number(db.prepare(`
+    INSERT INTO schedules (stream_id, start_at, stop_at, status, schedule_type,
+      daily_time_start, daily_time_stop, mode_duration, paused)
+    VALUES (?, '2099-01-01T03:00:00.000Z', '2099-01-01T05:00:00.000Z',
+      'pending', 'daily', '10:00', '12:00', 'fixed', 0)`).run(LEGACY).lastInsertRowid);
+  r = await post('/schedules/' + legacySchedId + '/edit', [
+    ['schedule_type', 'daily'], ['daily_time_start', '13:00'],
+    ['daily_time_stop', '15:00'], ['mode_duration', 'fixed'],
+  ]);
+  check('edit legacy schedule rejected, timing unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT daily_time_start FROM schedules WHERE id=?')
+      .get(legacySchedId).daily_time_start === '10:00', r.location);
+  r = await post('/schedules/' + legacySchedId + '/toggle', []);
+  check('pausing legacy schedule still allowed',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT paused FROM schedules WHERE id=?').get(legacySchedId).paused === 1,
+    r.location);
+  r = await post('/schedules/' + legacySchedId + '/toggle', []);
+  check('resume legacy schedule rejected, stays paused',
+    /error=/.test(r.location)
+    && db.prepare('SELECT paused FROM schedules WHERE id=?').get(legacySchedId).paused === 1,
+    r.location);
+  const streamsBeforeDup = db.prepare('SELECT COUNT(*) c FROM streams').get().c;
+  r = await post('/schedules/' + legacySchedId + '/duplicate', []);
+  check('duplicate legacy schedule rejected, no stream copy',
+    /error=/.test(r.location)
+    && db.prepare('SELECT COUNT(*) c FROM streams').get().c === streamsBeforeDup,
+    r.location);
+  r = await post('/streams/' + LEGACY + '/start', []);
+  check('manual start of legacy stream rejected with playlist reason',
+    /error=/.test(r.location)
+    && decodeURIComponent(r.location).includes('Playlist sumber')
+    && db.prepare('SELECT status FROM streams WHERE id=?').get(LEGACY).status !== 'running',
+    r.location);
+
+  console.log('\n[12] Rotation fields + wrong-type combos on stream create/edit');
+  r = await post('/streams', [
+    ['name', 'Rotasi Judul Salah'], ['playlist_id', PLV],
+    ['platform', 'custom'], ['rtmp_url', 'rtmp://host.example/live'],
+    ['stream_key', 'key-rot1'], ['rotation_title_playlist_id', PLV],
+  ]);
+  check('stream create rotation title = video playlist rejected',
+    /error=/.test(r.location) && !streamByName('Rotasi Judul Salah'), r.location);
+  r = await post('/streams', [
+    ['name', 'Rotasi Thumb Salah'], ['playlist_id', PLV],
+    ['platform', 'custom'], ['rtmp_url', 'rtmp://host.example/live'],
+    ['stream_key', 'key-rot2'], ['rotation_thumbnail_playlist_id', TITLE],
+  ]);
+  check('stream create rotation thumbnail = title group rejected',
+    /error=/.test(r.location) && !streamByName('Rotasi Thumb Salah'), r.location);
+  r = await post('/streams', [
+    ['name', 'Rotasi Junk'], ['playlist_id', PLV],
+    ['platform', 'custom'], ['rtmp_url', 'rtmp://host.example/live'],
+    ['stream_key', 'key-rot3'], ['rotation_title_playlist_id', 'abc'],
+  ]);
+  check('stream create rotation title junk id rejected, not ignored',
+    /error=/.test(r.location) && !streamByName('Rotasi Junk'), r.location);
+  r = await post('/streams', [
+    ['name', 'Rotasi Valid'], ['playlist_id', PLV],
+    ['platform', 'custom'], ['rtmp_url', 'rtmp://host.example/live'],
+    ['stream_key', 'key-rot4'], ['rotation_title_playlist_id', TITLE],
+    ['rotation_thumbnail_playlist_id', THUMB],
+  ]);
+  check('stream create with correct rotation groups accepted (not stored yet)',
+    /notice=/.test(r.location) && !!streamByName('Rotasi Valid'), r.location);
+  r = await post('/schedules', [
+    ['name', 'Rotasi Thumb Jadwal Salah'], ['video_id', V1],
+    ['stream_key', 'key-rot5'], ['schedule_type', 'once'],
+    ['start_at', '2099-01-01T10:00'], ['rotation_thumbnail_playlist_id', TITLE],
+  ]);
+  check('schedule create rotation thumbnail = title group rejected',
+    /error=/.test(r.location) && !streamByName('Rotasi Thumb Jadwal Salah'),
+    r.location);
+  const rotStream = streamByName('Rotasi Valid');
+  const editBase = [
+    ['playlist_id', PLV], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'],
+  ];
+  r = await post('/streams/' + rotStream.id + '/edit',
+    [['name', 'Rotasi Valid Diganti'], ...editBase,
+     ['rotation_thumbnail_playlist_id', PLV]]);
+  check('stream edit rotation thumbnail wrong type rejected, name unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT name FROM streams WHERE id=?').get(rotStream.id).name === 'Rotasi Valid',
+    r.location);
+  r = await post('/streams/' + rotStream.id + '/edit',
+    [['name', 'Rotasi Valid Diganti'], ...editBase,
+     ['rotation_title_playlist_id', THUMB]]);
+  check('stream edit rotation title wrong type rejected, name unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT name FROM streams WHERE id=?').get(rotStream.id).name === 'Rotasi Valid',
+    r.location);
+  r = await post('/streams/' + rotStream.id + '/edit',
+    [['name', 'Rotasi Valid Diganti'], ['playlist_id', TITLE],
+     ['platform', 'custom'], ['rtmp_url', 'rtmp://host.example/live']]);
+  check('stream edit source = title group rejected, combo unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT playlist_id FROM streams WHERE id=?').get(rotStream.id).playlist_id === PLV,
+    r.location);
+  r = await post('/streams/' + rotStream.id + '/edit',
+    [['name', 'Rotasi Valid Diganti'], ...editBase,
+     ['title_playlist_id', THUMB]]);
+  check('stream edit title group = thumbnail group rejected',
+    /error=/.test(r.location)
+    && !db.prepare('SELECT title_playlist_id FROM streams WHERE id=?')
+      .get(rotStream.id).title_playlist_id, r.location);
+  r = await post('/streams/' + rotStream.id + '/edit',
+    [['name', 'Rotasi Valid Diganti'], ...editBase,
+     ['thumbnail_playlist_id', TITLE]]);
+  check('stream edit thumbnail group = title group rejected',
+    /error=/.test(r.location)
+    && !db.prepare('SELECT thumbnail_playlist_id FROM streams WHERE id=?')
+      .get(rotStream.id).thumbnail_playlist_id, r.location);
+  r = await post('/streams/' + rotStream.id + '/edit',
+    [['name', 'Rotasi Valid Diganti'], ...editBase,
+     ['rotation_title_playlist_id', TITLE],
+     ['rotation_thumbnail_playlist_id', THUMB]]);
+  check('stream edit with correct rotation groups accepted',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT name FROM streams WHERE id=?').get(rotStream.id).name
+      === 'Rotasi Valid Diganti', r.location);
 }
 
 main().then(() => finish(), (e) => { console.error('TEST CRASH:', e); failed++; finish(); });

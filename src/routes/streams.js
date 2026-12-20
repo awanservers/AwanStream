@@ -12,6 +12,7 @@ const { toClientStream } = require('../streamKeyMask');
 const { encryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl, redactRtmpCredentials } = require('../rtmpUrl');
 const { parsePlaylistMode, playlistModeName } = require('../playlistMode');
+const { playlistRefError } = require('../playlistTypes');
 
 const youtubeManager = require('../youtubeManager');
 const { tzLabel } = require('../timezone');
@@ -40,6 +41,28 @@ function playlistOfType(req, id, types) {
     return false;
   }
   return row;
+}
+
+
+// Rotation groups are not consumed yet (separate phase) and are not
+// stored on the stream, but a posted rotation id must still point at a
+// group of the right type — same rule as schedule create. Silently
+// ignoring a wrong-type (or junk) rotation field would let a
+// mismatched combination look accepted. Empty means "no rotation".
+function rotationRefError(req) {
+  const fields = [
+    ['rotation_title_playlist_id', 'title',
+      'Grup judul rotasi tidak ditemukan atau bukan grup judul'],
+    ['rotation_thumbnail_playlist_id', 'thumbnail',
+      'Grup thumbnail rotasi tidak ditemukan atau bukan grup thumbnail'],
+  ];
+  for (const [field, type, message] of fields) {
+    const raw = scalar(req.body && req.body[field]);
+    if (!raw) continue;
+    const id = toIntOrNull(raw);
+    if (!id || playlistOfType(req, id, [type]) === false) return message;
+  }
+  return null;
 }
 
 
@@ -365,6 +388,10 @@ router.post('/', (req, res) => {
       || playlistOfType(req, thumbPlid, ['thumbnail']) === false) {
     return res.redirect(back + '?error=Playlist+not+found');
   }
+  const rotationError = rotationRefError(req);
+  if (rotationError) {
+    return res.redirect(back + '?error=' + encodeURIComponent(rotationError));
+  }
   const channelName = (scalar(channel_name) || '').trim() || null;
   const streamCategory = (scalar(category) || 'Music').trim() || 'Music';
 
@@ -442,9 +469,17 @@ router.post('/:id/stop', (req, res) => {
 });
 
 router.post('/:id/schedule', (req, res) => {
-  const stream = db.prepare('SELECT id, name, playlist_id FROM streams WHERE id=?').get(req.params.id);
+  const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(req.params.id);
   const back = stream && stream.playlist_id ? '/streams/playlist' : '/streams/single';
   if (!stream) return res.redirect(back + '?error=Stream+not+found');
+  // A legacy stream whose stored playlist combination is mismatched
+  // must not gain a schedule that would later fail (or stream the
+  // wrong thing) at fire time; reject here with the reason.
+  const refError = playlistRefError(db, stream);
+  if (refError) {
+    return res.redirect(back + '?error=' + encodeURIComponent(
+      refError + '. Perbaiki pilihan playlist stream ini dulu, baru buat jadwal.'));
+  }
 
   const { start_at, stop_at } = req.body;
   if (!start_at) {
@@ -552,6 +587,10 @@ router.post('/:id/edit', (req, res) => {
   if (playlistOfType(req, titlePlid, ['title']) === false
       || playlistOfType(req, thumbPlid, ['thumbnail']) === false) {
     return res.redirect(back + '?error=Playlist+not+found');
+  }
+  const rotationError = rotationRefError(req);
+  if (rotationError) {
+    return res.redirect(back + '?error=' + encodeURIComponent(rotationError));
   }
   // Per-stream playlist mode: explicit choice wins, absent field keeps the
   // stream's stored mode, and dropping the playlist clears it.

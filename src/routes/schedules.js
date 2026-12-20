@@ -340,15 +340,17 @@ router.post('/', (req, res) => {
   // ignored.
   const rotationTitleInput = toIntOrNull(body.rotation_title_playlist_id);
   const rotationThumbInput = toIntOrNull(body.rotation_thumbnail_playlist_id);
-  if (rotationTitleInput &&
-      (!db.prepare("SELECT id FROM playlists WHERE id=? AND type='title'").get(rotationTitleInput)
-        || !playlistAccessible(req, rotationTitleInput))) {
-    return fail('Grup judul rotasi tidak ditemukan atau bukan grup judul');
+  if ((scalar(body.rotation_title_playlist_id) && !rotationTitleInput)
+      || (rotationTitleInput &&
+        (!db.prepare("SELECT id FROM playlists WHERE id=? AND type='title'").get(rotationTitleInput)
+          || !playlistAccessible(req, rotationTitleInput)))) {
+    return fail(encodeURIComponent('Grup judul rotasi tidak ditemukan atau bukan grup judul'));
   }
-  if (rotationThumbInput &&
-      (!db.prepare("SELECT id FROM playlists WHERE id=? AND type='thumbnail'").get(rotationThumbInput)
-        || !playlistAccessible(req, rotationThumbInput))) {
-    return fail('Grup thumbnail rotasi tidak ditemukan atau bukan grup thumbnail');
+  if ((scalar(body.rotation_thumbnail_playlist_id) && !rotationThumbInput)
+      || (rotationThumbInput &&
+        (!db.prepare("SELECT id FROM playlists WHERE id=? AND type='thumbnail'").get(rotationThumbInput)
+          || !playlistAccessible(req, rotationThumbInput)))) {
+    return fail(encodeURIComponent('Grup thumbnail rotasi tidak ditemukan atau bukan grup thumbnail'));
   }
 
   const effectiveName = sessionName || youtubeTitle || ('Live ' + (channelNameValue || 'Stream'));
@@ -360,8 +362,16 @@ router.post('/', (req, res) => {
   let identity = { streamId: effectiveStreamId, plainKey: null, rtmpUrl: null };
 
   if (effectiveStreamId) {
-    const existing = db.prepare('SELECT id, rtmp_url, stream_key FROM streams WHERE id=?').get(effectiveStreamId);
+    const existing = db.prepare('SELECT * FROM streams WHERE id=?').get(effectiveStreamId);
     if (!existing) return fail('Stream+tidak+ditemukan');
+    // The stored combination itself must be valid: a legacy stream
+    // with a mismatched playlist/title/thumbnail group must not gain
+    // a schedule just because no playlist fields were posted with it.
+    const storedRefError = playlistRefError(db, existing);
+    if (storedRefError) {
+      return fail(encodeURIComponent(storedRefError
+        + '. Perbaiki pilihan playlist stream ini dulu, baru buat jadwal.'));
+    }
     // Playlist fields posted alongside an existing stream are not
     // applied, but a mismatched combination must still be rejected
     // loudly instead of silently ignored.
@@ -532,8 +542,16 @@ router.post('/:id/toggle', (req, res) => {
   }
 
   // Resuming. Identity for the overlap guard: this schedule's stream + key.
-  const stream = db.prepare('SELECT id, rtmp_url, stream_key FROM streams WHERE id=?').get(sch.stream_id);
+  const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(sch.stream_id);
   if (!stream) return fail('Stream terkait tidak ditemukan');
+  // Resuming re-arms the schedule, so a legacy stream with a
+  // mismatched stored playlist combination is rejected here too and
+  // the schedule stays paused. (Pausing above stays always allowed.)
+  const resumeRefError = playlistRefError(db, stream);
+  if (resumeRefError) {
+    return fail(resumeRefError
+      + '. Perbaiki pilihan playlist stream ini dulu. Jadwal tetap di-pause.');
+  }
   const identity = {
     streamId: sch.stream_id,
     plainKey: decryptSecret(stream.stream_key),
@@ -585,6 +603,16 @@ router.post('/:id/edit', (req, res) => {
   if (['started', 'stopping', 'finishing'].includes(sch.status)) {
     return fail('Jadwal sedang live. Pause dulu atau tunggu selesai sebelum mengedit.');
   }
+  // Editing re-arms/keeps the schedule, so a legacy stream with a
+  // mismatched stored playlist combination is rejected before saving
+  // (paused or not) instead of silently carrying the mismatch on.
+  const stream = db.prepare('SELECT * FROM streams WHERE id=?').get(sch.stream_id);
+  if (!stream) return fail('Stream terkait tidak ditemukan');
+  const editRefError = playlistRefError(db, stream);
+  if (editRefError) {
+    return fail(editRefError
+      + '. Perbaiki pilihan playlist stream ini dulu, baru edit jadwal.');
+  }
   const tz = appTz();
   const timing = parseScheduleTiming(req.body || {}, tz);
   if (timing.error) return fail(timing.error);
@@ -592,8 +620,6 @@ router.post('/:id/edit', (req, res) => {
   // A paused schedule may be edited into a conflicting slot (resume is the
   // guard); an active one must not be edited into a conflict.
   if (!sch.paused) {
-    const stream = db.prepare('SELECT id, rtmp_url, stream_key FROM streams WHERE id=?').get(sch.stream_id);
-    if (!stream) return fail('Stream terkait tidak ditemukan');
     const conflict = findScheduleConflict(timingCandidate(timing), {
       streamId: sch.stream_id,
       plainKey: decryptSecret(stream.stream_key),
