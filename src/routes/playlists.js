@@ -912,7 +912,17 @@ router.post('/:id/titles/import', (req, res) => {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
       parseErr.message + ' Tidak ada yang diimport.'));
   }
-  const { rows, skippedEmpty } = parsed;
+  const { skippedEmpty } = parsed;
+  // Same field rules as manual add/edit, which trim title,
+  // description and tags before measuring/storing: padding spaces
+  // inside a quoted CSV cell must not count towards the length
+  // limits (nor be stored) when the manual form would have trimmed
+  // them away and accepted the row.
+  const rows = parsed.rows.map(r => ({
+    title: r.title.trim(),
+    description: r.description.trim(),
+    tags: r.tags.trim(),
+  })).filter(r => r.title !== '');
   if (rows.length === 0) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
       'Tidak ada judul yang bisa diimport dari file/teks itu'));

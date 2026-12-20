@@ -306,12 +306,16 @@ async function main() {
   check('unknown stream_id rejected, nothing written', /error=/.test(r.location) && countStreams() === s0 && countSched() === c0, r.location);
 
   console.log('\n[8] POST /schedules: array / object input is normalised, never reaches SQLite raw');
+  // Plain text fields still collapse to the first scalar, but id
+  // fields (video/playlist/title/thumbnail/rotation) are strict: a
+  // repeated or junk id is rejected, never silently dropped (that
+  // drop erased stored groups on stream edit while reporting success).
   s0 = countStreams(); c0 = countSched();
-  r = await post('/schedules', [['name', 'Sched Arrays'], ['source_type', 'video'], ['video_id', V], ['video_id', ''],
+  r = await post('/schedules', [['name', 'Sched Arrays'], ['source_type', 'video'], ['video_id', V],
     ['stream_key', 'ak-1'], ['stream_key', 'ak-2'], ['platform', 'youtube'], ['platform', 'custom'],
     ['schedule_type', 'once'], ['start_at', '2099-03-01T10:00'], ['start_at', '2099-04-01T10:00'],
     ['channel_name', 'First'], ['channel_name', 'Second'], ['category', 'Gaming'], ['category', 'Music'],
-    ['title_playlist_id', T1], ['title_playlist_id', ''], ['thumbnail_playlist_id', ''], ['thumbnail_playlist_id', TH],
+    ['title_playlist_id', T1], ['thumbnail_playlist_id', TH],
     ['audio_volume', '0.5'], ['audio_volume', '9']], cookie);
   row = db.prepare("SELECT * FROM streams WHERE name='Sched Arrays'").get();
   check('duplicated (array) fields -> no 500, schedule created', r.status === 302 && /notice=/.test(r.location) && row, r.location);
@@ -324,12 +328,19 @@ async function main() {
   r = await post('/schedules', [['name[x]', 'obj'], ['video_id[a]', '1'], ['stream_key[]', 'k1'], ['stream_key[]', 'k2'],
     ['schedule_type', 'once'], ['start_at', '2099-03-01T10:00']], cookie);
   check('object-shaped video_id is rejected cleanly (no 500)', r.status === 302 && /error=/.test(r.location) && countStreams() === s0 && countSched() === c0, r.location);
-  s0 = countStreams();
+  s0 = countStreams(); c0 = countSched();
   r = await post('/schedules', [['name', 'Sched Junk Ids'], ['video_id', V], ['stream_key', 'jk-1111-2222'],
     ['schedule_type', 'once'], ['start_at', '2099-03-01T10:00'], ['title_playlist_id', 'abc'], ['thumbnail_playlist_id', '-5'], ['audio_id', '1e3']], cookie);
   row = db.prepare("SELECT * FROM streams WHERE name='Sched Junk Ids'").get();
-  check('non-numeric / negative ids -> null, not passed through',
-    r.status === 302 && /notice=/.test(r.location) && row && row.title_playlist_id === null && row.thumbnail_playlist_id === null && row.audio_id === null, r.location);
+  check('non-numeric / negative playlist ids rejected, nothing written (not dropped to null)',
+    r.status === 302 && /error=/.test(r.location) && !row && countStreams() === s0 && countSched() === c0, r.location);
+  r = await post('/schedules', [['name', 'Sched Repeated Ids'], ['video_id', V], ['stream_key', 'jk-3333-4444'],
+    ['schedule_type', 'once'], ['start_at', '2099-03-01T10:00'],
+    ['title_playlist_id', T1], ['title_playlist_id', '']], cookie);
+  check('repeated title_playlist_id (valid + empty) rejected, nothing written',
+    r.status === 302 && /error=/.test(r.location)
+    && !db.prepare("SELECT 1 FROM streams WHERE name='Sched Repeated Ids'").get()
+    && countStreams() === s0 && countSched() === c0, r.location);
   s0 = countStreams(); c0 = countSched();
   r = await post('/schedules', base1([['title_playlist_id', 99999]]).map((p) => p[0] === 'name' ? ['name', 'Bad Title PL'] : p), cookie);
   check('unknown title playlist rejected, nothing written', /error=/.test(r.location) && countStreams() === s0 && countSched() === c0, r.location);

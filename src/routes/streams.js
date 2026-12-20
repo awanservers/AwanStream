@@ -7,12 +7,12 @@ const videoProbe = require('../videoProbe');
 const mediaProbe = require('../mediaProbe');
 const audioManager = require('../audioManager');
 const { parseLocalToUTC } = require('../timezone');
-const { scalar, toIntOrNull, refererPath } = require('../inputUtils');
+const { scalar, parseOptionalId, refererPath } = require('../inputUtils');
 const { toClientStream } = require('../streamKeyMask');
 const { encryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl, redactRtmpCredentials } = require('../rtmpUrl');
 const { parsePlaylistMode, playlistModeName } = require('../playlistMode');
-const { playlistRefError } = require('../playlistTypes');
+const { playlistRefError, postedPlaylistRefs } = require('../playlistTypes');
 
 const youtubeManager = require('../youtubeManager');
 const { tzLabel } = require('../timezone');
@@ -44,25 +44,31 @@ function playlistOfType(req, id, types) {
 }
 
 
-// Rotation groups are not consumed yet (separate phase) and are not
-// stored on the stream, but a posted rotation id must still point at a
-// group of the right type — same rule as schedule create. Silently
-// ignoring a wrong-type (or junk) rotation field would let a
-// mismatched combination look accepted. Empty means "no rotation".
-function rotationRefError(req) {
-  const fields = [
-    ['rotation_title_playlist_id', 'title',
-      'Grup judul rotasi tidak ditemukan atau bukan grup judul'],
-    ['rotation_thumbnail_playlist_id', 'thumbnail',
-      'Grup thumbnail rotasi tidak ditemukan atau bukan grup thumbnail'],
-  ];
-  for (const [field, type, message] of fields) {
-    const raw = scalar(req.body && req.body[field]);
-    if (!raw) continue;
-    const id = toIntOrNull(raw);
-    if (!id || playlistOfType(req, id, [type]) === false) return message;
+// Validate every playlist/rotation field posted with a stream form:
+// filled-but-junk ids (non-numeric, decimal, negative, repeated/array,
+// object) are rejected before any DB write instead of being dropped
+// to null — on edit that drop silently erased the stored group while
+// reporting success. Valid ids must exist, have the right type, and
+// be accessible to this admin. Empty/absent stays allowed (that is
+// how a group is deliberately cleared). Rotation groups are not
+// consumed/stored yet (separate phase) but are validated the same.
+function postedRefs(req) {
+  return postedPlaylistRefs(db, req.body || {}, (id) => (
+    playlistOfType(req, id, ['video', 'muxing', 'title', 'thumbnail']) !== false
+  ));
+}
+
+// Same strict rule for the other id fields on these forms: a filled
+// video_id/audio_id/reuse_stream_id that is not a numeric id must not
+// silently fall back to "no video / no overlay / no reused key".
+// Returns { id } (null when empty) or { error: message }.
+function strictIdField(body, field, label) {
+  const parsed = parseOptionalId(body ? body[field] : undefined);
+  if (parsed.error) {
+    return { error: label + ' tidak valid: harus berupa id angka. '
+      + 'Tidak ada yang disimpan.' };
   }
-  return null;
+  return { id: parsed.id };
 }
 
 
@@ -319,6 +325,20 @@ router.post('/', (req, res) => {
   const startNow = start_now === '1';
   const back = startNow ? '/streams' : (playlist_id ? '/streams/playlist' : '/streams/single');
 
+  // Playlist/rotation (and video/audio/reuse) ids: filled-but-junk is
+  // rejected up front, before any DB write, never dropped to null.
+  const refs = postedRefs(req);
+  if (refs.error) {
+    return res.redirect(back + '?error=' + encodeURIComponent(refs.error));
+  }
+  const videoField = strictIdField(req.body, 'video_id', 'Video');
+  const audioField = strictIdField(req.body, 'audio_id', 'Audio overlay');
+  const reuseField = strictIdField(req.body, 'reuse_stream_id', 'Stream tersimpan');
+  const idFieldError = videoField.error || audioField.error || reuseField.error;
+  if (idFieldError) {
+    return res.redirect(back + '?error=' + encodeURIComponent(idFieldError));
+  }
+
   const safePlatform = (platformS || 'youtube').trim();
   const effectiveRtmpUrl = (rtmpUrlS || (PRESETS[safePlatform] && PRESETS[safePlatform].url) || '').trim();
 
@@ -326,12 +346,9 @@ router.post('/', (req, res) => {
   // saved stream (reuse_stream_id) so the raw key never has to be sent to the
   // browser by the "Muat Dari Stream Tersimpan" loader.
   let effectiveStreamKey = scalar(stream_key);
-  if (!effectiveStreamKey) {
-    const reuseId = toIntOrNull(req.body.reuse_stream_id);
-    if (reuseId) {
-      const saved = db.prepare('SELECT stream_key FROM streams WHERE id=?').get(reuseId);
-      if (saved && saved.stream_key) effectiveStreamKey = saved.stream_key;
-    }
+  if (!effectiveStreamKey && reuseField.id) {
+    const saved = db.prepare('SELECT stream_key FROM streams WHERE id=?').get(reuseField.id);
+    if (saved && saved.stream_key) effectiveStreamKey = saved.stream_key;
   }
 
   if (!nameS || !effectiveRtmpUrl || !effectiveStreamKey) {
@@ -342,8 +359,8 @@ router.post('/', (req, res) => {
   } catch (err) {
     return res.redirect(back + '?error=' + encodeURIComponent(err.message));
   }
-  const vid = Number(video_id) || null;
-  const plid = Number(playlist_id) || null;
+  const vid = videoField.id;
+  const plid = refs.ids.playlist_id;
   if (!vid && !plid) {
     return res.redirect(back + '?error=Select+a+video+or+playlist');
   }
@@ -374,7 +391,7 @@ router.post('/', (req, res) => {
       }
     }
   }
-  const audioId = Number(audio_id) || null;
+  const audioId = audioField.id;
   const vol = parseFloat(audio_volume);
   const safeVol = (Number.isFinite(vol) && vol >= 0 && vol <= 10) ? String(vol) : '0.3';
   const safeMode = (audio_mode === 'replace') ? 'replace' : 'mix';
@@ -382,16 +399,8 @@ router.post('/', (req, res) => {
   if (schedule.error) {
     return res.redirect(back + '?error=' + schedule.error);
   }
-  const titlePlid = Number(title_playlist_id) || null;
-  const thumbPlid = Number(thumbnail_playlist_id) || null;
-  if (playlistOfType(req, titlePlid, ['title']) === false
-      || playlistOfType(req, thumbPlid, ['thumbnail']) === false) {
-    return res.redirect(back + '?error=Playlist+not+found');
-  }
-  const rotationError = rotationRefError(req);
-  if (rotationError) {
-    return res.redirect(back + '?error=' + encodeURIComponent(rotationError));
-  }
+  const titlePlid = refs.ids.title_playlist_id;
+  const thumbPlid = refs.ids.thumbnail_playlist_id;
   const channelName = (scalar(channel_name) || '').trim() || null;
   const streamCategory = (scalar(category) || 'Music').trim() || 'Music';
 
@@ -448,6 +457,12 @@ router.post('/:id/start', async (req, res) => {
   const back = refererPath(req, existing && existing.playlist_id ? '/streams/playlist' : '/streams');
   try {
     if (!existing) return res.redirect(back + '?error=Stream+not+found');
+    // Playlist fields posted with a start are not applied, but a
+    // junk/wrong-type one must not be silently ignored either.
+    const refs = postedRefs(req);
+    if (refs.error) {
+      return res.redirect(back + '?error=' + encodeURIComponent(refs.error));
+    }
     const { stream, video } = await validateStreamForStart(Number(req.params.id));
     startValidatedStream(stream, video);
     res.redirect(back + '?notice=' + encodeURIComponent(`Sesi live "${stream.name}" berhasil dimulai`));
@@ -479,6 +494,12 @@ router.post('/:id/schedule', (req, res) => {
   if (refError) {
     return res.redirect(back + '?error=' + encodeURIComponent(
       refError + '. Perbaiki pilihan playlist stream ini dulu, baru buat jadwal.'));
+  }
+  // Playlist/rotation fields posted here are not applied to the
+  // stream, but junk or wrong-type ones are rejected, not ignored.
+  const refs = postedRefs(req);
+  if (refs.error) {
+    return res.redirect(back + '?error=' + encodeURIComponent(refs.error));
   }
 
   const { start_at, stop_at } = req.body;
@@ -531,6 +552,18 @@ router.post('/:id/edit', (req, res) => {
   const { name, video_id, playlist_id, playlist_mode, title_playlist_id, thumbnail_playlist_id, platform, rtmp_url, stream_key, loop_video,
           re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode } = req.body;
   const nameS = scalar(name); const platformS = scalar(platform); const rtmpUrlS = scalar(rtmp_url);
+  // Junk playlist/rotation ids reject the whole edit before any
+  // write, so the stored groups can never be silently erased.
+  const refs = postedRefs(req);
+  if (refs.error) {
+    return res.redirect(back + '?error=' + encodeURIComponent(refs.error));
+  }
+  const videoField = strictIdField(req.body, 'video_id', 'Video');
+  const audioField = strictIdField(req.body, 'audio_id', 'Audio overlay');
+  const idFieldError = videoField.error || audioField.error;
+  if (idFieldError) {
+    return res.redirect(back + '?error=' + encodeURIComponent(idFieldError));
+  }
   if (!nameS || !rtmpUrlS) {
     return res.redirect(back + '?error=All+fields+are+required');
   }
@@ -550,8 +583,8 @@ router.post('/:id/edit', (req, res) => {
     return res.redirect(back + '?error=' + encodeURIComponent('Mode playlist tidak valid'));
   }
   const nextStreamKey = scalar(stream_key).trim() || stream.stream_key;
-  const vid = Number(video_id) || null;
-  const plid = Number(playlist_id) || null;
+  const vid = videoField.id;
+  const plid = refs.ids.playlist_id;
   if (vid && !db.prepare('SELECT id FROM videos WHERE id=?').get(vid)) {
     return res.redirect(back + '?error=Video+not+found');
   }
@@ -578,20 +611,12 @@ router.post('/:id/edit', (req, res) => {
     // Single-stream edit without a video would null out video_id.
     effectiveVideoId = stream.video_id;
   }
-  const audioId = Number(audio_id) || null;
+  const audioId = audioField.id;
   const vol = parseFloat(audio_volume);
   const safeVol = (Number.isFinite(vol) && vol >= 0 && vol <= 10) ? String(vol) : '0.3';
   const safeMode = (audio_mode === 'replace') ? 'replace' : 'mix';
-  const titlePlid = Number(title_playlist_id) || null;
-  const thumbPlid = Number(thumbnail_playlist_id) || null;
-  if (playlistOfType(req, titlePlid, ['title']) === false
-      || playlistOfType(req, thumbPlid, ['thumbnail']) === false) {
-    return res.redirect(back + '?error=Playlist+not+found');
-  }
-  const rotationError = rotationRefError(req);
-  if (rotationError) {
-    return res.redirect(back + '?error=' + encodeURIComponent(rotationError));
-  }
+  const titlePlid = refs.ids.title_playlist_id;
+  const thumbPlid = refs.ids.thumbnail_playlist_id;
   // Per-stream playlist mode: explicit choice wins, absent field keeps the
   // stream's stored mode, and dropping the playlist clears it.
   const nextShuffle = !plid ? null : (mode ? mode.shuffle : stream.playlist_shuffle);

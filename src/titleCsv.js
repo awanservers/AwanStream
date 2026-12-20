@@ -14,7 +14,8 @@
 // eating a real first title like "Judul Lagu ...".
 //
 // This module is a small proper CSV reader/writer:
-//   - quoted fields may contain the delimiter, newlines and "" escapes;
+//   - quoted fields may contain the delimiter, newlines (CRLF inside
+//     quotes is content and roundtrips verbatim) and "" escapes;
 //   - the delimiter is detected (comma, semicolon or tab) so Excel-ID
 //     semicolon files parse as three columns;
 //   - a header row is recognised only when its cells really are the
@@ -33,9 +34,12 @@ const DESC_HEADERS = new Set(['deskripsi', 'description', 'desc']);
 const TAG_HEADERS = new Set(['tags', 'tag']);
 
 // Parse `text` with one fixed delimiter into rows of cell strings.
-// Quoted cell content is preserved verbatim (CRLF normalised to LF so a
-// description that passed through Excel does not gain \r characters);
-// unquoted cells are trimmed of surrounding spaces.
+// Quoted cell content is preserved verbatim, including CRLF line
+// breaks inside the quotes: export writes a stored description
+// as-is, so normalising CRLF to LF here made export -> import lose
+// the \r of every line break. Only row-ending CRLF (outside quotes)
+// is a row separator. Unquoted cells are trimmed of surrounding
+// spaces.
 function parseDelimited(text, delimiter) {
   const rows = [];
   let row = [];
@@ -69,10 +73,9 @@ function parseDelimited(text, delimiter) {
           inQuotes = false;
           closedQuote = true;
         }
-      } else if (ch === '\r' && text[i + 1] === '\n') {
-        cell += '\n';
-        i++;
       } else {
+        // Verbatim, CRLF included: a quoted field's line breaks are
+        // content, not row endings (see header comment).
         cell += ch;
       }
       continue;

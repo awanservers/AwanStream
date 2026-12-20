@@ -33,6 +33,30 @@ function toIntOrNull(v) {
 }
 
 /**
+ * Strict optional-id parse for fields where a filled-but-invalid value
+ * must be rejected instead of silently dropped to null (dropping a
+ * junk title_playlist_id on edit used to erase the stored group while
+ * reporting success). Empty means "not set": undefined, null, or a
+ * blank string. Anything else must be one positive safe integer,
+ * either as a JSON number or a digit-only string; non-numeric text,
+ * decimals, negatives, zero, booleans, arrays (repeated form fields)
+ * and objects (`field[x]=1`) are all errors, never "first one wins".
+ * Returns { id } on success (id may be null) or { error: true }.
+ */
+function parseOptionalId(v) {
+  if (v === undefined || v === null) return { id: null };
+  if (typeof v === 'number') {
+    return Number.isSafeInteger(v) && v > 0 ? { id: v } : { error: true };
+  }
+  if (typeof v !== 'string') return { error: true };
+  const s = v.trim();
+  if (s === '') return { id: null };
+  if (!/^\d+$/.test(s)) return { error: true };
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n > 0 ? { id: n } : { error: true };
+}
+
+/**
  * Validates and normalizes a redirect target to ensure it is a safe,
  * same-origin relative path (preventing Open Redirect attacks).
  *
@@ -104,5 +128,5 @@ function refererPath(req, fallback = '/') {
   } catch (_) { return fallback; }
 }
 
-module.exports = { scalar, toIntOrNull, safeRedirectPath, refererPath };
+module.exports = { scalar, toIntOrNull, parseOptionalId, safeRedirectPath, refererPath };
 

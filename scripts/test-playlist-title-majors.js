@@ -17,6 +17,13 @@
 //     fields rejected on stream create/edit, malformed CSV quoting
 //     (unclosed quote / junk after closing quote) rejects the whole
 //     import, apostrophe-formula titles roundtrip exactly
+//   - reviewer round 2: junk (non-numeric/decimal/negative/repeated/
+//     array/object) playlist+rotation ids silently dropped to null
+//     on stream create/edit (edit erased the stored group), schedule
+//     create (existing + new stream), schedule edit/duplicate/resume
+//     and POST /streams/:id/schedule; CRLF inside a quoted CSV field
+//     lost on roundtrip; import length limits counted quoted padding
+//     that manual add/edit trims away
 //
 //   node scripts/test-playlist-title-majors.js
 //
@@ -706,6 +713,267 @@ async function main() {
     /notice=/.test(r.location)
     && db.prepare('SELECT name FROM streams WHERE id=?').get(rotStream.id).name
       === 'Rotasi Valid Diganti', r.location);
+
+  console.log('\n[13] Junk playlist/rotation ids rejected on every path, nothing written');
+  const allSchedCount = () => db.prepare('SELECT COUNT(*) c FROM schedules').get().c;
+  const allStreamCount = () => db.prepare('SELECT COUNT(*) c FROM streams').get().c;
+  const streamCreate = (name, extra) => post('/streams', [
+    ['name', name], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['stream_key', 'key-junk-' + name],
+    ...extra,
+  ]);
+  // Stream create: every playlist/rotation field, every junk shape.
+  const junkCreates = [
+    ['Junk Title Abc', [['title_playlist_id', 'abc']]],
+    ['Junk Playlist Xyz', [['playlist_id', 'xyz']]],
+    ['Junk Thumb Decimal', [['thumbnail_playlist_id', '1.5']]],
+    ['Junk Rot Negative', [['rotation_title_playlist_id', '-5']]],
+    ['Junk RotThumb Zero', [['rotation_thumbnail_playlist_id', '0']]],
+    ['Junk Title Repeated', [['title_playlist_id', TITLE], ['title_playlist_id', 'abc']]],
+    ['Junk Playlist Repeated', [['playlist_id', PLV], ['playlist_id', PLV]]],
+    ['Junk Title Object', [['title_playlist_id[x]', '1']]],
+    ['Junk Video Abc', [['video_id', 'abc']]],
+  ];
+  for (const [name, extra] of junkCreates) {
+    // video_id junk replaces the valid one instead of duplicating it
+    const pairs = name === 'Junk Video Abc'
+      ? [['name', name], ['playlist_id', PLV], ['platform', 'custom'],
+         ['rtmp_url', 'rtmp://host.example/live'], ['stream_key', 'key-junk-v'],
+         ['video_id', 'abc']]
+      : null;
+    r = pairs ? await post('/streams', pairs) : await streamCreate(name, extra);
+    check('stream create ' + name + ' rejected, no stream stored',
+      /error=/.test(r.location) && !streamByName(name), r.location);
+  }
+  // (These routes only parse urlencoded bodies, so array/object junk
+  // arrives as repeated fields / field[x]=1, covered above; the
+  // strict parser also rejects JSON array/boolean/decimal shapes if
+  // a JSON parser is ever mounted here.)
+  r = await streamCreate('Grup Terisi OK', [
+    ['title_playlist_id', TITLE], ['thumbnail_playlist_id', THUMB],
+  ]);
+  check('stream create with valid playlist ids accepted',
+    /notice=/.test(r.location) && !!streamByName('Grup Terisi OK')
+    && streamByName('Grup Terisi OK').title_playlist_id === TITLE
+    && streamByName('Grup Terisi OK').thumbnail_playlist_id === THUMB, r.location);
+  // Empty stays allowed (deliberately no group).
+  r = await streamCreate('Grup Kosong OK', [
+    ['title_playlist_id', ''], ['thumbnail_playlist_id', ''],
+    ['rotation_title_playlist_id', ''], ['rotation_thumbnail_playlist_id', '  '],
+  ]);
+  check('stream create with empty playlist fields accepted, groups null',
+    /notice=/.test(r.location) && !!streamByName('Grup Kosong OK')
+    && streamByName('Grup Kosong OK').title_playlist_id === null
+    && streamByName('Grup Kosong OK').thumbnail_playlist_id === null, r.location);
+
+  // Stream edit: junk must not erase the stored group (data loss).
+  const grouped = streamByName('Grup Terisi OK');
+  const groupedEdit = (extra) => post('/streams/' + grouped.id + '/edit', [
+    ['name', 'Nama Diganti Junk'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ...extra,
+  ]);
+  const groupedRow = () => db.prepare('SELECT * FROM streams WHERE id=?').get(grouped.id);
+  for (const [label, extra] of [
+    ['title abc', [['title_playlist_id', 'abc'], ['thumbnail_playlist_id', THUMB]]],
+    ['playlist xyz', [['playlist_id', 'xyz'], ['title_playlist_id', TITLE]]],
+    ['thumbnail repeated valid+junk',
+      [['title_playlist_id', TITLE], ['thumbnail_playlist_id', THUMB],
+       ['thumbnail_playlist_id', 'abc']]],
+    ['rotation object', [['title_playlist_id', TITLE],
+      ['rotation_title_playlist_id[x]', '1']]],
+  ]) {
+    r = await groupedEdit(extra);
+    check('stream edit junk (' + label + ') rejected, stored groups + name intact',
+      /error=/.test(r.location) && groupedRow().name === 'Grup Terisi OK'
+      && groupedRow().title_playlist_id === TITLE
+      && groupedRow().thumbnail_playlist_id === THUMB, r.location);
+  }
+  r = await groupedEdit([['title_playlist_id', ''], ['thumbnail_playlist_id', '']]);
+  check('stream edit with empty groups still clears them deliberately',
+    /notice=/.test(r.location) && groupedRow().title_playlist_id === null
+    && groupedRow().thumbnail_playlist_id === null, r.location);
+
+  // Schedule create, existing-stream branch: posted junk/wrong-type
+  // fields reject even though they would not be applied.
+  let schedBefore = allSchedCount();
+  for (const [label, extra] of [
+    ['title abc', [['title_playlist_id', 'abc']]],
+    ['playlist xyz', [['playlist_id', 'xyz']]],
+    ['rotation wrong type', [['rotation_title_playlist_id', PLV]]],
+    ['rotation repeated valid+junk',
+      [['rotation_title_playlist_id', TITLE], ['rotation_title_playlist_id', 'abc']]],
+    ['thumbnail object', [['thumbnail_playlist_id[x]', '1']]],
+  ]) {
+    r = await post('/schedules', [
+      ['stream_id', VALID], ['schedule_type', 'once'],
+      ['start_at', '2099-02-01T10:00'], ...extra,
+    ]);
+    check('schedule create (existing stream) junk ' + label + ' rejected, no schedule',
+      /error=/.test(r.location) && allSchedCount() === schedBefore, r.location);
+  }
+  // Schedule create, new-stream branch.
+  const streamsBefore = allStreamCount();
+  for (const [label, extra] of [
+    ['title abc', [['title_playlist_id', 'abc']]],
+    ['playlist xyz', [['playlist_id', 'xyz']]],
+    ['thumbnail decimal', [['thumbnail_playlist_id', '1.5']]],
+    ['rotation repeated valid+junk',
+      [['rotation_thumbnail_playlist_id', THUMB],
+       ['rotation_thumbnail_playlist_id', 'xyz']]],
+  ]) {
+    const name = 'Jadwal Junk ' + label;
+    r = await post('/schedules', [
+      ['name', name], ['video_id', V1], ['stream_key', 'key-sched-junk'],
+      ['schedule_type', 'once'], ['start_at', '2099-02-02T10:00'], ...extra,
+    ]);
+    check('schedule create (new stream) junk ' + label + ' rejected, nothing stored',
+      /error=/.test(r.location) && !streamByName(name)
+      && allStreamCount() === streamsBefore && allSchedCount() === schedBefore,
+      r.location);
+  }
+  r = await post('/schedules', [
+    ['stream_id', 'abc'], ['name', 'Jadwal Stream Junk'], ['video_id', V1],
+    ['stream_key', 'key-sched-junk2'], ['schedule_type', 'once'],
+    ['start_at', '2099-02-03T10:00'],
+  ]);
+  check('schedule create junk stream_id rejected (no silent new stream)',
+    /error=/.test(r.location) && !streamByName('Jadwal Stream Junk')
+    && allStreamCount() === streamsBefore && allSchedCount() === schedBefore,
+    r.location);
+
+  // Schedule edit: rotation/playlist junk rejects, timing unchanged.
+  const editSchedId = Number(db.prepare(`
+    INSERT INTO schedules (stream_id, start_at, stop_at, status, schedule_type,
+      daily_time_start, daily_time_stop, mode_duration, paused)
+    VALUES (?, '2099-01-01T03:00:00.000Z', '2099-01-01T05:00:00.000Z',
+      'cancelled', 'daily', '10:00', '12:00', 'fixed', 1)`).run(VALID).lastInsertRowid);
+  const editTiming = [
+    ['schedule_type', 'daily'], ['daily_time_start', '13:00'],
+    ['daily_time_stop', '15:00'], ['mode_duration', 'fixed'],
+  ];
+  for (const [label, extra] of [
+    ['rotation abc', [['rotation_title_playlist_id', 'abc']]],
+    ['rotation wrong type', [['rotation_thumbnail_playlist_id', TITLE]]],
+    ['title xyz', [['title_playlist_id', 'xyz']]],
+    ['playlist repeated', [['playlist_id', PLV], ['playlist_id', 'abc']]],
+  ]) {
+    r = await post('/schedules/' + editSchedId + '/edit', [...editTiming, ...extra]);
+    check('schedule edit junk ' + label + ' rejected, timing unchanged',
+      /error=/.test(r.location)
+      && db.prepare('SELECT daily_time_start FROM schedules WHERE id=?')
+        .get(editSchedId).daily_time_start === '10:00', r.location);
+  }
+  r = await post('/schedules/' + editSchedId + '/edit',
+    [...editTiming, ['rotation_title_playlist_id', TITLE],
+     ['title_playlist_id', TITLE]]);
+  check('schedule edit with valid posted groups accepted',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT daily_time_start FROM schedules WHERE id=?')
+      .get(editSchedId).daily_time_start === '13:00', r.location);
+
+  // POST /streams/:id/schedule + start + duplicate + resume.
+  schedBefore = allSchedCount();
+  r = await post('/streams/' + VALID + '/schedule',
+    [['start_at', '2099-03-01T10:00'], ['title_playlist_id', 'abc']]);
+  check('POST /streams/:id/schedule junk title rejected, no schedule',
+    /error=/.test(r.location) && allSchedCount() === schedBefore, r.location);
+  r = await post('/streams/' + VALID + '/schedule',
+    [['start_at', '2099-03-01T10:00'], ['rotation_title_playlist_id', PLV]]);
+  check('POST /streams/:id/schedule wrong-type rotation rejected, no schedule',
+    /error=/.test(r.location) && allSchedCount() === schedBefore, r.location);
+  r = await post('/streams/' + VALID + '/schedule',
+    [['start_at', '2099-03-01T10:00'], ['title_playlist_id', '']]);
+  check('POST /streams/:id/schedule empty fields accepted',
+    /notice=/.test(r.location) && allSchedCount() === schedBefore + 1, r.location);
+  r = await post('/streams/' + VALID + '/start', [['title_playlist_id', 'abc']]);
+  check('stream start with junk title field rejected, not running',
+    /error=/.test(r.location)
+    && decodeURIComponent(r.location).includes('tidak valid')
+    && db.prepare('SELECT status FROM streams WHERE id=?').get(VALID).status !== 'running',
+    r.location);
+
+  const dupSchedId = Number(db.prepare(`
+    INSERT INTO schedules (stream_id, start_at, stop_at, status, schedule_type, paused)
+    VALUES (?, '2099-04-01T03:00:00.000Z', '2099-04-01T04:00:00.000Z',
+      'pending', 'once', 0)`).run(VALID).lastInsertRowid);
+  const dupStreamsBefore = allStreamCount();
+  schedBefore = allSchedCount();
+  r = await post('/schedules/' + dupSchedId + '/duplicate',
+    [['rotation_title_playlist_id', 'abc']]);
+  check('schedule duplicate junk rotation rejected, no copy',
+    /error=/.test(r.location) && allStreamCount() === dupStreamsBefore
+    && allSchedCount() === schedBefore, r.location);
+  r = await post('/schedules/' + dupSchedId + '/duplicate',
+    [['title_playlist_id', THUMB]]);
+  check('schedule duplicate wrong-type title rejected, no copy',
+    /error=/.test(r.location) && allStreamCount() === dupStreamsBefore
+    && allSchedCount() === schedBefore, r.location);
+  r = await post('/schedules/' + dupSchedId + '/duplicate',
+    [['rotation_title_playlist_id', TITLE]]);
+  check('schedule duplicate with valid posted group accepted (paused copy)',
+    /notice=/.test(r.location) && allStreamCount() === dupStreamsBefore + 1
+    && allSchedCount() === schedBefore + 1, r.location);
+
+  const resumeSchedId = Number(db.prepare(`
+    INSERT INTO schedules (stream_id, start_at, stop_at, status, schedule_type, paused)
+    VALUES (?, '2098-01-01T03:00:00.000Z', '2098-01-01T04:00:00.000Z',
+      'cancelled', 'once', 1)`).run(VALID).lastInsertRowid);
+  r = await post('/schedules/' + resumeSchedId + '/toggle',
+    [['rotation_thumbnail_playlist_id', 'xyz']]);
+  check('schedule resume junk rotation rejected, stays paused',
+    /error=/.test(r.location)
+    && db.prepare('SELECT paused FROM schedules WHERE id=?').get(resumeSchedId).paused === 1,
+    r.location);
+  r = await post('/schedules/' + resumeSchedId + '/toggle',
+    [['rotation_thumbnail_playlist_id', THUMB]]);
+  check('schedule resume with valid posted group accepted',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT paused FROM schedules WHERE id=?').get(resumeSchedId).paused === 0,
+    r.location);
+
+  console.log('\n[14] CSV CRLF inside quoted fields roundtrips verbatim');
+  const crlfRows = [
+    { title: 'Lagu CRLF', description: 'Baris satu\r\nBaris dua\r\nBaris tiga', tags: 'a' },
+    { title: 'Campuran', description: 'LF saja\nlalu CRLF\r\nselesai', tags: '' },
+  ];
+  check('export->import preserves CRLF inside quoted description',
+    eq(parseTitleCsv(formatTitleCsv(crlfRows)).rows, crlfRows),
+    JSON.stringify(parseTitleCsv(formatTitleCsv(crlfRows)).rows));
+  const rawCrlf = parseTitleCsv(
+    '"Lagu","Satu\r\nDua","tag"\r\n"Lain","Desc","t"\r\n');
+  check('row-ending CRLF still separates rows, quoted CRLF is content',
+    rawCrlf.rows.length === 2
+    && rawCrlf.rows[0].description === 'Satu\r\nDua'
+    && rawCrlf.rows[1].title === 'Lain', JSON.stringify(rawCrlf.rows));
+  const semiCrlf = parseTitleCsv(
+    'Judul;Deskripsi;Tags\r\n"Lagu; CRLF";"Satu\r\nDua";tag\r\n');
+  check('semicolon file quoted CRLF preserved',
+    semiCrlf.rows.length === 1
+    && semiCrlf.rows[0].description === 'Satu\r\nDua',
+    JSON.stringify(semiCrlf.rows));
+  const CRLF_GRP = mkPlaylist('Grup CRLF', 'title');
+  r = await importCsv(CRLF_GRP, formatTitleCsv(crlfRows));
+  check('HTTP import stores CRLF description verbatim',
+    /notice=/.test(r.location) && eq(titleRows(CRLF_GRP), crlfRows),
+    JSON.stringify(titleRows(CRLF_GRP)));
+
+  console.log('\n[15] Import length limits measured after trim, like manual add/edit');
+  const PAD = mkPlaylist('Grup Padding', 'title');
+  const padTitle = 'P'.repeat(100);
+  const padDesc = 'd'.repeat(5000);
+  const padTags = 't'.repeat(500);
+  r = await importCsv(PAD, 'Judul,Deskripsi,Tags\n"   ' + padTitle + '   ","  '
+    + padDesc + '  "," ' + padTags + ' "');
+  check('quoted padding past the limit accepted (trimmed first), stored trimmed',
+    /notice=/.test(r.location) && titleRows(PAD).length === 1
+    && titleRows(PAD)[0].title === padTitle
+    && titleRows(PAD)[0].description === padDesc
+    && titleRows(PAD)[0].tags === padTags,
+    r.location + ' rows=' + JSON.stringify(titleRows(PAD).map((x) => [
+      x.title.length, x.description.length, x.tags.length])));
+  r = await importCsv(PAD, 'Judul,Deskripsi,Tags\n"  ' + 'Q'.repeat(101) + '  ",desc,tag');
+  check('101 chars after trim still rejects the whole import',
+    /error=/.test(r.location) && titleRows(PAD).length === 1, r.location);
 }
 
 main().then(() => finish(), (e) => { console.error('TEST CRASH:', e); failed++; finish(); });

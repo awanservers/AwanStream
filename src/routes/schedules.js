@@ -6,12 +6,12 @@ const { schedulesOverlap } = require('../scheduler/overlap');
 const streamManager = require('../streamManager');
 const audioManager = require('../audioManager');
 const youtubeManager = require('../youtubeManager');
-const { scalar, toIntOrNull } = require('../inputUtils');
+const { scalar, parseOptionalId } = require('../inputUtils');
 const { toClientStream } = require('../streamKeyMask');
 const { encryptSecret, decryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl } = require('../rtmpUrl');
 const { parsePlaylistMode } = require('../playlistMode');
-const { playlistRefError } = require('../playlistTypes');
+const { playlistRefError, postedPlaylistRefs } = require('../playlistTypes');
 
 const router = express.Router();
 
@@ -23,6 +23,30 @@ function playlistAccessible(req, id) {
   if (!row) return false;
   const uid = req.session && req.session.userId ? Number(req.session.userId) : null;
   return row.user_id === null || row.user_id === undefined || Number(row.user_id) === uid;
+}
+
+// Validate every playlist/rotation field posted with a schedule
+// form: filled-but-junk ids (non-numeric, decimal, negative, zero,
+// repeated/array, object) are rejected before any DB write instead
+// of being dropped to null/ignored, on every path — create (existing
+// stream or new stream), edit, duplicate, resume. Valid ids must
+// exist, have the right type, and be accessible to this admin.
+// Empty/absent stays allowed.
+function postedRefs(req) {
+  return postedPlaylistRefs(db, req.body || {}, (id) => playlistAccessible(req, id));
+}
+
+// Same strict rule for the other id fields on the create form: a
+// junk stream_id must not silently turn "schedule for existing
+// stream" into "create a brand-new stream", and junk video/audio
+// ids must not silently become "no video / no overlay".
+function strictIdField(body, field, label) {
+  const parsed = parseOptionalId(body ? body[field] : undefined);
+  if (parsed.error) {
+    return { error: label + ' tidak valid: harus berupa id angka. '
+      + 'Tidak ada yang disimpan.' };
+  }
+  return { id: parsed.id };
 }
 
 const PRESETS = {
@@ -308,15 +332,27 @@ router.post('/', (req, res) => {
   // Pola cepat / subset / playlist_mode / playlist_pattern are NOT applied
   // by the scheduler; the UI shows them disabled and they are not read here
   // (creating a schedule must not silently rewrite playlist shuffle/loop).
-  const streamIdInput = toIntOrNull(body.stream_id);
+  // Playlist/rotation ids (and stream/video/audio ids): filled-but-
+  // junk is rejected up front in BOTH branches below, before any DB
+  // write — never dropped to null or ignored. This also covers the
+  // existing-stream branch, where posted playlist fields are not
+  // applied but must not be silently swallowed either.
+  const refs = postedRefs(req);
+  if (refs.error) return fail(encodeURIComponent(refs.error));
+  const streamField = strictIdField(body, 'stream_id', 'Stream');
+  const videoField = strictIdField(body, 'video_id', 'Video');
+  const audioField = strictIdField(body, 'audio_id', 'Audio overlay');
+  const idFieldError = streamField.error || videoField.error || audioField.error;
+  if (idFieldError) return fail(encodeURIComponent(idFieldError));
+  const streamIdInput = streamField.id;
   const sessionName = scalar(body.name);
-  const videoIdInput = toIntOrNull(body.video_id);
-  const playlistIdInput = toIntOrNull(body.playlist_id);
+  const videoIdInput = videoField.id;
+  const playlistIdInput = refs.ids.playlist_id;
   const platformInput = scalar(body.platform);
   const rtmpUrlInput = scalar(body.rtmp_url);
   const streamKeyInput = scalar(body.stream_key);
   const loopVideoInput = scalar(body.loop_video);
-  const audioIdInput = toIntOrNull(body.audio_id);
+  const audioIdInput = audioField.id;
   const audioVolumeInput = parseFloat(scalar(body.audio_volume));
   const videoAudioSource = scalar(body.video_audio_source);
   const audioModeInput = scalar(body.audio_mode);
@@ -331,27 +367,12 @@ router.post('/', (req, res) => {
   // Accordion "Pengaturan Tambahan" → channel_name, category, title_playlist_id, thumbnail_playlist_id
   const channelNameValue = scalar(body.channel_name);
   const categoryValue = scalar(body.category) || 'Music';
-  const titlePlaylistInput = toIntOrNull(body.title_playlist_id);
-  const thumbPlaylistInput = toIntOrNull(body.thumbnail_playlist_id);
-  // Rotation groups are not consumed by the scheduler yet (separate
-  // phase), but a posted rotation id must still point at a group of
-  // the right type: a video playlist posted as rotation title group is
-  // a mismatched combination and is rejected, not silently stored or
-  // ignored.
-  const rotationTitleInput = toIntOrNull(body.rotation_title_playlist_id);
-  const rotationThumbInput = toIntOrNull(body.rotation_thumbnail_playlist_id);
-  if ((scalar(body.rotation_title_playlist_id) && !rotationTitleInput)
-      || (rotationTitleInput &&
-        (!db.prepare("SELECT id FROM playlists WHERE id=? AND type='title'").get(rotationTitleInput)
-          || !playlistAccessible(req, rotationTitleInput)))) {
-    return fail(encodeURIComponent('Grup judul rotasi tidak ditemukan atau bukan grup judul'));
-  }
-  if ((scalar(body.rotation_thumbnail_playlist_id) && !rotationThumbInput)
-      || (rotationThumbInput &&
-        (!db.prepare("SELECT id FROM playlists WHERE id=? AND type='thumbnail'").get(rotationThumbInput)
-          || !playlistAccessible(req, rotationThumbInput)))) {
-    return fail(encodeURIComponent('Grup thumbnail rotasi tidak ditemukan atau bukan grup thumbnail'));
-  }
+  // Title/thumbnail/rotation groups were validated by postedRefs()
+  // above (junk, wrong type, missing, or another admin's group all
+  // reject). Rotation groups are not consumed by the scheduler yet
+  // (separate phase), so they are validated but not stored.
+  const titlePlaylistInput = refs.ids.title_playlist_id;
+  const thumbPlaylistInput = refs.ids.thumbnail_playlist_id;
 
   const effectiveName = sessionName || youtubeTitle || ('Live ' + (channelNameValue || 'Stream'));
   const effectiveKey = streamKeyInput;
@@ -373,14 +394,8 @@ router.post('/', (req, res) => {
         + '. Perbaiki pilihan playlist stream ini dulu, baru buat jadwal.'));
     }
     // Playlist fields posted alongside an existing stream are not
-    // applied, but a mismatched combination must still be rejected
-    // loudly instead of silently ignored.
-    const postedRefError = playlistRefError(db, {
-      playlist_id: playlistIdInput,
-      title_playlist_id: titlePlaylistInput,
-      thumbnail_playlist_id: thumbPlaylistInput,
-    });
-    if (postedRefError) return fail(encodeURIComponent(postedRefError));
+    // applied, but postedRefs() above already rejected any junk or
+    // mismatched combination loudly instead of ignoring it.
     identity = {
       streamId: effectiveStreamId,
       plainKey: decryptSecret(existing.stream_key),
@@ -552,6 +567,11 @@ router.post('/:id/toggle', (req, res) => {
     return fail(resumeRefError
       + '. Perbaiki pilihan playlist stream ini dulu. Jadwal tetap di-pause.');
   }
+  // Playlist/rotation fields posted with a resume are not applied,
+  // but junk/wrong-type ones reject the resume instead of being
+  // ignored. (Pausing above stays always allowed, fields or not.)
+  const refs = postedRefs(req);
+  if (refs.error) return fail(refs.error + ' Jadwal tetap di-pause.');
   const identity = {
     streamId: sch.stream_id,
     plainKey: decryptSecret(stream.stream_key),
@@ -613,6 +633,12 @@ router.post('/:id/edit', (req, res) => {
     return fail(editRefError
       + '. Perbaiki pilihan playlist stream ini dulu, baru edit jadwal.');
   }
+  // Edit only changes timing, but playlist/rotation fields posted
+  // with it must still be valid ids of the right type: junk or a
+  // wrong-type group rejects the edit (timing unchanged) instead of
+  // being silently ignored while reporting success.
+  const refs = postedRefs(req);
+  if (refs.error) return fail(refs.error);
   const tz = appTz();
   const timing = parseScheduleTiming(req.body || {}, tz);
   if (timing.error) return fail(timing.error);
@@ -658,6 +684,10 @@ router.post('/:id/duplicate', (req, res) => {
   // Never propagate a legacy mismatched playlist combination into a copy.
   const dupRefError = playlistRefError(db, stream);
   if (dupRefError) return fail(dupRefError + '. Perbaiki stream asalnya dulu sebelum menduplikasi jadwal.');
+  // Playlist/rotation fields posted with a duplicate are not applied
+  // to the copy, but junk/wrong-type ones reject it, not ignored.
+  const refs = postedRefs(req);
+  if (refs.error) return fail(refs.error);
 
   let dupStartIso = sch.start_at;
   let dupStopIso = sch.stop_at;
