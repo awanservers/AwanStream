@@ -75,6 +75,9 @@ jobs:
       - name: Round 11 regression tests (content-based legacy inference, folder cleanup)
         run: node scripts/test-round11-legacy-content-inference.js
 
+      - name: Round 12 regression tests (no type column at all, split inference failure)
+        run: node scripts/test-round12-no-type-column.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 
