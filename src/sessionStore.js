@@ -77,13 +77,22 @@ function createSessionStore(session, options = {}) {
       const dir = opts.dir || path.join(__dirname, '..', 'db');
       const file = opts.db || 'sessions.db';
       this.db = new Database(path.join(dir, file));
-      try { fs.chmodSync(path.join(dir, file), 0o600); } catch (err) {
-        // Round 18: a silent chmod failure leaves the session DB
-        // with whatever permissions the filesystem gave it.
-        console.error('[session] Gagal membatasi izin file sesi ke '
-          + '0600 (' + (err && err.message ? err.message : String(err))
-          + '); file sesi bisa terbaca pengguna lain di mesin ini '
-          + 'sampai izinnya diperbaiki manual.');
+      // Chmod the file Database actually opened (this.db.name),
+      // not the requested dir/file path: the two can differ
+      // (e.g. tests redirect better-sqlite3 to a temp file), and
+      // chmodding a path that was never created logged a false
+      // failure on fresh checkouts with no db/ directory yet.
+      // In-memory/temporary databases have no file to restrict.
+      const openedFile = this.db.name;
+      if (openedFile && openedFile !== ':memory:') {
+        try { fs.chmodSync(openedFile, 0o600); } catch (err) {
+          // Round 18: a silent chmod failure leaves the session DB
+          // with whatever permissions the filesystem gave it.
+          console.error('[session] Gagal membatasi izin file sesi ke '
+            + '0600 (' + (err && err.message ? err.message : String(err))
+            + '); file sesi bisa terbaca pengguna lain di mesin ini '
+            + 'sampai izinnya diperbaiki manual.');
+        }
       }
       this.db.pragma('journal_mode = WAL');
       // Round 16: namespace detection BEFORE CREATE TABLE /

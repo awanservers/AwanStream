@@ -680,12 +680,27 @@ function scenarioSchedulerDup() {
 }
 
 async function scenarioHealthy() {
+  // Regression (CI fresh checkout, no db/ yet): the session
+  // store must chmod 0600 the file Database actually opened
+  // (here TMP_DB, via the better-sqlite3 redirect), not the
+  // requested db/sessions.db path that was never created —
+  // chmodding the latter logged a false ENOENT failure and
+  // left the real session file unrestricted. Pre-create the
+  // opened file at 0644 so the mode check below cannot pass
+  // by umask or by a leftover db/sessions.db on a dev machine.
+  const seed = seedDb();
+  seed.close();
+  if (process.platform !== 'win32') fs.chmodSync(TMP_DB, 0o644);
   const { db, logs } = await boot();
   check('healthy boot: schema present',
     !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='playlists'").get());
   check('healthy boot: no secret/session/unique/infer failure logs',
     !logs.some((l) => /\[secretBox\]|\[session\]|Unique index penuh|Inferensi tipe|tidak tuntas|TIDAK/.test(l)),
     logs.join(' | '));
+  check('healthy boot: session chmod 0600 on file actually opened',
+    process.platform === 'win32'
+      || (fs.statSync(TMP_DB).mode & 0o777) === 0o600,
+    'mode=' + (fs.statSync(TMP_DB).mode & 0o777).toString(8));
 }
 
 (async () => {
