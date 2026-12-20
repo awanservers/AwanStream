@@ -84,6 +84,9 @@ jobs:
       - name: Round 14 regression tests (generated columns, asset orphans, orphan scale)
         run: node scripts/test-round14-generated-orphan-scale.js
 
+      - name: Round 15 regression tests (all orphan targets, sequence sanitation, bare/view tables)
+        run: node scripts/test-round15-orphan-targets-seq.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

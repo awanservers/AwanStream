@@ -30,6 +30,35 @@ function createSessionStore(session, options = {}) {
         'CREATE TABLE IF NOT EXISTS sessions (' +
           'sid TEXT PRIMARY KEY, expired INTEGER NOT NULL, sess TEXT NOT NULL)'
       );
+      // Round 15: a pre-existing bare sessions table (partial
+      // restore) made CREATE TABLE IF NOT EXISTS a no-op and every
+      // session query threw. Add missing base columns with safe
+      // defaults; a view/virtual sessions object cannot be altered
+      // and is logged clearly instead of crashing boot.
+      try {
+        const cols = this.db.prepare('PRAGMA table_xinfo(sessions)').all()
+          .map((c) => String(c.name).toLowerCase());
+        const base = [
+          ['sid', 'TEXT', 'NULL'],
+          ['expired', 'INTEGER NOT NULL', '0'],
+          ['sess', 'TEXT NOT NULL', "'{}'"],
+        ];
+        for (const [name, type, def] of base) {
+          if (!cols.includes(name)) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN ' + name
+              + ' ' + type + ' DEFAULT ' + def);
+          }
+        }
+        // ON CONFLICT(sid) below needs sid to be a unique key; a
+        // bare table has no such index (multiple NULL sids allowed).
+        this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS '
+          + 'idx_sessions_sid_unique ON sessions (sid)');
+      } catch (err) {
+        console.error('[session] Skema tabel sessions tidak bisa '
+          + 'dilengkapi otomatis (' + (err && err.message
+            ? err.message : String(err)) + '); sesi login bisa gagal '
+          + 'sampai skema sessions dibangun ulang manual.');
+      }
       this.stmtGet = this.db.prepare(
         'SELECT sess FROM sessions WHERE sid = ? AND expired > ?'
       );
