@@ -31,6 +31,14 @@
 //     image_id via Number() ('1e3' added image 1000, arrays first-
 //     wins), ghost reuse_stream_id ignored when a key was typed,
 //     boolean shuffle/loop junk truthy-coerced ('banana'/'false' -> 1)
+//   - reviewer round 4: path id '1e3' deleted/changed row id 1000
+//     on every route family (Number()/SQLite affinity), known form
+//     fields posted but not applied were swallowed (ghost video_id,
+//     shuffle=banana on schedule create/edit/duplicate/resume and
+//     stream create/edit), enum fields were scalar first-wins or
+//     dropped (playlist_mode[x]=acak stored NULL, repeated type),
+//     and ghost ids got success notices (title/thumbnail/item/
+//     stream delete+edit of 99999)
 //
 //   node scripts/test-playlist-title-majors.js
 //
@@ -1395,6 +1403,312 @@ async function main() {
   check('schedule create auto_youtube_event=banana rejected, nothing stored',
     /error=/.test(r.location) && !streamByName('Jadwal AutoYt Banana')
     && allSchedCount() === schedBefore + 1, r.location);
+
+  console.log('\n[21] Path id junk (1e3 etc) never touches row id 1000');
+  // Real rows with id 1000 in every table a junk path could map to.
+  db.prepare("INSERT INTO playlists (id, name, type) VALUES (1000, 'Grup Seribu', 'title')").run();
+  db.prepare("INSERT INTO audio_tracks (id, title, filename, status) VALUES (1000, 'Aud Seribu', 'a1000.mp3', 'uploaded')").run();
+  db.prepare(`INSERT INTO streams (id, name, video_id, platform, rtmp_url,
+      stream_key, loop_video, re_encode, status)
+    VALUES (1000, 'Stream Seribu', ?, 'custom', 'rtmp://host.example/live',
+      'key-seribu', 0, 1, 'idle')`).run(V1);
+  db.prepare(`INSERT INTO schedules (id, stream_id, start_at, stop_at, status,
+      schedule_type, daily_time_start, daily_time_stop, mode_duration, paused)
+    VALUES (1000, 1000, '2099-01-01T03:00:00.000Z', '2099-01-01T05:00:00.000Z',
+      'cancelled', 'daily', '10:00', '12:00', 'fixed', 1)`).run();
+  db.prepare('INSERT INTO playlist_items (id, playlist_id, video_id, position) VALUES (1000, ?, ?, 99)')
+    .run(PLV, V3);
+  db.prepare('INSERT INTO playlist_thumbnail_items (id, playlist_id, image_id, position) VALUES (1000, ?, ?, 99)')
+    .run(THUMB, IMG);
+  db.prepare("INSERT INTO stream_history (id, stream_name) VALUES (1000, 'Hist Seribu')").run();
+  db.prepare("INSERT INTO youtube_templates (id, title) VALUES (1000, 'Template Seribu')").run();
+  db.prepare("INSERT INTO youtube_accounts (id, channel_id, refresh_token) VALUES (1000, 'UC_SERIBU', 'tok')").run();
+  db.prepare("INSERT INTO users (id, username, password_hash) VALUES (1000, 'user1000', 'x')").run();
+  const junkPaths = [
+    '/playlists/1e3/delete', '/playlists/1.5/delete', '/playlists/-5/delete',
+    '/playlists/+5/delete', '/playlists/0x10/delete', '/playlists/%205/delete',
+    '/playlists/5%20/delete', '/playlists/1e3/settings',
+    '/playlists/' + BULK + '/titles/1e3/delete',
+    '/playlists/' + THUMB + '/thumbnails/1e3/delete',
+    '/playlists/' + PLV + '/remove-item/1e3',
+    '/playlists/' + PLV + '/move-up/1e3',
+    '/streams/1e3/delete', '/streams/1e3/stop', '/streams/1e3/schedule',
+    '/streams/1e3/start', '/playlists/1e3/titles', '/playlists/1e3/add-video',
+    '/schedules/1e3/delete', '/schedules/1e3/toggle',
+    '/schedules/1e3/cancel', '/schedules/1e3/duplicate',
+    '/videos/1e3/delete', '/audio/1e3/delete', '/images/1e3/delete',
+    '/history/1e3/delete', '/youtube/templates/1e3/delete',
+    '/youtube/validate/1e3', '/youtube/upload/1e3', '/users/1e3/delete',
+  ];
+  let junkAllError = true;
+  for (const path of junkPaths) {
+    const jr = await post(path, [['name', 'Diubah Junk'], ['title', 'Diubah Junk'],
+      ['start_at', '2099-08-01T10:00']]);
+    if (!/error=/.test(jr.location)) {
+      junkAllError = false;
+      console.log('    junk path not error: ' + path + ' -> ' + jr.status + ' ' + jr.location);
+    }
+  }
+  check('every junk path id (1e3/1.5/-5/+5/0x10/spaces) is an error',
+    junkAllError);
+  r = await post('/playlists/' + BULK + '/titles/1e3/edit',
+    [['title', 'Judul Diubah Junk']]);
+  check('title edit via 1e3 rejected', /error=/.test(r.location), r.location);
+  r = await post('/streams/1e3/edit', [
+    ['name', 'Stream Diubah Junk'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'],
+  ]);
+  check('stream edit via 1e3 rejected', /error=/.test(r.location), r.location);
+  r = await post('/schedules/1e3/edit', [
+    ['schedule_type', 'daily'], ['daily_time_start', '13:00'],
+    ['daily_time_stop', '15:00'], ['mode_duration', 'fixed'],
+  ]);
+  check('schedule edit via 1e3 rejected', /error=/.test(r.location), r.location);
+  r = await post('/youtube/disconnect', [['id', '1e3']]);
+  check('youtube disconnect body id=1e3 rejected', /error=/.test(r.location), r.location);
+  j = await postJson('/playlists/1e3/sync', { video_ids: [V1] });
+  check('playlist sync via 1e3 is 404', j.status === 404, j.text);
+  let g = await get('/playlists/1e3/state.json');
+  check('playlist state.json via 1e3 is 404', g.status === 404, String(g.status));
+  g = await get('/playlists/1e3/titles/export');
+  check('title export via 1e3 is 404 (group 1000 not exported)',
+    g.status === 404, String(g.status));
+  g = await get('/streams/1e3/log');
+  check('stream log via 1e3 is 404', g.status === 404, String(g.status));
+  g = await get('/playlists?type=title&group_id=1e3');
+  check('group_id=1e3 query does not select group 1000',
+    g.status === 200 && !g.text.includes('/playlists/1000/titles/'),
+    String(g.status));
+  const row1000 = (table) => db.prepare('SELECT * FROM ' + table + ' WHERE id=1000').get();
+  check('all id-1000 rows intact and unchanged after junk paths',
+    row1000('playlists').name === 'Grup Seribu'
+    && row1000('streams').name === 'Stream Seribu'
+    && row1000('streams').status === 'idle'
+    && row1000('schedules').paused === 1
+    && row1000('schedules').daily_time_start === '10:00'
+    && !!row1000('videos') && !!row1000('audio_tracks') && !!row1000('images')
+    && !!row1000('playlist_items') && !!row1000('playlist_thumbnail_items')
+    && !!row1000('stream_history') && !!row1000('youtube_templates')
+    && !!row1000('youtube_accounts') && !!row1000('users')
+    && titleRows(BULK).map((x) => x.title).includes('Judul Seribu'));
+  // Valid ids still work: stop, resume, pause, delete.
+  r = await post('/streams/1000/stop', []);
+  check('stop valid stream id still works', /notice=/.test(r.location), r.location);
+  r = await post('/schedules/1000/toggle', []);
+  check('resume valid schedule id still works',
+    /notice=/.test(r.location) && row1000('schedules').paused === 0, r.location);
+  r = await post('/schedules/1000/toggle', [['shuffle', 'banana']]);
+  check('pause with junk fields still allowed (safe action)',
+    /notice=/.test(r.location) && row1000('schedules').paused === 1, r.location);
+  const dispPl = mkPlaylist('PL Sekali Pakai', 'video');
+  r = await post('/playlists/' + dispPl + '/delete', []);
+  check('delete valid playlist id still works',
+    /notice=/.test(r.location) && !db.prepare('SELECT id FROM playlists WHERE id=?').get(dispPl),
+    r.location);
+
+  console.log('\n[22] Posted junk/ghost fields are never swallowed');
+  schedBefore = allSchedCount();
+  const schedExistingJunk = [
+    ['video_id ghost', [['video_id', 99999]]],
+    ['shuffle banana', [['shuffle', 'banana']]],
+    ['loop_playlist banana', [['loop_playlist', 'banana']]],
+    ['loop_video banana', [['loop_video', 'banana']]],
+    ['auto_youtube_event banana', [['auto_youtube_event', 'banana']]],
+    ['reuse_stream_id ghost', [['reuse_stream_id', 99999]]],
+    ['platform banana', [['platform', 'banana']]],
+    ['privacy banana', [['privacy', 'banana']]],
+    ['asset_rotation_mode banana', [['asset_rotation_mode', 'banana']]],
+    ['youtube_category banana', [['youtube_category', 'banana']]],
+    ['is_ai_content banana', [['is_ai_content', 'banana']]],
+    ['playlist_mode banana', [['playlist_mode', 'banana']]],
+    ['playlist_mode object', [['playlist_mode[x]', 'acak']]],
+    ['playlist_mode repeated', [['playlist_mode', 'acak'], ['playlist_mode', 'banana']]],
+    ['schedule_type object', [['schedule_type[x]', 'once']]],
+  ];
+  let day = 1;
+  for (const [label, extra] of schedExistingJunk) {
+    r = await post('/schedules', [
+      ['stream_id', VALID], ['schedule_type', 'once'],
+      ['start_at', '2099-09-' + String(day++).padStart(2, '0') + 'T10:00'],
+      ...extra,
+    ]);
+    check('schedule create (existing) ' + label + ' rejected, nothing stored',
+      /error=/.test(r.location) && allSchedCount() === schedBefore, r.location);
+  }
+  // Schedule edit/duplicate/resume with junk fields not applied.
+  const junkSchedId = Number(db.prepare(`INSERT INTO schedules
+      (stream_id, start_at, stop_at, status, schedule_type,
+       daily_time_start, daily_time_stop, mode_duration, paused)
+    VALUES (?, '2099-01-01T03:00:00.000Z', '2099-01-01T05:00:00.000Z',
+      'cancelled', 'daily', '10:00', '12:00', 'fixed', 1)`).run(1000).lastInsertRowid);
+  const junkEditTiming = [
+    ['schedule_type', 'daily'], ['daily_time_start', '13:00'],
+    ['daily_time_stop', '15:00'], ['mode_duration', 'fixed'],
+  ];
+  for (const [label, extra] of [
+    ['audio_id ghost', [['audio_id', 99999]]],
+    ['video_id ghost', [['video_id', 99999]]],
+    ['loop_video banana', [['loop_video', 'banana']]],
+    ['auto_youtube_event banana', [['auto_youtube_event', 'banana']]],
+    ['shuffle banana', [['shuffle', 'banana']]],
+    ['playlist_mode object', [['playlist_mode[x]', 'acak']]],
+  ]) {
+    r = await post('/schedules/' + junkSchedId + '/edit', [...junkEditTiming, ...extra]);
+    check('schedule edit ' + label + ' rejected, timing unchanged',
+      /error=/.test(r.location)
+      && db.prepare('SELECT daily_time_start FROM schedules WHERE id=?')
+        .get(junkSchedId).daily_time_start === '10:00', r.location);
+  }
+  const junkStreamsBeforeDup = allStreamCount();
+  for (const [label, extra] of [
+    ['audio_id ghost', [['audio_id', 99999]]],
+    ['loop_video banana', [['loop_video', 'banana']]],
+    ['shuffle banana', [['shuffle', 'banana']]],
+  ]) {
+    r = await post('/schedules/' + junkSchedId + '/duplicate', extra);
+    check('schedule duplicate ' + label + ' rejected, no copy',
+      /error=/.test(r.location) && allStreamCount() === junkStreamsBeforeDup,
+      r.location);
+  }
+  for (const [label, extra] of [
+    ['audio_id ghost', [['audio_id', 99999]]],
+    ['loop_video banana', [['loop_video', 'banana']]],
+  ]) {
+    r = await post('/schedules/' + junkSchedId + '/toggle', extra);
+    check('schedule resume ' + label + ' rejected, stays paused',
+      /error=/.test(r.location)
+      && db.prepare('SELECT paused FROM schedules WHERE id=?')
+        .get(junkSchedId).paused === 1, r.location);
+  }
+  r = await post('/schedules/' + junkSchedId + '/toggle', []);
+  check('schedule resume clean still works',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT paused FROM schedules WHERE id=?')
+      .get(junkSchedId).paused === 0, r.location);
+  r = await post('/schedules/' + junkSchedId + '/toggle',
+    [['audio_id', 99999], ['shuffle', 'banana']]);
+  check('schedule pause with junk fields still allowed',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT paused FROM schedules WHERE id=?')
+      .get(junkSchedId).paused === 1, r.location);
+  // Stream create/edit/start junk fields.
+  for (const [label, extra] of [
+    ['shuffle banana', [['shuffle', 'banana']]],
+    ['loop_playlist banana', [['loop_playlist', 'banana']]],
+    ['playlist_mode object', [['playlist_mode[x]', 'acak']]],
+    ['playlist_mode repeated', [['playlist_mode', 'acak'], ['playlist_mode', 'banana']]],
+    ['platform repeated', [['platform', 'custom'], ['platform', 'youtube']]],
+    ['audio_mode banana', [['audio_mode', 'banana']]],
+    ['privacy banana', [['privacy', 'banana']]],
+    ['video_id ghost', [['video_id', 99999]]],
+  ]) {
+    const nm = 'Stream Junk ' + label;
+    r = await post('/streams', [
+      ['name', nm], ['video_id', V1], ['platform', 'custom'],
+      ['rtmp_url', 'rtmp://host.example/live'],
+      ['stream_key', 'key-junk-' + label], ...extra,
+    ]);
+    check('stream create ' + label + ' rejected, no stream',
+      /error=/.test(r.location) && !streamByName(nm), r.location);
+  }
+  r = await post('/streams', [
+    ['name', 'Stream Mode Kosong'], ['playlist_id', PLV],
+    ['playlist_mode', ''], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['stream_key', 'key-mode-kosong'],
+  ]);
+  check('stream create empty playlist_mode keeps default (null mode)',
+    /notice=/.test(r.location)
+    && streamByName('Stream Mode Kosong').playlist_shuffle === null, r.location);
+  for (const [label, extra] of [
+    ['reuse_stream_id ghost', [['reuse_stream_id', 99999]]],
+    ['start_now banana', [['start_now', 'banana']]],
+    ['shuffle banana', [['shuffle', 'banana']]],
+    ['loop_playlist banana', [['loop_playlist', 'banana']]],
+    ['playlist_mode object', [['playlist_mode[x]', 'acak']]],
+  ]) {
+    r = await post('/streams/' + loopStream.id + '/edit', [
+      ['name', 'Nama Diubah Junk'], ['video_id', V1], ['platform', 'custom'],
+      ['rtmp_url', 'rtmp://host.example/live'], ...extra,
+    ]);
+    check('stream edit ' + label + ' rejected, name unchanged',
+      /error=/.test(r.location)
+      && db.prepare('SELECT name FROM streams WHERE id=?')
+        .get(loopStream.id).name === 'Loop False Stream', r.location);
+  }
+  r = await post('/streams/' + loopStream.id + '/start', [['shuffle', 'banana']]);
+  check('stream start shuffle=banana rejected, not running',
+    /error=/.test(r.location)
+    && db.prepare('SELECT status FROM streams WHERE id=?')
+      .get(loopStream.id).status !== 'running', r.location);
+
+  console.log('\n[23] Enum fields: one whitelist value exactly');
+  const plBeforeEnum = plCount();
+  r = await post('/playlists', [['name', 'Tipe Objek'], ['type[x]', 'title']]);
+  check('playlist create type[x]=title rejected, not created as video',
+    /error=/.test(r.location) && !plByName('Tipe Objek')
+    && plCount() === plBeforeEnum, r.location);
+  r = await post('/playlists',
+    [['name', 'Tipe Berulang'], ['type', 'title'], ['type', 'video']]);
+  check('playlist create repeated type rejected, first does not win',
+    /error=/.test(r.location) && !plByName('Tipe Berulang'), r.location);
+  r = await post('/playlists', [['name', 'Tipe Kosong'], ['type', '']]);
+  check('playlist create empty type keeps video default',
+    /notice=/.test(r.location) && plByName('Tipe Kosong').type === 'video',
+    r.location);
+  r = await post('/playlists/' + PLV + '/settings',
+    [['type[x]', 'video'], ['loop_playlist', '1'], ['shuffle', '0']]);
+  check('playlist settings type[x]=video rejected, not ignored',
+    /error=/.test(r.location), r.location);
+  r = await post('/playlists/' + PLV + '/settings',
+    [['type', 'video'], ['type', 'title'], ['loop_playlist', '1'], ['shuffle', '0']]);
+  check('playlist settings repeated type rejected', /error=/.test(r.location),
+    r.location);
+  r = await post('/playlists/' + PLV + '/settings',
+    [['type', 'video'], ['loop_playlist', '1'], ['shuffle', '0']]);
+  check('playlist settings same type repeated still works',
+    /notice=/.test(r.location), r.location);
+  j = await postJson('/playlists/' + PLV + '/edit',
+    { name: 'PL Video', type: { x: 'video' } });
+  check('playlist edit JSON type object rejected', j.status === 400, j.text);
+  r = await post('/schedules/' + junkSchedId + '/edit',
+    [...junkEditTiming.slice(0, 3), ['mode_duration', 'banana']]);
+  check('schedule edit mode_duration=banana rejected',
+    /error=/.test(r.location), r.location);
+
+  console.log('\n[24] Ghost ids get errors, not success notices');
+  r = await post('/playlists/' + BULK + '/titles/99999/edit',
+    [['title', 'Judul Hantu']]);
+  check('edit ghost title is an error', /error=/.test(r.location), r.location);
+  r = await post('/playlists/' + BULK + '/titles/99999/delete', []);
+  check('delete ghost title is an error', /error=/.test(r.location), r.location);
+  r = await post('/playlists/' + THUMB + '/thumbnails/99999/delete', []);
+  check('delete ghost thumbnail is an error', /error=/.test(r.location), r.location);
+  r = await post('/playlists/' + PLV + '/remove-item/99999', []);
+  check('remove ghost item is an error', /error=/.test(r.location), r.location);
+  r = await post('/playlists/' + PLV + '/move-up/99999', []);
+  check('move ghost item is an error', /error=/.test(r.location), r.location);
+  r = await post('/playlists/' + BULK + '/titles/bulk-delete',
+    [['item_ids', '99999']]);
+  check('bulk-delete only ghost ids is an error',
+    /error=/.test(r.location), r.location);
+  r = await post('/streams/99999/delete', []);
+  check('delete ghost stream is an error', /error=/.test(r.location), r.location);
+  r = await post('/streams/99999/stop', []);
+  check('stop ghost stream is an error', /error=/.test(r.location), r.location);
+  g = await get('/streams/99999/log');
+  check('log ghost stream is 404', g.status === 404, String(g.status));
+  r = await post('/playlists/99999/delete', []);
+  check('delete ghost playlist is an error', /error=/.test(r.location), r.location);
+  r = await post('/schedules/99999/delete', []);
+  check('delete ghost schedule is an error', /error=/.test(r.location), r.location);
+  r = await post('/history/99999/delete', []);
+  check('delete ghost history entry is an error', /error=/.test(r.location),
+    r.location);
+  r = await post('/youtube/templates/99999/delete', []);
+  check('delete ghost template is an error', /error=/.test(r.location), r.location);
+  r = await post('/videos/folders/99999/delete-videos', []);
+  check('delete-videos ghost folder is an error', /error=/.test(r.location),
+    r.location);
 
 }
 

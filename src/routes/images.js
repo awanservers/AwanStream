@@ -4,11 +4,13 @@ const fs = require('fs');
 const multer = require('multer');
 const mediaProbe = require('../mediaProbe');
 const diskCheck = require('../diskCheck');
-const { safeRedirectPath } = require('../inputUtils');
+const { safeRedirectPath, parsePathId, guardNumericParams } = require('../inputUtils');
 const assetGuard = require('../assetGuard');
 const { scheduleReprobe, cancelReprobe } = require('../reprobe');
 
 const router = express.Router();
+// Path ids digit-only: /images/1e3/delete must not delete image 1000.
+guardNumericParams(router, ['id'], { back: '/images', label: 'Gambar' });
 const imagesDir = path.join(__dirname, '..', '..', 'public', 'uploads', 'images');
 
 // Ensure image upload directory exists
@@ -176,7 +178,7 @@ function reconcileOnBoot() {
 // ── GET /images ──
 router.get('/', (req, res) => {
   const { db } = require('../db');
-  const folderId = req.query.folder ? Number(req.query.folder) : null;
+  const folderId = parsePathId(req.query.folder);
   const page = Math.max(1, parseInt(req.query.page, 10) || 1);
   const perPage = 25;
   const offset = (page - 1) * perPage;

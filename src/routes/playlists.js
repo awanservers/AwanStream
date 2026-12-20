@@ -51,8 +51,9 @@ const mediaProbe = require('../mediaProbe');
 const { db } = require('../db');
 const {
   safeRedirectPath, refererPath, scalar, parseOptionalId, parseIdList,
-  parseBooleanField,
+  parseBooleanField, parsePathId, guardNumericParams,
 } = require('../inputUtils');
+const { validatePostedFields } = require('../postedFields');
 const { parseTitleCsv, formatTitleCsv, BOM } = require('../titleCsv');
 
 // The only playlist types that exist. Anything else posted to create is
@@ -62,6 +63,25 @@ const { parseTitleCsv, formatTitleCsv, BOM } = require('../titleCsv');
 const PLAYLIST_TYPES = ['video', 'muxing', 'title', 'thumbnail'];
 
 const router = express.Router();
+
+// Path ids are digit-only: /playlists/1e3/delete must not delete
+// playlist 1000 via Number()/SQLite affinity (same for titleId /
+// itemId). Junk ids are "tidak ditemukan" before any handler runs.
+guardNumericParams(router, ['id', 'titleId', 'itemId'], {
+  back: '/playlists',
+  label: (name) => (name === 'titleId' ? 'Judul'
+    : name === 'itemId' ? 'Item playlist' : 'Playlist'),
+});
+
+// Known form fields posted to a playlist path (shuffle/loop
+// booleans, type enum, video/audio/image id references) are
+// validated even where they are not applied, so junk/ghost values
+// are never silently swallowed behind a success notice.
+function postedFieldError(body, skip) {
+  const checked = validatePostedFields(db, body || {},
+    { includeType: true, skip });
+  return checked.error ? checked : null;
+}
 
 function getCurrentUserId(req) {
   return req && req.session && req.session.userId ? Number(req.session.userId) : null;
@@ -238,14 +258,15 @@ router.get('/', (req, res) => {
   let imageFolders = [];
   let allImages = [];
 
-  if (typeFilter === 'title' && req.query.group_id) {
-    const grp = db.prepare("SELECT * FROM playlists WHERE id = ? AND type = ?").get(req.query.group_id, 'title');
+  const groupId = parsePathId(req.query.group_id);
+  if (typeFilter === 'title' && groupId) {
+    const grp = db.prepare("SELECT * FROM playlists WHERE id = ? AND type = ?").get(groupId, 'title');
     if (grp && canAccessPlaylist(grp, req)) {
       selectedGroup = grp;
       titleItems = db.prepare('SELECT * FROM playlist_title_items WHERE playlist_id = ? ORDER BY position ASC, id ASC').all(selectedGroup.id);
     }
-  } else if (typeFilter === 'thumbnail' && req.query.group_id) {
-    const grp = db.prepare("SELECT * FROM playlists WHERE id = ? AND type = ?").get(req.query.group_id, 'thumbnail');
+  } else if (typeFilter === 'thumbnail' && groupId) {
+    const grp = db.prepare("SELECT * FROM playlists WHERE id = ? AND type = ?").get(groupId, 'thumbnail');
     if (grp && canAccessPlaylist(grp, req)) {
       selectedGroup = grp;
       thumbnailItems = db.prepare(`
@@ -326,15 +347,21 @@ router.get('/', (req, res) => {
 
 router.post('/', (req, res) => {
   const name = scalar(req.body.name);
-  const type = scalar(req.body.type) || 'video';
   const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.includes('json'));
+  // Type is an enum: one whitelist value exactly. type[x]=title
+  // (object) or a repeated type (array, valid-first) is an error,
+  // never dropped to the 'video' default / first value.
+  const posted = validatePostedFields(db, req.body, { includeType: true });
+  const type = (posted.enums && posted.enums.type) || 'video';
   const fail = (errMsg, backType) => {
     if (wantsJson) return res.status(400).json({ ok: false, error: errMsg });
     return res.redirect('/playlists?type=' + encodeURIComponent(backType || type)
       + '&error=' + encodeURIComponent(errMsg));
   };
-  if (!PLAYLIST_TYPES.includes(type)) {
-    return fail('Tipe playlist tidak valid. Tipe yang sah: video, muxing, title, thumbnail.', 'video');
+  if (posted.error) {
+    return fail(posted.error.includes('Tipe playlist')
+      ? 'Tipe playlist tidak valid. Tipe yang sah: video, muxing, title, thumbnail.'
+      : posted.error, 'video');
   }
   if (!name) {
     return fail('Nama playlist wajib diisi');
@@ -477,8 +504,12 @@ function handleEditPlaylist(req, res) {
     if (wantsJson) return res.status(400).json({ ok: false, error: errMsg });
     return res.redirect(`/playlists?type=${encodeURIComponent(type)}&error=` + encodeURIComponent(errMsg));
   };
+  // Known fields (type enum, shuffle/loop, id references) strict:
+  // type[x]=... or a repeated type must not be dropped/first-wins.
+  const posted = validatePostedFields(db, req.body, { includeType: true });
+  if (posted.error) return fail(posted.error);
   // Type is fixed at creation; an edit may repeat it, never change it.
-  const postedType = scalar(req.body.type);
+  const postedType = posted.enums.type;
   if (postedType && postedType !== type) {
     return fail(`Tipe playlist tidak bisa diganti (sekarang: ${type}). Buat playlist baru bila perlu tipe lain.`);
   }
@@ -525,8 +556,9 @@ function handleEditPlaylist(req, res) {
   const { loopVal, shuffleVal } = loopShuffle;
 
   const updateTx = db.transaction(() => {
-    db.prepare('UPDATE playlists SET name=?, loop_playlist=?, shuffle=? WHERE id=?')
+    const updated = db.prepare('UPDATE playlists SET name=?, loop_playlist=?, shuffle=? WHERE id=?')
       .run(nextName, loopVal, shuffleVal, id);
+    if (updated.changes === 0) throw new Error('Playlist tidak ditemukan');
 
     // Only a submitted list replaces items; an absent list (name-only
     // edit) leaves the current items untouched.
@@ -547,7 +579,11 @@ function handleEditPlaylist(req, res) {
     }
   });
 
-  updateTx();
+  try {
+    updateTx();
+  } catch (e) {
+    return fail(e.message);
+  }
 
   if (wantsJson) {
     const videoCount = db.prepare(
@@ -576,6 +612,8 @@ router.post('/:id/sync', express.json(), (req, res) => {
   const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body))
     ? req.body : null;
   if (!body) return fail('Data sync tidak valid');
+  const postedSync = validatePostedFields(db, body, { includeType: true });
+  if (postedSync.error) return fail(postedSync.error);
   if (playlist.type !== 'video' && playlist.type !== 'muxing') {
     return fail(playlist.type === 'title'
       ? 'Grup judul tidak bisa di-sync dengan daftar video/audio'
@@ -638,6 +676,10 @@ router.post('/:id/sync', express.json(), (req, res) => {
 });
 
 router.post('/:id/add-video', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) {
+    return res.redirect('/playlists?error=' + encodeURIComponent(fieldErr.error));
+  }
   const playlist = getPlaylistOfType(req, req.params.id, ['video', 'muxing']);
   if (!playlist) {
     return res.redirect('/playlists?error=' + encodeURIComponent(
@@ -665,6 +707,8 @@ router.post('/:id/add-video', (req, res) => {
 });
 
 router.post('/:id/move-up/:itemId', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) return res.redirect('/playlists?error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   const itemId = Number(req.params.itemId);
   const playlist = getPlaylistOfType(req, playlistId, ['video', 'muxing']);
@@ -673,6 +717,9 @@ router.post('/:id/move-up/:itemId', (req, res) => {
   }
   const items = db.prepare('SELECT id, position FROM playlist_items WHERE playlist_id=? ORDER BY position ASC, id ASC').all(playlistId);
   const idx = items.findIndex(i => i.id === itemId);
+  if (idx < 0) {
+    return res.redirect(`/playlists/${playlistId}?error=` + encodeURIComponent('Item playlist tidak ditemukan'));
+  }
   if (idx > 0) {
     const swapTx = db.transaction(() => {
       const temp = items[idx - 1];
@@ -687,6 +734,8 @@ router.post('/:id/move-up/:itemId', (req, res) => {
 });
 
 router.post('/:id/move-down/:itemId', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) return res.redirect('/playlists?error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   const itemId = Number(req.params.itemId);
   const playlist = getPlaylistOfType(req, playlistId, ['video', 'muxing']);
@@ -695,7 +744,10 @@ router.post('/:id/move-down/:itemId', (req, res) => {
   }
   const items = db.prepare('SELECT id, position FROM playlist_items WHERE playlist_id=? ORDER BY position ASC, id ASC').all(playlistId);
   const idx = items.findIndex(i => i.id === itemId);
-  if (idx >= 0 && idx < items.length - 1) {
+  if (idx < 0) {
+    return res.redirect(`/playlists/${playlistId}?error=` + encodeURIComponent('Item playlist tidak ditemukan'));
+  }
+  if (idx < items.length - 1) {
     const swapTx = db.transaction(() => {
       const temp = items[idx + 1];
       items[idx + 1] = items[idx];
@@ -717,8 +769,12 @@ router.post('/:id/settings', (req, res) => {
   const back0 = refererPath(req, '/playlists');
   const failSettings = (errMsg) => res.redirect(
     back0 + (back0.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(errMsg));
-  // Type is fixed at creation; settings may repeat it, never change it.
-  const postedType = scalar(req.body.type);
+  const posted = validatePostedFields(db, req.body, { includeType: true });
+  if (posted.error) return failSettings(posted.error);
+  // Type is fixed at creation; settings may repeat it, never change
+  // it. type[x]=video / repeated type is an enum error above, not
+  // silently ignored behind a success notice.
+  const postedType = posted.enums.type;
   if (postedType && postedType !== playlist.type) {
     return failSettings(`Tipe playlist tidak bisa diganti (sekarang: ${playlist.type}). Buat playlist baru bila perlu tipe lain.`);
   }
@@ -733,12 +789,15 @@ router.post('/:id/settings', (req, res) => {
   const sets = Object.keys(updates).map(k => `${k}=?`).join(', ');
   const vals = Object.values(updates);
   vals.push(id);
-  db.prepare(`UPDATE playlists SET ${sets} WHERE id=?`).run(...vals);
+  const updated = db.prepare(`UPDATE playlists SET ${sets} WHERE id=?`).run(...vals);
+  if (updated.changes === 0) return failSettings('Playlist tidak ditemukan');
   const back = refererPath(req, '/playlists');
   res.redirect(back.includes('?') ? back + '&notice=Settings+saved' : back + '?notice=Settings+saved');
 });
 
 router.post('/:id/remove-item/:itemId', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) return res.redirect('/playlists?error=' + encodeURIComponent(fieldErr.error));
   const playlist = getPlaylistOfType(req, req.params.id, ['video', 'muxing']);
   if (!playlist) {
     return res.redirect('/playlists?error=Playlist+not+found');
@@ -753,19 +812,29 @@ router.post('/:id/remove-item/:itemId', (req, res) => {
         'Playlist muxing harus berisi minimal 1 video visual. Tambahkan video lain dulu sebelum menghapus ini.'));
     }
   }
-  db.prepare('DELETE FROM playlist_items WHERE id=? AND playlist_id=?')
+  const removed = db.prepare('DELETE FROM playlist_items WHERE id=? AND playlist_id=?')
     .run(req.params.itemId, playlist.id);
+  if (removed.changes === 0) {
+    return res.redirect(`/playlists/${playlist.id}?error=` + encodeURIComponent('Item playlist tidak ditemukan'));
+  }
   res.redirect(`/playlists/${playlist.id}?notice=Video+removed`);
 });
 
 router.post('/:id/delete', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: fieldErr.error });
+    }
+    return res.redirect('/playlists?error=' + encodeURIComponent(fieldErr.error));
+  }
   const id = Number(req.params.id);
   const playlist = db.prepare('SELECT * FROM playlists WHERE id=?').get(id);
   if (!playlist || !canAccessPlaylist(playlist, req)) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
       return res.status(404).json({ ok: false, error: 'Playlist tidak ditemukan' });
     }
-    return res.redirect('/playlists');
+    return res.redirect('/playlists?error=' + encodeURIComponent('Playlist tidak ditemukan'));
   }
   const type = playlist.type || 'video';
 
@@ -787,10 +856,18 @@ router.post('/:id/delete', (req, res) => {
     db.prepare('DELETE FROM playlist_title_items WHERE playlist_id=?').run(targetId);
     db.prepare('DELETE FROM playlist_thumbnail_items WHERE playlist_id=?').run(targetId);
     db.prepare('DELETE FROM playlist_audio_items WHERE playlist_id=?').run(targetId);
-    db.prepare('DELETE FROM playlists WHERE id=?').run(targetId);
+    const deleted = db.prepare('DELETE FROM playlists WHERE id=?').run(targetId);
+    if (deleted.changes === 0) throw new Error('Playlist tidak ditemukan');
   });
-  deleteTx(id);
-  
+  try {
+    deleteTx(id);
+  } catch (e) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(404).json({ ok: false, error: e.message });
+    }
+    return res.redirect(`/playlists?type=${encodeURIComponent(type)}&error=` + encodeURIComponent(e.message));
+  }
+
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
     return res.json({ ok: true });
   }
@@ -801,6 +878,8 @@ router.post('/:id/delete', (req, res) => {
 
 // ── Title Playlist Endpoints ──
 router.post('/:id/titles', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) return res.redirect('/playlists?type=title&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['title'])) {
     return res.redirect('/playlists?type=title&error=' + encodeURIComponent(
@@ -831,6 +910,8 @@ router.post('/:id/titles', (req, res) => {
 });
 
 router.post('/:id/titles/:titleId/edit', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) return res.redirect('/playlists?type=title&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['title'])) {
     return res.redirect('/playlists?type=title&error=' + encodeURIComponent(
@@ -851,16 +932,26 @@ router.post('/:id/titles/:titleId/edit', (req, res) => {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(
       'Judul "' + title + '" sudah ada di grup ini, perubahan tidak disimpan'));
   }
-  db.prepare(`
+  const updated = db.prepare(`
     UPDATE playlist_title_items
     SET title=?, description=?, tags=?
     WHERE id=? AND playlist_id=?
   `).run(title, description, tags, titleId, playlistId);
+  if (updated.changes === 0) {
+    return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent('Judul tidak ditemukan'));
+  }
 
   res.redirect('/playlists?type=title&group_id=' + playlistId + '&notice=' + encodeURIComponent('Judul berhasil diperbarui'));
 });
 
 router.post('/:id/titles/:titleId/delete', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: fieldErr.error });
+    }
+    return res.redirect('/playlists?type=title&error=' + encodeURIComponent(fieldErr.error));
+  }
   const playlistId = Number(req.params.id);
   const titleId = Number(req.params.titleId);
   if (!getPlaylistOfType(req, playlistId, ['title'])) {
@@ -869,7 +960,13 @@ router.post('/:id/titles/:titleId/delete', (req, res) => {
     }
     return res.redirect('/playlists?type=title&error=Playlist+not+found');
   }
-  db.prepare('DELETE FROM playlist_title_items WHERE id=? AND playlist_id=?').run(titleId, playlistId);
+  const deleted = db.prepare('DELETE FROM playlist_title_items WHERE id=? AND playlist_id=?').run(titleId, playlistId);
+  if (deleted.changes === 0) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(404).json({ ok: false, error: 'Judul tidak ditemukan' });
+    }
+    return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent('Judul tidak ditemukan'));
+  }
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
     return res.json({ ok: true });
   }
@@ -882,6 +979,8 @@ router.post('/:id/titles/:titleId/delete', (req, res) => {
 // notice claimed more deletions than happened — and '1e3' really
 // deleted title id 1000. The notice counts actual deleted rows.
 router.post('/:id/titles/bulk-delete', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) return res.redirect('/playlists?type=title&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['title'])) {
     return res.redirect('/playlists?type=title&error=Playlist+not+found');
@@ -900,6 +999,9 @@ router.post('/:id/titles/bulk-delete', (req, res) => {
   const result = db.prepare(
     `DELETE FROM playlist_title_items WHERE playlist_id=? AND id IN (${placeholders})`
   ).run(playlistId, ...parsed.ids);
+  if (result.changes === 0) {
+    return res.redirect(back + '&error=' + encodeURIComponent('Judul tidak ditemukan. Tidak ada judul yang dihapus.'));
+  }
   res.redirect(back + '&notice=' + encodeURIComponent(result.changes + ' judul berhasil dihapus'));
 });
 
@@ -918,6 +1020,10 @@ router.post('/:id/titles/import', (req, res) => {
   upload.single('file')(req, res, (uploadErr) => {
   if (uploadErr) {
     return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(uploadErr.message || 'Gagal mengupload file'));
+  }
+  const importFieldErr = postedFieldError(req.body);
+  if (importFieldErr) {
+    return res.redirect('/playlists?type=title&group_id=' + playlistId + '&error=' + encodeURIComponent(importFieldErr.error));
   }
   let textData = '';
   if (req.file && req.file.buffer) {
@@ -1016,6 +1122,8 @@ router.get('/:id/titles/export', (req, res) => {
 
 // ── Thumbnail Playlist Endpoints ──
 router.post('/:id/thumbnails/pull-folder', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['thumbnail'])) {
     return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(
@@ -1045,6 +1153,9 @@ router.post('/:id/thumbnails/pull-folder', (req, res) => {
 });
 
 router.post('/:id/thumbnails/pull-file', (req, res) => {
+  // image_id is validated below with the file-on-server check.
+  const fieldErr = postedFieldError(req.body, ['image_id']);
+  if (fieldErr) return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['thumbnail'])) {
     return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(
@@ -1070,6 +1181,8 @@ router.post('/:id/thumbnails/pull-file', (req, res) => {
 });
 
 router.post('/:id/thumbnails/upload', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(fieldErr.error));
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['thumbnail'])) {
     return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(
@@ -1123,6 +1236,13 @@ router.post('/:id/thumbnails/upload', (req, res) => {
 });
 
 router.post('/:id/thumbnails/:itemId/delete', (req, res) => {
+  const fieldErr = postedFieldError(req.body);
+  if (fieldErr) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: fieldErr.error });
+    }
+    return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(fieldErr.error));
+  }
   const playlistId = Number(req.params.id);
   const itemId = Number(req.params.itemId);
   if (!getPlaylistOfType(req, playlistId, ['thumbnail'])) {
@@ -1131,7 +1251,13 @@ router.post('/:id/thumbnails/:itemId/delete', (req, res) => {
     }
     return res.redirect('/playlists?type=thumbnail&error=Playlist+not+found');
   }
-  db.prepare('DELETE FROM playlist_thumbnail_items WHERE id=? AND playlist_id=?').run(itemId, playlistId);
+  const deleted = db.prepare('DELETE FROM playlist_thumbnail_items WHERE id=? AND playlist_id=?').run(itemId, playlistId);
+  if (deleted.changes === 0) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(404).json({ ok: false, error: 'Thumbnail tidak ditemukan' });
+    }
+    return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('Thumbnail tidak ditemukan'));
+  }
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
     return res.json({ ok: true });
   }

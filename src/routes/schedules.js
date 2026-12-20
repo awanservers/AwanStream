@@ -6,7 +6,10 @@ const { schedulesOverlap } = require('../scheduler/overlap');
 const streamManager = require('../streamManager');
 const audioManager = require('../audioManager');
 const youtubeManager = require('../youtubeManager');
-const { scalar, parseOptionalId, parseBooleanField } = require('../inputUtils');
+const {
+  scalar, parseOptionalId, parseBooleanField, parseEnumField, guardNumericParams,
+} = require('../inputUtils');
+const { validatePostedFields } = require('../postedFields');
 const { toClientStream } = require('../streamKeyMask');
 const { encryptSecret, decryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl } = require('../rtmpUrl');
@@ -14,6 +17,14 @@ const { parsePlaylistMode } = require('../playlistMode');
 const { playlistRefError, postedPlaylistRefs } = require('../playlistTypes');
 
 const router = express.Router();
+
+// Path ids are digit-only: /schedules/1e3/delete must not delete
+// schedule 1000 via SQLite affinity on a raw string bind. Junk ids
+// are "tidak ditemukan" before any handler runs.
+guardNumericParams(router, ['id'], {
+  back: '/schedules',
+  label: 'Jadwal',
+});
 
 // Playlist ownership: a playlist owned by another admin must not be
 // attachable to this admin's stream/schedule (legacy NULL owner = shared).
@@ -83,16 +94,19 @@ const PRESETS = {
 function appTz() { return safeTz(process.env.TZ); }
 
 function parseScheduleTiming(body, tz, now = new Date()) {
-  const sTypeRaw = scalar(body.schedule_type);
-  if (sTypeRaw && !['once', 'daily', 'days'].includes(sTypeRaw)) {
+  // Enums are one whitelist value exactly: schedule_type[x]=once
+  // or a repeated schedule_type is an error, never dropped to the
+  // 'daily' default / first value.
+  const sTypeField = parseEnumField(body.schedule_type, ['once', 'daily', 'days']);
+  if (sTypeField.error) {
     return { error: 'Tipe jadwal tidak valid' };
   }
-  const sType = sTypeRaw || 'daily';
-  const modeRaw = scalar(body.mode_duration);
-  if (modeRaw && !['fixed', 'duration'].includes(modeRaw)) {
+  const sType = sTypeField.value || 'daily';
+  const modeField = parseEnumField(body.mode_duration, ['fixed', 'duration']);
+  if (modeField.error) {
     return { error: 'Mode durasi tidak valid' };
   }
-  const modeDuration = modeRaw === 'duration' ? 'duration' : 'fixed';
+  const modeDuration = modeField.value === 'duration' ? 'duration' : 'fixed';
   const isoDate = (v) => { const x = scalar(v); return x ? (isRealYmd(x) ? x : undefined) : null; };
 
   if (sType === 'once') {
@@ -356,6 +370,13 @@ router.post('/', (req, res) => {
   // write — never dropped to null or ignored. This also covers the
   // existing-stream branch, where posted playlist fields are not
   // applied but must not be silently swallowed either.
+  // Every known field strict in BOTH branches: ghost video/audio/
+  // reuse ids and junk booleans/enums (shuffle, loop_playlist,
+  // playlist_mode, platform, privacy, asset_rotation_mode, ...)
+  // posted alongside an existing stream are rejected, not
+  // swallowed behind a success notice.
+  const posted = validatePostedFields(db, body);
+  if (posted.error) return fail(encodeURIComponent(posted.error));
   const refs = postedRefs(req);
   if (refs.error) return fail(encodeURIComponent(refs.error));
   const streamField = strictIdField(body, 'stream_id', 'Stream');
@@ -367,7 +388,7 @@ router.post('/', (req, res) => {
   const sessionName = scalar(body.name);
   const videoIdInput = videoField.id;
   const playlistIdInput = refs.ids.playlist_id;
-  const platformInput = scalar(body.platform);
+  const platformInput = posted.enums.platform || '';
   const rtmpUrlInput = scalar(body.rtmp_url);
   const streamKeyInput = scalar(body.stream_key);
   const loopField = parseBooleanField(body.loop_video);
@@ -378,9 +399,9 @@ router.post('/', (req, res) => {
   const loopVideoInput = loopField.value === 1;
   const audioIdInput = audioField.id;
   const audioVolumeInput = parseFloat(scalar(body.audio_volume));
-  const videoAudioSource = scalar(body.video_audio_source);
-  const audioModeInput = scalar(body.audio_mode);
-  const playlistMode = scalar(body.playlist_mode);
+  const videoAudioSource = posted.enums.video_audio_source || '';
+  const audioModeInput = posted.enums.audio_mode || '';
+  const playlistMode = posted.enums.playlist_mode;
   const youtubeTitle = scalar(body.youtube_title);
 
   const autoYtField = parseBooleanField(body.auto_youtube_event);
@@ -604,6 +625,8 @@ router.post('/:id/toggle', (req, res) => {
   // Playlist/rotation fields posted with a resume are not applied,
   // but junk/wrong-type ones reject the resume instead of being
   // ignored. (Pausing above stays always allowed, fields or not.)
+  const posted = validatePostedFields(db, req.body);
+  if (posted.error) return fail(posted.error + ' Jadwal tetap di-pause.');
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error + ' Jadwal tetap di-pause.');
   const resumeAudioError = audioRefError(stream.audio_id,
@@ -674,6 +697,8 @@ router.post('/:id/edit', (req, res) => {
   // with it must still be valid ids of the right type: junk or a
   // wrong-type group rejects the edit (timing unchanged) instead of
   // being silently ignored while reporting success.
+  const posted = validatePostedFields(db, req.body);
+  if (posted.error) return fail(posted.error);
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error);
   const editAudioError = audioRefError(stream.audio_id,
@@ -694,7 +719,7 @@ router.post('/:id/edit', (req, res) => {
     if (conflict) return fail(conflictMessage(conflict));
   }
 
-  db.prepare(`
+  const updated = db.prepare(`
     UPDATE schedules
     SET start_at=?, stop_at=?, schedule_type=?, daily_time_start=?, daily_time_stop=?,
         mode_duration=?, duration_hours=?, repeat_days=?, date_range_start=?,
@@ -707,6 +732,7 @@ router.post('/:id/edit', (req, res) => {
     sch.paused ? 'cancelled' : 'pending',
     req.params.id,
   );
+  if (updated.changes === 0) return fail('Jadwal tidak ditemukan');
   res.redirect('/schedules?notice=' + encodeURIComponent('Jadwal berhasil diubah'));
 });
 
@@ -726,6 +752,8 @@ router.post('/:id/duplicate', (req, res) => {
   if (dupRefError) return fail(dupRefError + '. Perbaiki stream asalnya dulu sebelum menduplikasi jadwal.');
   // Playlist/rotation fields posted with a duplicate are not applied
   // to the copy, but junk/wrong-type ones reject it, not ignored.
+  const posted = validatePostedFields(db, req.body);
+  if (posted.error) return fail(posted.error);
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error);
   const dupAudioError = audioRefError(stream.audio_id,
@@ -826,12 +854,19 @@ router.post('/:id/cancel', (req, res) => {
 });
 
 router.post('/:id/delete', (req, res) => {
+  const posted = validatePostedFields(db, req.body);
+  if (posted.error) {
+    return res.redirect('/schedules?error=' + encodeURIComponent(posted.error));
+  }
   const sch = db.prepare('SELECT * FROM schedules WHERE id=?').get(req.params.id);
   if (!sch) return res.redirect('/schedules?error=Jadwal+tidak+ditemukan');
   // Deleting a LIVE schedule stops the stream first; previously the row
   // vanished and RTMP kept pushing with nothing left to stop it.
   const stopped = stopStreamIfScheduleLive(sch);
-  db.prepare('DELETE FROM schedules WHERE id=?').run(req.params.id);
+  const deleted = db.prepare('DELETE FROM schedules WHERE id=?').run(req.params.id);
+  if (deleted.changes === 0) {
+    return res.redirect('/schedules?error=Jadwal+tidak+ditemukan');
+  }
   res.redirect('/schedules?notice=' + encodeURIComponent(
     stopped ? 'Jadwal dihapus dan stream yang sedang live dihentikan' : 'Jadwal berhasil dihapus'));
 });

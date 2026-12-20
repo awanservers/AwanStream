@@ -10,11 +10,16 @@ const chunkUpload = require('../chunkUpload');
 const youtubeManager = require('../youtubeManager');
 const youtubeUploader = require('../youtubeUploader');
 const diskCheck = require('../diskCheck');
-const { safeRedirectPath } = require('../inputUtils');
+const { safeRedirectPath, parsePathId, guardNumericParams } = require('../inputUtils');
 const { annotateUsage } = require('../usageCounts');
 const assetGuard = require('../assetGuard');
 
 const router = express.Router();
+// Path ids digit-only: /videos/1e3/delete must not delete video
+// 1000 via Number()/SQLite affinity (chunkIndex is 0-based).
+guardNumericParams(router, ['id', 'chunkIndex'], {
+  back: '/videos', label: 'Video', allowZero: ['chunkIndex'],
+});
 // Express 4 does not catch async handler rejections: a DB throw
 // would hang the request instead of reaching the 500 error handler.
 const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -45,7 +50,7 @@ router.get('/', asyncHandler(async (req, res) => {
   // per-channel API timeout. Modal shows last known validation state;
   // the upload action itself re-validates the chosen channel, and the
   // YouTube page / its explicit button refresh validation.
-  const folderId = req.query.folder ? Number(req.query.folder) : null;
+  const folderId = parsePathId(req.query.folder);
   const page = Math.max(1, Number(req.query.page) || 1);
   const perPage = 20;
   const offset = (page - 1) * perPage;
@@ -468,6 +473,8 @@ router.post('/folders/:id/delete', (req, res) => {
 // Bulk: delete all videos in a folder.
 router.post('/folders/:id/delete-videos', (req, res) => {
   const folderId = Number(req.params.id);
+  const folder = db.prepare('SELECT id FROM folders WHERE id=?').get(folderId);
+  if (!folder) return res.redirect('/videos?error=Folder+not+found');
   const videos = db.prepare('SELECT * FROM videos WHERE folder_id=?').all(folderId);
   let deleted = 0;
   let skipped = 0;

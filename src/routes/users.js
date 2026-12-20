@@ -4,8 +4,11 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { db } = require('../db');
 const { audit } = require('../audit');
+const { guardNumericParams } = require('../inputUtils');
 
 const router = express.Router();
+// Path ids digit-only: /users/1e3/delete must not target user 1000.
+guardNumericParams(router, ['id'], { back: '/users', label: 'User' });
 
 function validateUsername(name) {
   if (!name || name.length < 3) return 'Username minimal 3 karakter.';

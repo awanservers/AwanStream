@@ -7,7 +7,10 @@ const videoProbe = require('../videoProbe');
 const mediaProbe = require('../mediaProbe');
 const audioManager = require('../audioManager');
 const { parseLocalToUTC } = require('../timezone');
-const { scalar, parseOptionalId, parseBooleanField, refererPath } = require('../inputUtils');
+const {
+  scalar, parseOptionalId, parseBooleanField, refererPath, guardNumericParams,
+} = require('../inputUtils');
+const { validatePostedFields } = require('../postedFields');
 const { toClientStream } = require('../streamKeyMask');
 const { encryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl, redactRtmpCredentials } = require('../rtmpUrl');
@@ -17,6 +20,14 @@ const { playlistRefError, postedPlaylistRefs } = require('../playlistTypes');
 const youtubeManager = require('../youtubeManager');
 const { tzLabel } = require('../timezone');
 const router = express.Router();
+
+// Path ids are digit-only: /streams/1e3/delete must not delete
+// stream 1000 via Number()/SQLite affinity. Junk ids are
+// "tidak ditemukan" before any handler runs.
+guardNumericParams(router, ['id'], {
+  back: (req) => refererPath(req, '/streams/single'),
+  label: 'Stream',
+});
 const uploadDir = path.join(__dirname, '..', '..', 'public', 'uploads');
 
 const PRESETS = {
@@ -358,7 +369,13 @@ router.post('/', (req, res) => {
           re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode, start_now } = req.body;
   // Repeated field names arrive as arrays; normalise strings to scalars
   // so .trim() below can never 500 on a duplicated form field.
-  const nameS = scalar(name); const platformS = scalar(platform); const rtmpUrlS = scalar(rtmp_url);
+  const nameS = scalar(name); const rtmpUrlS = scalar(rtmp_url);
+  // Every known field strict (ghost video/audio/reuse ids, shuffle/
+  // loop_playlist/start_now booleans, playlist_mode/platform/
+  // audio_mode/preset enums): junk is rejected, never first-wins
+  // or dropped behind a success notice.
+  const posted = validatePostedFields(db, req.body);
+  const platformS = (posted.enums && posted.enums.platform) || '';
   const startNowField = boolField(req.body, 'start_now', 'Pilihan mulai sekarang');
   const loopField = boolField(req.body, 'loop_video', 'Pilihan loop video');
   const reEncodeField = boolField(req.body, 're_encode', 'Pilihan re-encode');
@@ -367,6 +384,9 @@ router.post('/', (req, res) => {
   const back = startNow ? '/streams' : (playlist_id ? '/streams/playlist' : '/streams/single');
   if (boolError) {
     return res.redirect(back + '?error=' + encodeURIComponent(boolError));
+  }
+  if (posted.error) {
+    return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
   }
 
   // Playlist/rotation (and video/audio/reuse) ids: filled-but-junk is
@@ -420,7 +440,7 @@ router.post('/', (req, res) => {
   }
   // All validation happens before any DB write, and the playlist mode is
   // stored on the new stream row — the shared playlist is never mutated.
-  const mode = parsePlaylistMode(scalar(playlist_mode));
+  const mode = parsePlaylistMode(posted.enums.playlist_mode);
   if (mode === undefined) {
     return res.redirect(back + '?error=' + encodeURIComponent('Mode playlist tidak valid'));
   }
@@ -449,7 +469,8 @@ router.post('/', (req, res) => {
   }
   const vol = parseFloat(audio_volume);
   const safeVol = (Number.isFinite(vol) && vol >= 0 && vol <= 10) ? String(vol) : '0.3';
-  const safeMode = (audio_mode === 'replace') ? 'replace' : 'mix';
+  const safeMode = posted.enums.audio_mode === 'replace' ? 'replace'
+    : posted.enums.audio_mode === 'keep' ? 'keep' : 'mix';
   const schedule = parseScheduleInput(req.body);
   if (schedule.error) {
     return res.redirect(back + '?error=' + schedule.error);
@@ -480,7 +501,7 @@ router.post('/', (req, res) => {
     reEncodeField.value === 1 ? 1 : 0,
     /^\d{3,6}[kM]$/.test((scalar(video_bitrate) || '').trim()) ? scalar(video_bitrate).trim() : '4500k',
     Math.max(1, Math.min(10, Number(keyframe_interval) || 2)),
-    ['ultrafast','superfast','veryfast','faster','fast','medium','slow'].includes((scalar(preset) || '').trim()) ? scalar(preset).trim() : 'veryfast',
+    posted.enums.preset || 'veryfast',
     audioId,
     safeVol,
     safeMode,
@@ -512,8 +533,13 @@ router.post('/:id/start', async (req, res) => {
   const back = refererPath(req, existing && existing.playlist_id ? '/streams/playlist' : '/streams');
   try {
     if (!existing) return res.redirect(back + '?error=Stream+not+found');
-    // Playlist fields posted with a start are not applied, but a
-    // junk/wrong-type one must not be silently ignored either.
+    // Fields posted with a start are not applied, but junk/ghost
+    // ones (shuffle=banana, video_id=99999, wrong-type groups)
+    // must not be silently ignored either.
+    const posted = validatePostedFields(db, req.body);
+    if (posted.error) {
+      return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
+    }
     const refs = postedRefs(req);
     if (refs.error) {
       return res.redirect(back + '?error=' + encodeURIComponent(refs.error));
@@ -531,6 +557,12 @@ router.post('/:id/start', async (req, res) => {
 router.post('/:id/stop', (req, res) => {
   const stream = db.prepare('SELECT name, playlist_id FROM streams WHERE id=?').get(req.params.id);
   const back = refererPath(req, stream && stream.playlist_id ? '/streams/playlist' : '/streams');
+  if (!stream) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('application/json'))) {
+      return res.status(404).json({ ok: false, error: 'Stream tidak ditemukan' });
+    }
+    return res.redirect(back + '?error=' + encodeURIComponent('Stream tidak ditemukan'));
+  }
   streamManager.stopStream(Number(req.params.id));
   if (req.xhr || (req.headers.accept && req.headers.accept.includes('application/json'))) {
     return res.json({ ok: true });
@@ -550,8 +582,12 @@ router.post('/:id/schedule', (req, res) => {
     return res.redirect(back + '?error=' + encodeURIComponent(
       refError + '. Perbaiki pilihan playlist stream ini dulu, baru buat jadwal.'));
   }
-  // Playlist/rotation fields posted here are not applied to the
-  // stream, but junk or wrong-type ones are rejected, not ignored.
+  // Fields posted here are not applied to the stream, but junk or
+  // ghost ones are rejected, not ignored.
+  const posted = validatePostedFields(db, req.body);
+  if (posted.error) {
+    return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
+  }
   const refs = postedRefs(req);
   if (refs.error) {
     return res.redirect(back + '?error=' + encodeURIComponent(refs.error));
@@ -590,12 +626,22 @@ router.post('/:id/delete', (req, res) => {
   const id = Number(req.params.id);
   const stream = db.prepare('SELECT playlist_id, status FROM streams WHERE id=?').get(id);
   const back = stream && stream.playlist_id ? '/streams/playlist' : '/streams/single';
+  const posted = validatePostedFields(db, req.body);
+  if (posted.error) {
+    return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
+  }
+  if (!stream) {
+    return res.redirect(back + '?error=' + encodeURIComponent('Stream tidak ditemukan'));
+  }
   // status='running' with no process means a playlist advance is pending;
   // stopStream cancels that timer so the stream cannot resurrect post-delete.
   if (streamManager.isRunning(id) || (stream && stream.status === 'running')) {
     streamManager.stopStream(id);
   }
-  db.prepare('DELETE FROM streams WHERE id=?').run(id);
+  const deleted = db.prepare('DELETE FROM streams WHERE id=?').run(id);
+  if (deleted.changes === 0) {
+    return res.redirect(back + '?error=' + encodeURIComponent('Stream tidak ditemukan'));
+  }
   // Cleanup log files for this stream.
   const logPath = path.join(__dirname, '..', 'logs', `stream-${id}.log`);
   try { fs.unlinkSync(logPath); } catch (_) {}
@@ -613,7 +659,15 @@ router.post('/:id/edit', (req, res) => {
   }
   const { name, video_id, playlist_id, playlist_mode, title_playlist_id, thumbnail_playlist_id, platform, rtmp_url, stream_key, loop_video,
           re_encode, video_bitrate, keyframe_interval, preset, audio_id, audio_volume, audio_mode } = req.body;
-  const nameS = scalar(name); const platformS = scalar(platform); const rtmpUrlS = scalar(rtmp_url);
+  const nameS = scalar(name); const rtmpUrlS = scalar(rtmp_url);
+  // Every known field strict, including ones edit does not apply
+  // (reuse_stream_id ghost, start_now/shuffle/loop_playlist junk,
+  // playlist_mode object/repeated): rejected before any write.
+  const posted = validatePostedFields(db, req.body);
+  if (posted.error) {
+    return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
+  }
+  const platformS = posted.enums.platform || '';
   // Junk playlist/rotation ids reject the whole edit before any
   // write, so the stored groups can never be silently erased.
   const refs = postedRefs(req);
@@ -643,7 +697,7 @@ router.post('/:id/edit', (req, res) => {
   if (schedule.error) {
     return res.redirect(back + '?error=' + schedule.error);
   }
-  const mode = parsePlaylistMode(scalar(playlist_mode));
+  const mode = parsePlaylistMode(posted.enums.playlist_mode);
   if (mode === undefined) {
     return res.redirect(back + '?error=' + encodeURIComponent('Mode playlist tidak valid'));
   }
@@ -683,14 +737,15 @@ router.post('/:id/edit', (req, res) => {
   }
   const vol = parseFloat(audio_volume);
   const safeVol = (Number.isFinite(vol) && vol >= 0 && vol <= 10) ? String(vol) : '0.3';
-  const safeMode = (audio_mode === 'replace') ? 'replace' : 'mix';
+  const safeMode = posted.enums.audio_mode === 'replace' ? 'replace'
+    : posted.enums.audio_mode === 'keep' ? 'keep' : 'mix';
   const titlePlid = refs.ids.title_playlist_id;
   const thumbPlid = refs.ids.thumbnail_playlist_id;
   // Per-stream playlist mode: explicit choice wins, absent field keeps the
   // stream's stored mode, and dropping the playlist clears it.
   const nextShuffle = !plid ? null : (mode ? mode.shuffle : stream.playlist_shuffle);
   const nextLoop = !plid ? null : (mode ? mode.loop : stream.playlist_loop);
-  db.prepare(`UPDATE streams SET
+  const updated = db.prepare(`UPDATE streams SET
     name=?, video_id=?, playlist_id=?, title_playlist_id=?, thumbnail_playlist_id=?, platform=?, rtmp_url=?, stream_key=?,
     loop_video=?, re_encode=?, video_bitrate=?, keyframe_interval=?, preset=?,
     audio_id=?, audio_volume=?, audio_mode=?, playlist_shuffle=?, playlist_loop=?
@@ -709,7 +764,7 @@ router.post('/:id/edit', (req, res) => {
     reEncodeField.value === 1 ? 1 : 0,
     /^\d{3,6}[kM]$/.test((scalar(video_bitrate) || '').trim()) ? scalar(video_bitrate).trim() : '4500k',
     Math.max(1, Math.min(10, Number(keyframe_interval) || 2)),
-    ['ultrafast','superfast','veryfast','faster','fast','medium','slow'].includes((scalar(preset) || '').trim()) ? scalar(preset).trim() : 'veryfast',
+    posted.enums.preset || 'veryfast',
     audioId,
     safeVol,
     safeMode,
@@ -717,6 +772,9 @@ router.post('/:id/edit', (req, res) => {
     nextLoop === undefined ? null : nextLoop,
     id,
   );
+  if (updated.changes === 0) {
+    return res.redirect(back + '?error=' + encodeURIComponent('Stream tidak ditemukan'));
+  }
 
   const pending = db.prepare("SELECT id FROM schedules WHERE stream_id=? AND status='pending'").get(id);
   if (schedule.enabled) {
@@ -734,6 +792,8 @@ router.post('/:id/edit', (req, res) => {
 });
 
 router.get('/:id/log', (req, res) => {
+  const stream = db.prepare('SELECT id FROM streams WHERE id=?').get(req.params.id);
+  if (!stream) return res.status(404).send('Stream tidak ditemukan');
   const lines = Math.max(10, Math.min(500, Number(req.query.lines) || 80));
   // tailLog already redacts the stream key; also strip any RTMP URL
   // credentials a legacy row may have baked into old log lines.

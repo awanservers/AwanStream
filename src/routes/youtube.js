@@ -5,6 +5,7 @@ const youtubeManager = require('../youtubeManager');
 const youtubeUploader = require('../youtubeUploader');
 const multer = require('multer');
 const { db } = require('../db');
+const { guardNumericParams, parseOptionalId } = require('../inputUtils');
 
 // The upload modal historically sent FormData (multipart) while the app
 // only parsed urlencoded bodies, so title/privacy/category silently
@@ -18,6 +19,13 @@ function parseFieldsIfMultipart(req, res, next) {
 }
 
 const router = express.Router();
+// Path ids digit-only: /youtube/validate/1e3 must not target
+// account 1000 (jobId stays a string id, unguarded).
+guardNumericParams(router, ['id', 'videoId', 'uploadId'], {
+  back: (req) => (req.path.includes('/upload') ? '/videos' : '/youtube'),
+  label: (name) => (name === 'videoId' ? 'Video'
+    : name === 'uploadId' ? 'Upload' : 'Channel YouTube'),
+});
 // Express 4 does not catch async handler rejections: a DB throw
 // would hang the request instead of reaching the 500 error handler.
 const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -126,7 +134,15 @@ router.post('/validate/:id', async (req, res) => {
 });
 
 router.post('/disconnect/:id?', async (req, res) => {
-  const targetId = req.params.id || (req.body && req.body.id) || null;
+  let targetId = req.params.id || null;
+  if (!targetId && req.body && req.body.id !== undefined && req.body.id !== '') {
+    const parsed = parseOptionalId(req.body.id);
+    if (parsed.error) {
+      return res.redirect('/youtube?error=' + encodeURIComponent(
+        'Channel YouTube tidak valid: harus berupa id angka'));
+    }
+    targetId = parsed.id;
+  }
   audit(req, 'youtube.disconnect', 'id=' + (targetId || 'all'));
   try {
     // With an id: revoke + remove exactly that channel. Without: revoke
@@ -181,7 +197,10 @@ router.post('/templates', (req, res) => {
 
 router.post('/templates/:id/delete', (req, res) => {
   try {
-    db.prepare('DELETE FROM youtube_templates WHERE id=?').run(req.params.id);
+    const deleted = db.prepare('DELETE FROM youtube_templates WHERE id=?').run(req.params.id);
+    if (deleted.changes === 0) {
+      return res.redirect('/youtube?error=' + encodeURIComponent('Template tidak ditemukan'));
+    }
     res.redirect('/youtube?notice=' + encodeURIComponent('Template berhasil dihapus'));
   } catch (e) {
     res.redirect('/youtube?error=' + encodeURIComponent(e.message));
@@ -196,6 +215,12 @@ router.post('/upload/:videoId', parseFieldsIfMultipart, async (req, res) => {
   audit(req, 'youtube.upload', 'videoId=' + videoId + ' accountId=' + (body.account_id || '-'));
   const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json');
   try {
+    for (const field of ['account_id', 'template_id']) {
+      if (body[field] !== undefined && body[field] !== ''
+          && parseOptionalId(body[field]).error) {
+        throw new Error('Pilihan channel/template tidak valid: harus berupa id angka');
+      }
+    }
     // Validate the chosen channel (or the only channel) if its last
     // validation is stale, so upload never trusts a bare DB row.
     let candidateId = body.account_id || null;

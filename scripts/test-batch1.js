@@ -307,12 +307,14 @@ async function main() {
 
   console.log('\n[8] POST /schedules: array / object input is normalised, never reaches SQLite raw');
   // Plain text fields still collapse to the first scalar, but id
-  // fields (video/playlist/title/thumbnail/rotation) are strict: a
-  // repeated or junk id is rejected, never silently dropped (that
-  // drop erased stored groups on stream edit while reporting success).
+  // fields (video/playlist/title/thumbnail/rotation) and enum
+  // fields (platform, playlist_mode, ...) are strict: a repeated
+  // or junk value is rejected, never first-wins or silently
+  // dropped (that drop erased stored groups on stream edit while
+  // reporting success).
   s0 = countStreams(); c0 = countSched();
   r = await post('/schedules', [['name', 'Sched Arrays'], ['source_type', 'video'], ['video_id', V],
-    ['stream_key', 'ak-1'], ['stream_key', 'ak-2'], ['platform', 'youtube'], ['platform', 'custom'],
+    ['stream_key', 'ak-1'], ['stream_key', 'ak-2'], ['platform', 'youtube'],
     ['schedule_type', 'once'], ['start_at', '2099-03-01T10:00'], ['start_at', '2099-04-01T10:00'],
     ['channel_name', 'First'], ['channel_name', 'Second'], ['category', 'Gaming'], ['category', 'Music'],
     ['title_playlist_id', T1], ['thumbnail_playlist_id', TH],
@@ -324,6 +326,13 @@ async function main() {
   check('playlist ids normalised to integers',
     row && Number.isInteger(row.title_playlist_id) && row.title_playlist_id === T1 && row.thumbnail_playlist_id === TH && row.video_id === V);
   check('audio_volume normalised', row && row.audio_volume === 0.5 || row.audio_volume === '0.5');
+  s0 = countStreams(); c0 = countSched();
+  r = await post('/schedules', [['name', 'Sched Platform Berulang'], ['video_id', V],
+    ['stream_key', 'ak-3'], ['platform', 'youtube'], ['platform', 'custom'],
+    ['schedule_type', 'once'], ['start_at', '2099-03-02T10:00']], cookie);
+  check('repeated platform (enum) rejected, first does not win',
+    /error=/.test(r.location) && countStreams() === s0 && countSched() === c0,
+    r.location);
   s0 = countStreams(); c0 = countSched();
   r = await post('/schedules', [['name[x]', 'obj'], ['video_id[a]', '1'], ['stream_key[]', 'k1'], ['stream_key[]', 'k2'],
     ['schedule_type', 'once'], ['start_at', '2099-03-01T10:00']], cookie);

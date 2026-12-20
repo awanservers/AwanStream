@@ -127,6 +127,79 @@ function parseBooleanField(v) {
 }
 
 /**
+ * Strict URL path-id parse. Path params arrive as strings and both
+ * Number('1e3') and SQLite column affinity turn '1e3' into 1000, so
+ * POST /playlists/1e3/delete used to delete playlist id 1000. Only
+ * digit-only text naming a positive safe integer is an id; '1e3',
+ * '1.5', '-5', '+5', '0x10', ' 5', '5 ' and '0' are not. No trim:
+ * a space in the path is junk, not formatting. Returns the number
+ * or null. `allowZero` is for 0-based indexes (chunkIndex).
+ */
+function parsePathId(v, opts) {
+  if (typeof v !== 'string' || !/^\d+$/.test(v)) return null;
+  const n = Number(v);
+  if (!Number.isSafeInteger(n)) return null;
+  if (n === 0) return (opts && opts.allowZero) ? 0 : null;
+  return n > 0 ? n : null;
+}
+
+/**
+ * Strict enum-field parse (playlist_mode, type, platform, privacy,
+ * ...). Absent (undefined), null, or '' means "not chosen" and the
+ * caller applies its default. A filled value must be exactly one
+ * whitelist string: an object (`field[x]=acak`), a repeated field
+ * (array, even valid-first), a number/boolean, surrounding spaces,
+ * or any other text is an error, never first-wins or dropped to the
+ * default. Returns { value } (undefined when absent) or { error }.
+ */
+function parseEnumField(v, allowed) {
+  if (v === undefined || v === null || v === '') return { value: undefined };
+  if (typeof v === 'string' && allowed.includes(v)) return { value: v };
+  return { error: true };
+}
+
+/**
+ * Register router.param guards so every numeric id in the URL path
+ * is digit-only before any handler runs (see parsePathId). Junk ids
+ * get a plain "tidak ditemukan" in the shape the route family uses
+ * (JSON for xhr/.json/status, 404 text for file/log/export GETs,
+ * redirect with ?error= for form posts) and never reach a handler,
+ * so they can never touch the row Number()/affinity would map them
+ * to. Valid ids are canonicalised ('0005' -> '5').
+ * options: { back: path | (req) => path, label, allowZero: [names] }
+ */
+function guardNumericParams(router, names, options) {
+  const opts = options || {};
+  const label = opts.label || 'Data';
+  for (const name of names) {
+    router.param(name, (req, res, next, value) => {
+      const id = parsePathId(value, {
+        allowZero: !!(opts.allowZero && opts.allowZero.includes(name)),
+      });
+      if (id !== null) {
+        req.params[name] = String(id);
+        return next();
+      }
+      const msg = (typeof label === 'function' ? label(name, req) : label)
+        + ' tidak ditemukan';
+      const accept = String(req.headers.accept || '');
+      const wantsJson = req.xhr || accept.includes('json')
+        || req.path.endsWith('.json')
+        || /\/(status|progress|metadata)$/.test(req.path);
+      if (wantsJson) return res.status(404).json({ ok: false, error: msg });
+      if (req.method === 'GET'
+          && /\/(file|download|thumb|export|log)$/.test(req.path)) {
+        return res.status(404).send(msg);
+      }
+      const back = typeof opts.back === 'function'
+        ? opts.back(req) : (opts.back || '/');
+      const sep = back.includes('?') ? '&' : '?';
+      return res.redirect(back + sep + 'error=' + encodeURIComponent(msg));
+    });
+  }
+}
+
+/**
  * Validates and normalizes a redirect target to ensure it is a safe,
  * same-origin relative path (preventing Open Redirect attacks).
  *
@@ -200,6 +273,7 @@ function refererPath(req, fallback = '/') {
 
 module.exports = {
   scalar, toIntOrNull, parseOptionalId, parseIdList, parseBooleanField,
+  parsePathId, parseEnumField, guardNumericParams,
   safeRedirectPath, refererPath,
 };
 

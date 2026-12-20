@@ -5,11 +5,13 @@ const multer = require('multer');
 const audioManager = require('../audioManager');
 const diskCheck = require('../diskCheck');
 const audioNormalizerService = require('../services/audioNormalizerService');
-const { safeRedirectPath } = require('../inputUtils');
+const { safeRedirectPath, parsePathId, guardNumericParams } = require('../inputUtils');
 const { annotateUsage } = require('../usageCounts');
 const assetGuard = require('../assetGuard');
 
 const router = express.Router();
+// Path ids digit-only: /audio/1e3/delete must not delete track 1000.
+guardNumericParams(router, ['id'], { back: '/audio', label: 'Audio' });
 
 
 
@@ -44,7 +46,7 @@ const upload = multer({
 
 router.get('/', (req, res) => {
   const { db } = require('../db');
-  const folderId = req.query.folder ? Number(req.query.folder) : null;
+  const folderId = parsePathId(req.query.folder);
   const page = Math.max(1, Number(req.query.page) || 1);
   const perPage = 24;
   const offset = (page - 1) * perPage;
