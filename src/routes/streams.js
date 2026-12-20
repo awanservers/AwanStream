@@ -381,10 +381,39 @@ function planScheduleEdit(streamId, body) {
     + 'Tidak ada yang disimpan.' });
   const canMutate = () => Boolean(identity && pending
     && identity.hasValues(pending) && identity.isUnique(db, pending));
+  // Round 24 mayor: a pending row carrying the stop-failed
+  // mark whose stream is not proven stopped must not be
+  // deleted/converted from Edit Stream either — the mark
+  // would vanish while RTMP may still push. Unchanged saves
+  // stay untouched; explicit schedule changes go through
+  // the Jadwal page retry-stop first.
+  const markedLive = () => {
+    if (!pending || typeof pending.last_error !== 'string'
+      || !pending.last_error.startsWith('Stream gagal dihentikan')) {
+      return false;
+    }
+    const exact = parseExactId(pending.stream_id);
+    const safe = exact !== null
+      && exact <= BigInt(Number.MAX_SAFE_INTEGER)
+      && exact >= BigInt(Number.MIN_SAFE_INTEGER);
+    if (!safe) return true;
+    if (streamManager.isRunning(Number(exact))) return true;
+    try {
+      return db.prepare('SELECT status FROM streams WHERE id IS ?')
+        .all(exact).some((r) => r.status === 'running');
+    } catch (_) { return true; }
+  };
+  const markedError = () => ({ error: 'Jadwal stream ini '
+    + 'masih punya tanda stream gagal dihentikan dan stream '
+    + 'mungkin masih live. Gunakan tombol Coba Hentikan Lagi '
+    + 'di halaman Jadwal, atau hentikan manual di Sesi Aktif, '
+    + 'baru ubah/hapus jadwalnya dari sini. '
+    + 'Tidak ada yang disimpan.' });
 
   if (enabledField.value !== 1) {
     if (!pending) return { action: 'none' };
     if (!canMutate()) return ambiguous();
+    if (markedLive()) return markedError();
     return { action: 'delete', pending, identity };
   }
   const postedStart = scalar(body.start_at).trim();
@@ -414,6 +443,7 @@ function planScheduleEdit(streamId, body) {
   }
   if (!pending) return { action: 'insert', schedule };
   if (!canMutate()) return ambiguous();
+  if (markedLive()) return markedError();
   return { action: 'update', pending, identity, schedule };
 }
 

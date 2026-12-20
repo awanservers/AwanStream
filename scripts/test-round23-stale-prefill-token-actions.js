@@ -555,9 +555,13 @@ async function scenarioHttp() {
       start_at: '2099-02-02T19:00', stop_at: '',
     }));
     const row = rowByRid(rid);
-    check('Bx once explicit start keeps garbage stop exact',
-      /notice=/.test(rr.location)
-      && row.start_at === '2099-02-02T12:00:00.000Z'
+    // Round 24 minor supersedes: explicit start change with
+    // an unchanged garbage stop is rejected asking for the
+    // stop to be fixed (row byte-exact), instead of saving a
+    // pending row the scheduler refuses to run.
+    check('Bx once explicit start garbage stop rejected exact (r24)',
+      /error=/.test(rr.location)
+      && row.start_at === '2099-01-02T12:00:30Z'
       && row.stop_at === 'sampah', rr.location + ' ' + j(row));
   }
   {

@@ -295,7 +295,7 @@ function schHandlePlatformChange(val) {
 // instead of inline onclick strings, so names can never break out into JS.
 document.querySelectorAll('.js-delete-schedule').forEach(function (btn) {
   btn.addEventListener('click', function () {
-    confirmDeleteSchedule(btn.getAttribute('data-schedule-id'), btn.getAttribute('data-stream-name') || '', btn.getAttribute('data-status') || '', btn.getAttribute('data-schedule-token') || '');
+    confirmDeleteSchedule(btn.getAttribute('data-schedule-id'), btn.getAttribute('data-stream-name') || '', btn.getAttribute('data-status') || '', btn.getAttribute('data-schedule-token') || '', btn.getAttribute('data-stop-failed') === '1');
   });
 });
 document.querySelectorAll('.js-channel-item').forEach(function (item) {
@@ -309,10 +309,12 @@ document.querySelectorAll('.js-channel-item').forEach(function (item) {
 });
 
 // Delete Confirmation
-function confirmDeleteSchedule(id, name, status, scheduleToken) {
-  var liveNote = status === 'started'
-    ? ' Jadwal ini sedang LIVE: stream akan dihentikan.'
-    : '';
+function confirmDeleteSchedule(id, name, status, scheduleToken, stopFailed) {
+  var liveNote = stopFailed
+    ? ' Stream jadwal ini gagal dihentikan dan mungkin masih live: penghapusan akan mencoba menghentikannya lagi, dan jadwal tidak dihapus kalau stream belum berhenti.'
+    : (status === 'started'
+      ? ' Jadwal ini sedang LIVE: stream akan dihentikan.'
+      : '');
   Swal.fire({
     title: 'Hapus Jadwal?',
     text: 'Yakin ingin menghapus jadwal live "' + name + '"?' + liveNote,
@@ -436,10 +438,18 @@ function editSyncSections() {
   document.getElementById('edit-days-wrap').style.display = type === 'days' ? 'block' : 'none';
   document.getElementById('edit-stop-wrap').style.display = mode === 'fixed' ? 'block' : 'none';
   document.getElementById('edit-duration-wrap').style.display = mode === 'duration' ? 'block' : 'none';
-  document.getElementById('edit-start-at').required = type === 'once';
-  document.getElementById('edit-daily-start').required = type !== 'once';
-  document.getElementById('edit-daily-stop').required = type !== 'once' && mode === 'fixed';
-  document.getElementById('edit-duration-hours').required = type !== 'once' && mode === 'duration';
+  // Round 24 minor: no browser required/step/min/max gate on
+  // the edit form. A garbage stored value prefills blank or
+  // out-of-range (blank start/stop, duration 0.3/200/-5,
+  // seconds times) and required/step/min/max blocked even an
+  // untouched no-op save, forcing the user to change a field
+  // they did not touch. The server validates every field the
+  // user actually changes, strictly; unchanged prefill is a
+  // byte-exact no-op. The form also carries novalidate.
+  ['edit-start-at', 'edit-daily-start', 'edit-daily-stop',
+    'edit-duration-hours'].forEach(function (id) {
+    document.getElementById(id).required = false;
+  });
   var days = Array.from(document.querySelectorAll('.edit-day-btn.active')).map(function (b) { return b.dataset.day; });
   document.getElementById('edit-repeat-days-val').value = days.join(',');
 }

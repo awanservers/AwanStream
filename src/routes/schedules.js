@@ -383,6 +383,85 @@ function stopFailedMessage(actionPast) {
     + 'pushing. Hentikan manual di Sesi Aktif. '
     + 'Jangan aktifkan jadwal ini sebelum stream berhenti.';
 }
+// Round 24 mayor: the stop-failed mark is persistent state,
+// not a cosmetic last_error. Edit used to NULL it (resume then
+// passed over a live stream) and delete of a paused marked
+// row silently succeeded while RTMP kept pushing (delete only
+// stopped a sole started/stopping/finishing owner). The mark
+// may only disappear when the stream is PROVEN stopped
+// (manager not running AND no stream row running, exact safe
+// id) or after an explicit partial report. Every mutating
+// path below (edit/toggle/delete/duplicate/cancel, scheduler
+// in src/scheduler.js) honours that.
+function hasStopFailedMark(sch) {
+  return !!sch && typeof sch.last_error === 'string'
+    && sch.last_error.startsWith(STOP_FAILED_MARK);
+}
+function streamLiveState(sch) {
+  const exact = parseExactId(sch && sch.stream_id);
+  const safe = exact !== null
+    && exact <= BigInt(Number.MAX_SAFE_INTEGER)
+    && exact >= BigInt(Number.MIN_SAFE_INTEGER);
+  let dbRunning = false;
+  let dbKnown = true;
+  try {
+    dbRunning = db.prepare(
+      'SELECT status FROM streams WHERE id IS ?')
+      .all(exact !== null ? exact : (sch && sch.stream_id))
+      .some((r) => r.status === 'running');
+  } catch (_) { dbKnown = false; }
+  const managerRunning = safe
+    && streamManager.isRunning(Number(exact));
+  const live = dbRunning || managerRunning;
+  return {
+    exact, safe, live,
+    // An unsafe/garbage stream_id can never prove the
+    // Number-keyed manager is not pushing that stream.
+    provenStopped: safe && dbKnown && !live,
+  };
+}
+function stopFailedLive(sch) {
+  return hasStopFailedMark(sch)
+    && !streamLiveState(sch).provenStopped;
+}
+function stopFailedBlockMessage(action) {
+  return 'Stream jadwal ini masih live (atau belum terbukti '
+    + 'berhenti) karena gagal dihentikan sebelumnya, jadi '
+    + action + ' ditolak agar tanda gagal-stop tidak hilang '
+    + 'selagi stream mungkin masih pushing. Gunakan tombol '
+    + 'Coba Hentikan Lagi pada jadwal ini, atau hentikan '
+    + 'manual di Sesi Aktif, baru coba lagi. '
+    + 'Tidak ada yang diubah.';
+}
+// Another schedule carrying the mark for the same stream, or
+// for a different stream row with the same RTMP url+key (a
+// duplicate made before the mark), whose stream is not proven
+// stopped: resuming this row could push the same key twice.
+function markedLiveConflict(sch, rowIdentity, stream) {
+  const rows = db.prepare(
+    'SELECT ' + (rowIdentity ? rowIdentity.selectSql('sc.') + ', ' : '')
+    + 'sc.*, st.rtmp_url AS _rtmp_url, '
+    + 'st.stream_key AS _stream_key_enc '
+    + 'FROM schedules sc JOIN streams st ON st.id = sc.stream_id '
+    + 'WHERE sc.last_error LIKE ?')
+    .safeIntegers(true).all(STOP_FAILED_MARK + '%')
+    .map(normalizeRow);
+  const selfKey = rowIdentity ? rowIdentity.rowKey(sch) : null;
+  const myStreamId = parseExactId(sch.stream_id);
+  const myKey = stream ? decryptSecret(stream.stream_key) : null;
+  return rows.some((row) => {
+    if (selfKey && rowIdentity
+      && rowIdentity.rowKey(row) === selfKey) return false;
+    const rowStreamId = parseExactId(row.stream_id);
+    const sameStream = myStreamId !== null && rowStreamId !== null
+      && myStreamId === rowStreamId;
+    const sameTarget = myKey
+      && decryptSecret(row._stream_key_enc) === myKey
+      && normUrl(row._rtmp_url) === normUrl(stream.rtmp_url);
+    return (sameStream || sameTarget)
+      && !streamLiveState(row).provenStopped;
+  });
+}
 
 router.get('/', (req, res) => {
   // stream_key is selected only so it can be masked; toClientStream() below
@@ -1031,6 +1110,18 @@ function planScheduleEdit(sch, body, tz, now = new Date()) {
       stopValue = sch.stop_at === undefined ? null : sch.stop_at;
       const stopMs = stopValue == null
         ? null : parseScheduleTime(stopValue);
+      // Round 24 minor: an explicit change (start/type) with
+      // an unchanged garbage stop used to save as pending the
+      // scheduler then refuses to run, while the user thinks
+      // it will fire. Ask for the stop to be fixed (or
+      // explicitly cleared for manual stop) instead. An
+      // untouched save stays a byte-exact no-op above.
+      if (stopValue != null && stopMs === null) {
+        return failPlan('Waktu selesai jadwal tersimpan tidak '
+          + 'terbaca (kolom kosong di formulir bukan stop '
+          + 'manual). Isi waktu selesai yang sah dulu, baru '
+          + 'simpan perubahan ini. Tidak ada yang disimpan.');
+      }
       if (changed.start_at && stopMs !== null
         && (stopMs <= startMs
           || stopMs - startMs > MAX_DURATION_HOURS * 3600 * 1000)) {
@@ -1191,14 +1282,36 @@ function toggleSchedule(req, res) {
     // DB first, then stop (round 23): a failed write must not
     // leave a stopped stream behind a still-live schedule.
     const ownsLive = scheduleOwnsLiveRun(sch);
+    // Round 24: a marked row that is somehow unpaused again
+    // (legacy/manual) still owes a stop; pausing it must
+    // retry that stop, never report a quiet pause over a
+    // live stream or drop the mark.
+    const marked = hasStopFailedMark(sch);
+    const otherLive = marked && !ownsLive
+      && otherLiveScheduleExists(sch);
+    const retryStop = marked && !ownsLive && !otherLive
+      && !streamLiveState(sch).provenStopped;
     if (!writeRow("paused=1, status='cancelled'", [])) {
       return fail('Gagal mem-pause jadwal. Tidak ada yang diubah '
         + 'dan stream tidak dihentikan. Coba lagi.');
     }
-    const stop = stopLiveStreamAfterDb(sch, ownsLive);
+    if (otherLive && !streamLiveState(sch).provenStopped) {
+      return fail('Jadwal sudah di-pause, tapi stream-nya '
+        + 'masih live dan kini dimiliki jadwal lain yang '
+        + 'sedang berjalan, jadi tidak dihentikan dari sini. '
+        + 'Tanda gagal-stop dipertahankan; gunakan Coba '
+        + 'Hentikan Lagi setelah jadwal pemiliknya selesai.');
+    }
+    const stop = stopLiveStreamAfterDb(sch, ownsLive || retryStop);
     if (stop.failed) {
       markStopFailed(rowIdentity, sch);
       return fail(stopFailedMessage('di-pause'));
+    }
+    if (marked && (stop.stopped
+      || streamLiveState(sch).provenStopped)) {
+      // Stream proven stopped: the mark may finally go.
+      try { updateScheduleRow(rowIdentity, sch, 'last_error=NULL', []); }
+      catch (_) { /* stale mark only; stream is stopped */ }
     }
     return res.redirect('/schedules?notice=' + encodeURIComponent(
       stop.stopped
@@ -1206,23 +1319,29 @@ function toggleSchedule(req, res) {
         : 'Jadwal dihentikan sementara (Paused)'));
   }
   // A previous pause/cancel whose stop failed must not resume
-  // over a stream that is still pushing.
-  const exactStreamId = parseExactId(sch.stream_id);
-  if (typeof sch.last_error === 'string'
-    && sch.last_error.startsWith(STOP_FAILED_MARK)
-    && exactStreamId !== null
-    && exactStreamId <= BigInt(Number.MAX_SAFE_INTEGER)
-    && exactStreamId >= BigInt(Number.MIN_SAFE_INTEGER)
-    && (streamManager.isRunning(Number(exactStreamId))
-      || (streamForSchedule(sch) || {}).status === 'running')) {
+  // over a stream that is still pushing (round 24: live is
+  // checked for real, manager + DB, and an unprovable
+  // unsafe/garbage stream_id blocks too; a marked twin on
+  // the same stream/key blocks as well).
+  if (stopFailedLive(sch)) {
     return fail('Stream jadwal ini masih live karena gagal '
-      + 'dihentikan sebelumnya. Hentikan manual di Sesi Aktif '
-      + 'dulu, baru aktifkan jadwal ini. Jadwal tetap di-pause.');
+      + 'dihentikan sebelumnya. Gunakan tombol Coba Hentikan '
+      + 'Lagi pada jadwal ini, atau hentikan manual di Sesi '
+      + 'Aktif dulu, baru aktifkan jadwal ini. '
+      + 'Jadwal tetap di-pause.');
   }
 
   // Resuming. Identity for the overlap guard: this schedule's stream + key.
   const stream = streamForSchedule(sch);
   if (!stream) return fail('Stream terkait tidak ditemukan');
+  if (markedLiveConflict(sch, rowIdentity, stream)) {
+    return fail('Ada jadwal lain untuk stream/stream key yang '
+      + 'sama yang stream-nya masih live karena gagal '
+      + 'dihentikan. Hentikan stream itu dulu (tombol Coba '
+      + 'Hentikan Lagi pada jadwal tersebut atau manual di '
+      + 'Sesi Aktif), baru aktifkan jadwal ini. '
+      + 'Jadwal tetap di-pause.');
+  }
   // Resuming re-arms the schedule, so a legacy stream with a
   // mismatched stored playlist combination is rejected here too and
   // the schedule stays paused. (Pausing above stays always allowed.)
@@ -1355,6 +1474,14 @@ function editSchedule(req, res) {
     return res.redirect('/schedules?notice='
       + encodeURIComponent('Jadwal tidak berubah'));
   }
+  // Round 24 mayor: an explicit edit must not NULL the
+  // stop-failed mark (the update below writes last_error=NULL)
+  // while the stream is still live/unproven — resume then
+  // passed over the pushing stream. Reject until the stop
+  // is finished; a proven-stopped stream may clear the mark.
+  if (stopFailedLive(sch)) {
+    return fail(stopFailedBlockMessage('edit jadwal ini'));
+  }
 
   // A paused schedule may be edited into a conflicting slot (resume is the
   // guard); an active one must not be edited into a conflict.
@@ -1403,6 +1530,12 @@ function duplicateSchedule(req, res) {
 
   const stream = streamForSchedule(sch);
   if (!stream) return fail('Stream terkait tidak ditemukan');
+  // Round 24: duplicating a marked live row made a clean
+  // paused copy with the same key that could resume and push
+  // twice. Finish the stop first.
+  if (stopFailedLive(sch)) {
+    return fail(stopFailedBlockMessage('duplikasi jadwal ini'));
+  }
   // Never propagate a legacy mismatched playlist combination into a copy.
   const dupRefError = playlistRefError(db, stream);
   if (dupRefError) return fail(dupRefError + '. Perbaiki stream asalnya dulu sebelum menduplikasi jadwal.');
@@ -1520,18 +1653,18 @@ function cancelSchedule(req, res) {
   const { sch, identity: rowIdentity } = resolved;
   const fail = (msg) => res.redirect('/schedules?error=' + encodeURIComponent(msg));
   const ownsLive = scheduleOwnsLiveRun(sch);
-  // Retry of a cancel whose stop failed last time: finish the
-  // stop (only while no other schedule owns the live run).
-  const exactStreamId = parseExactId(sch.stream_id);
-  const retryStop = !ownsLive && sch.paused
-    && typeof sch.last_error === 'string'
-    && sch.last_error.startsWith(STOP_FAILED_MARK)
-    && exactStreamId !== null
-    && exactStreamId <= BigInt(Number.MAX_SAFE_INTEGER)
-    && exactStreamId >= BigInt(Number.MIN_SAFE_INTEGER)
-    && (streamManager.isRunning(Number(exactStreamId))
-      || (streamForSchedule(sch) || {}).status === 'running')
-    && !otherLiveScheduleExists(sch);
+  // Round 24: cancel doubles as the stop-retry for a marked
+  // row (the UI button "Coba Hentikan Lagi" posts here). It
+  // finishes the stop only while no other schedule owns the
+  // live run; with another owner it reports partial and
+  // keeps the mark instead of a quiet success. A marked row
+  // whose stream is already proven stopped clears the mark.
+  const marked = hasStopFailedMark(sch);
+  const otherLive = marked && !ownsLive
+    && otherLiveScheduleExists(sch);
+  const provenStopped = streamLiveState(sch).provenStopped;
+  const retryStop = marked && !ownsLive && !otherLive
+    && !provenStopped;
   let updated;
   try {
     updated = updateScheduleRow(rowIdentity, sch,
@@ -1542,18 +1675,32 @@ function cancelSchedule(req, res) {
       + 'dan stream tidak dihentikan. Coba lagi.');
   }
   if (updated !== 1) return fail('Jadwal tidak ditemukan');
+  if (otherLive && !provenStopped) {
+    return fail('Jadwal sudah dibatalkan, tapi stream-nya '
+      + 'masih live dan kini dimiliki jadwal lain yang '
+      + 'sedang berjalan, jadi tidak dihentikan dari sini. '
+      + 'Tanda gagal-stop dipertahankan; gunakan Coba '
+      + 'Hentikan Lagi setelah jadwal pemiliknya selesai, '
+      + 'atau hentikan manual di Sesi Aktif.');
+  }
   const stop = stopLiveStreamAfterDb(sch, ownsLive || retryStop);
   if (stop.failed) {
     markStopFailed(rowIdentity, sch);
     return fail(stopFailedMessage('dibatalkan'));
   }
-  if (retryStop) {
+  if (marked && (stop.stopped || provenStopped
+    || streamLiveState(sch).provenStopped)) {
     try {
       updateScheduleRow(rowIdentity, sch, 'last_error=NULL', []);
     } catch (_) { /* stop already done; stale mark is cosmetic */ }
   }
   res.redirect('/schedules?notice=' + encodeURIComponent(
-    stop.stopped ? 'Jadwal dibatalkan dan stream yang sedang live dihentikan' : 'Jadwal dibatalkan'));
+    stop.stopped
+      ? 'Jadwal dibatalkan dan stream yang sedang live dihentikan'
+      : (marked
+        ? 'Stream sudah berhenti; tanda gagal-stop dibersihkan '
+          + 'dan jadwal dibatalkan'
+        : 'Jadwal dibatalkan')));
 }
 router.post('/by-token/cancel', cancelSchedule);
 router.post('/:id/cancel', cancelSchedule);
@@ -1576,17 +1723,56 @@ function deleteSchedule(req, res) {
   }
   const { sch, identity: rowIdentity } = resolved;
   const fail = (msg) => res.redirect('/schedules?error=' + encodeURIComponent(msg));
+  const ownsLive = scheduleOwnsLiveRun(sch);
+  // Round 24 mayor: deleting a PAUSED marked row used to
+  // succeed silently while the stream kept pushing (only a
+  // sole started/stopping/finishing owner was stopped, and
+  // pause had already moved the row to cancelled). A marked
+  // delete now retries the stop like cancel-retry first:
+  // still failing (or another schedule owns the live run)
+  // keeps the row + mark with an explicit partial report,
+  // never a full-success claim. Only a proven-stopped (or
+  // just-stopped) marked row is deleted.
+  let stoppedMarked = false;
+  if (hasStopFailedMark(sch) && !ownsLive
+    && !streamLiveState(sch).provenStopped) {
+    if (otherLiveScheduleExists(sch)) {
+      return fail('Jadwal tidak dihapus: stream-nya masih '
+        + 'live karena gagal dihentikan dan kini dimiliki '
+        + 'jadwal lain yang sedang berjalan. Tanda gagal-stop '
+        + 'dipertahankan; gunakan Coba Hentikan Lagi setelah '
+        + 'jadwal pemiliknya selesai, atau hentikan manual '
+        + 'di Sesi Aktif, baru hapus jadwal ini.');
+    }
+    const retry = stopLiveStreamAfterDb(sch, true);
+    if (retry.failed) {
+      markStopFailed(rowIdentity, sch);
+      return fail('Jadwal tidak dihapus: stream yang sedang '
+        + 'live gagal dihentikan lagi dan mungkin masih '
+        + 'pushing. Baris jadwal dan tanda gagal-stop '
+        + 'dipertahankan. Gunakan tombol Coba Hentikan Lagi '
+        + 'pada jadwal ini, atau hentikan manual di Sesi '
+        + 'Aktif, baru hapus jadwal ini.');
+    }
+    stoppedMarked = retry.stopped;
+  }
   // DB first, then stop (round 23): a failed delete must not
   // leave a stopped stream behind a still-live schedule row.
-  const ownsLive = scheduleOwnsLiveRun(sch);
+  // (The marked retry above is the exception: that stream
+  // was already ordered stopped by the earlier pause/cancel,
+  // and a DB failure here keeps row + mark for a re-delete
+  // once the stream is proven stopped.)
   let deleted;
   try {
     deleted = db.prepare('DELETE FROM schedules WHERE '
       + rowIdentity.whereSql()).run(...rowIdentity.values(sch));
   } catch (e) {
     console.error('[schedules] delete write failed:', e.message);
-    return fail('Gagal menghapus jadwal. Tidak ada yang diubah '
-      + 'dan stream tidak dihentikan. Coba lagi.');
+    return fail('Gagal menghapus jadwal. Baris jadwal tidak '
+      + 'dihapus'
+      + (stoppedMarked
+        ? '; stream-nya sudah berhasil dihentikan, coba hapus lagi.'
+        : ' dan stream tidak dihentikan. Coba lagi.'));
   }
   if (deleted.changes !== 1) {
     return res.redirect('/schedules?error=Jadwal+tidak+ditemukan');
@@ -1594,7 +1780,9 @@ function deleteSchedule(req, res) {
   const stop = stopLiveStreamAfterDb(sch, ownsLive);
   if (stop.failed) return fail(stopFailedMessage('dihapus'));
   res.redirect('/schedules?notice=' + encodeURIComponent(
-    stop.stopped ? 'Jadwal dihapus dan stream yang sedang live dihentikan' : 'Jadwal berhasil dihapus'));
+    (stop.stopped || stoppedMarked)
+      ? 'Jadwal dihapus dan stream yang sedang live dihentikan'
+      : 'Jadwal berhasil dihapus'));
 }
 router.post('/by-token/delete', deleteSchedule);
 router.post('/:id/delete', deleteSchedule);

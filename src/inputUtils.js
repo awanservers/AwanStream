@@ -149,10 +149,14 @@ function parseBooleanField(v) {
  * or null. `allowZero` is for 0-based indexes (chunkIndex).
  */
 function parsePathId(v, opts) {
-  // Round 23: exactSigned is the opt-in for routes whose handlers
-  // bind ids exactly (schedule actions): a legacy negative/zero/
-  // int64 id names its row precisely, while junk ('1e3', '+5',
-  // ' 5', out-of-int64) is still not an id. Canonical form only.
+  // Round 23/24: exactSigned is the opt-in for routes whose
+  // handlers bind ids exactly (schedule actions): a legacy
+  // negative/zero/int64 id names its row precisely, while junk
+  // ('1e3', '+5', ' 5', out-of-int64) is still not an id.
+  // Non-canonical decimal spellings ('0777', '-0', '-0777')
+  // are accepted and canonicalised exactly by the BigInt
+  // parse below (0777 -> 777, -0 -> 0), like '0005' on the
+  // other branches; they can never name a different row.
   if (opts && opts.exactSigned) {
     if (typeof v !== 'string' || !/^-?\d+$/.test(v)) return null;
     const exact = BigInt(v);

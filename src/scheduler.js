@@ -170,6 +170,53 @@ function scheduleUpdateTarget(activeDb, sch) {
   return null;
 }
 
+// Round 24 mayor: the stop-failed mark (set by the schedule
+// routes when pause/cancel could not stop a live stream) is
+// persistent state. Scheduler transitions must never clear
+// or overwrite it while the stream may still be pushing:
+// every last_error write below preserves an existing mark
+// via this CASE, tick() clears it only once the stream is
+// proven stopped, and a scheduler stop that fails SETS it.
+const STOP_FAILED_MARK = 'Stream gagal dihentikan';
+const preserveMark = (expr) =>
+  "CASE WHEN last_error LIKE '" + STOP_FAILED_MARK + "%' "
+  + 'THEN last_error ELSE ' + expr + ' END';
+function markStopFailed(activeDb, sch) {
+  try {
+    updateScheduleRow(activeDb, sch, 'last_error=?',
+      [STOP_FAILED_MARK
+        + ' saat jadwal di-pause/dibatalkan; stream mungkin '
+        + 'masih live, hentikan manual di Sesi Aktif.']);
+  } catch (_) { /* log line at the call site tells the truth */ }
+}
+// Another physical schedule row owns the live run for this
+// stream (legacy overlap): this row must not stop it.
+function otherLiveSchedule(activeDb, sch, identity) {
+  try {
+    const rows = activeDb.prepare(
+      'SELECT ' + (identity ? identity.selectSql() + ', ' : '')
+      + "* FROM schedules WHERE stream_id IS ? "
+      + "AND status IN ('started', 'stopping', 'finishing')")
+      .safeIntegers(true).all(parseExactId(sch.stream_id))
+      .map(normalizeRow);
+    const selfKey = identity ? identity.rowKey(sch) : null;
+    return rows.some((row) => !selfKey || !identity
+      || identity.rowKey(row) !== selfKey);
+  } catch (_) { return false; }
+}
+function streamStillRunning(activeDb, sch, sm) {
+  try {
+    if (sm && sm.isRunning && isSafeId(sch.stream_id)
+      && sm.isRunning(Number(sch.stream_id))) return true;
+  } catch (_) { return true; }
+  try {
+    return activeDb.prepare(
+      'SELECT status FROM streams WHERE id IS ?')
+      .all(parseExactId(sch.stream_id))
+      .some((r) => r.status === 'running');
+  } catch (_) { return true; }
+}
+
 function updateScheduleRow(activeDb, sch, setSql, params, extraWhere) {
   const target = scheduleUpdateTarget(activeDb, sch);
   if (!target) return null;
@@ -233,7 +280,8 @@ function handleScheduleCompletion(sch, customDb = db, customTz, now = new Date()
 
   if (nextOcc) {
     const changes = updateScheduleRow(activeDb, sch,
-      "status = 'pending', start_at = ?, stop_at = ?, last_error = NULL",
+      "status = 'pending', start_at = ?, stop_at = ?, "
+      + "last_error = " + preserveMark('NULL'),
       [nextOcc.startIso, nextOcc.stopIso]);
     if (!changes) {
       if (changes === 0) {
@@ -261,7 +309,7 @@ function handleScheduleCompletion(sch, customDb = db, customTz, now = new Date()
       || (sch.schedule_type === 'days'
         && parseRepeatDays(sch.repeat_days).size === 0);
     const changes = updateScheduleRow(activeDb, sch,
-      "status = 'done', last_error = ?",
+      "status = 'done', last_error = " + preserveMark('?'),
       [configBroken
         ? 'Konfigurasi jadwal berulang tidak terbaca (jam/tanggal/hari), jadwal ditutup'
         : 'Rentang tanggal telah berakhir']);
@@ -316,6 +364,27 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   const nowMs = now.getTime();
   scanInvalidScheduleTimes(activeDb, identity);
 
+  // Round 24: a stop-failed mark clears only when its stream
+  // is proven stopped (manager idle AND no stream row
+  // running, safe exact id). While it may still push, every
+  // transition below preserves the mark (preserveMark).
+  try {
+    const markedRows = activeDb.prepare(
+      'SELECT ' + idSel + '* FROM schedules WHERE last_error LIKE ?')
+      .safeIntegers(true).all(STOP_FAILED_MARK + '%')
+      .map(normalizeRow);
+    for (const sch of markedRows) {
+      if (!isSafeId(sch.stream_id)) continue;
+      if (streamStillRunning(activeDb, sch, sm)) continue;
+      updateScheduleRow(activeDb, sch, 'last_error=NULL', [],
+        " AND last_error LIKE 'Stream gagal dihentikan%'");
+    }
+  } catch (err) {
+    console.error('[scheduler] Pemeriksaan tanda gagal-stop gagal: '
+      + (err && err.message ? err.message : String(err))
+      + '; tanda dipertahankan.');
+  }
+
   // 0. Close/advance pending schedules whose whole window already passed.
   // They used to stay 'pending' forever (zombie): the start query below
   // excludes stop_at <= now, and nothing else ever touched them outside
@@ -349,7 +418,8 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     const isRecurring = (sch.schedule_type === 'daily' || sch.schedule_type === 'days') && sch.daily_time_start;
     if (!isRecurring) {
       updateScheduleRow(activeDb, sch,
-        "status = 'done', last_error = 'Jendela jadwal terlewat'");
+        "status = 'done', last_error = "
+        + preserveMark("'Jendela jadwal terlewat'"));
     } else {
       handleScheduleCompletion(sch, activeDb, tz, now);
     }
@@ -394,9 +464,10 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
       handleScheduleCompletion(sch, activeDb, tz, now);
     } else {
       updateScheduleRow(activeDb, sch,
-        "status = 'error', last_error = 'Waktu berhenti jadwal "
-        + "tidak terbaca, jadwal tidak dijalankan agar stream "
-        + "tidak jalan tanpa batas; edit waktunya'");
+        "status = 'error', last_error = "
+        + preserveMark("'Waktu berhenti jadwal "
+          + "tidak terbaca, jadwal tidak dijalankan agar stream "
+          + "tidak jalan tanpa batas; edit waktunya'"));
     }
   }
 
@@ -415,13 +486,21 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     const claimChanges = updateScheduleRow(activeDb, sch,
       "status = 'stopping'", [], " AND status = 'started'");
     if (!claimChanges) continue;
-    try { sm.stopStream(Number(sch.stream_id)); } catch (err) {
-      console.error('[scheduler] Gagal menghentikan stream jadwal '
-        + 'paused id=' + String(sch.id) + ': '
-        + (err && err.message ? err.message : String(err))
-        + '; stream bisa tetap jalan sampai dihentikan manual.');
+    // Round 24 owner rule: another started schedule for the
+    // same stream owns the live run; do not stop it here.
+    const ownsLive = !otherLiveSchedule(activeDb, sch, identity);
+    if (ownsLive) {
+      try { sm.stopStream(Number(sch.stream_id)); } catch (err) {
+        console.error('[scheduler] Gagal menghentikan stream jadwal '
+          + 'paused id=' + String(sch.id) + ': '
+          + (err && err.message ? err.message : String(err))
+          + '; stream bisa tetap jalan sampai dihentikan manual.');
+      }
     }
     handleScheduleCompletion(sch, activeDb, tz, now);
+    if (ownsLive && streamStillRunning(activeDb, sch, sm)) {
+      markStopFailed(activeDb, sch);
+    }
   }
 
   // 1. Start any pending schedule whose start_at has arrived.
@@ -601,7 +680,8 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
               ? 'Audio overlay berstatus error, stream ditunda' : null)));
       if (deferReason) {
         if (sch.last_error !== deferReason) {
-          updateScheduleRow(activeDb, sch, 'last_error=?', [deferReason]);
+          updateScheduleRow(activeDb, sch,
+            'last_error=' + preserveMark('?'), [deferReason]);
         }
         continue;
       }
@@ -610,7 +690,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     // ATOMIC CLAIM: Only one runner / process can transition pending -> started.
     // If another tick or callback already claimed it, claim.changes === 0.
     const claimChanges = updateScheduleRow(activeDb, sch,
-      "status = 'started', last_error = NULL", [],
+      "status = 'started', last_error = " + preserveMark('NULL'), [],
       " AND status = 'pending'");
 
     if (!claimChanges) {
@@ -622,7 +702,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     const stream = streamRow;
     if (!stream) {
       updateScheduleRow(activeDb, sch,
-        "status='error', last_error='stream not found'");
+        "status='error', last_error=" + preserveMark("'stream not found'"));
       continue;
     }
     // A muxing stream plays its playlist items; video_id on the
@@ -636,7 +716,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
       : null;
     if (!isMuxing && !video) {
       updateScheduleRow(activeDb, sch,
-        "status='error', last_error='video not found'");
+        "status='error', last_error=" + preserveMark("'video not found'"));
       continue;
     }
 
@@ -667,7 +747,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
       );
     } catch (e) {
       updateScheduleRow(activeDb, sch,
-        "status='error', last_error=?", [e.message]);
+        "status='error', last_error=" + preserveMark('?'), [e.message]);
     }
   }
 
@@ -693,16 +773,26 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
       "status = 'stopping'", [], " AND status = 'started'");
     if (!claimChanges) continue;
 
-    try {
-      sm.stopStream(Number(sch.stream_id));
-    } catch (err) {
-      console.error('[scheduler] Gagal menghentikan stream jadwal '
-        + 'id=' + String(sch.id) + ': '
-        + (err && err.message ? err.message : String(err))
-        + '; stream bisa tetap jalan sampai dihentikan manual.');
+    const ownsLive = !otherLiveSchedule(activeDb, sch, identity);
+    if (ownsLive) {
+      try {
+        sm.stopStream(Number(sch.stream_id));
+      } catch (err) {
+        console.error('[scheduler] Gagal menghentikan stream jadwal '
+          + 'id=' + String(sch.id) + ': '
+          + (err && err.message ? err.message : String(err))
+          + '; stream bisa tetap jalan sampai dihentikan manual.');
+      }
     }
 
     handleScheduleCompletion(sch, activeDb, tz, now);
+    // Round 24: a timed stop that failed leaves the mark on
+    // the advanced/done row, so edit/delete/resume cannot
+    // quietly proceed over a still-pushing stream; tick
+    // clears it once the stream is proven stopped.
+    if (ownsLive && streamStillRunning(activeDb, sch, sm)) {
+      markStopFailed(activeDb, sch);
+    }
   }
 
   // 3. Mark done or advance any started schedule whose stream has exited on its own.
@@ -863,7 +953,9 @@ function reconcileInner(customDb, customTz, customNow) {
   // 1. One-time schedules that were left 'started', 'stopping', or 'finishing' when server was down
   activeDb.prepare(`
     UPDATE schedules SET status = 'error',
-    last_error = 'server restart during scheduled run'
+    last_error = CASE WHEN last_error LIKE 'Stream gagal dihentikan%'
+      THEN last_error
+      ELSE 'server restart during scheduled run' END
     WHERE status IN ('started', 'stopping', 'finishing')
       AND (schedule_type = 'once' OR daily_time_start IS NULL)
   `).run();
@@ -891,8 +983,9 @@ function reconcileInner(customDb, customTz, customNow) {
     });
   for (const sch of missedOnce()) {
     updateScheduleRow(activeDb, sch,
-      "status = 'done', "
-      + "last_error = 'missed scheduled window during server downtime'",
+      "status = 'done', last_error = "
+      + preserveMark(
+        "'missed scheduled window during server downtime'"),
       [], " AND status = 'pending'");
   }
   verifyReconcile('jendela sekali jalan terlewat',
