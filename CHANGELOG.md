@@ -9,6 +9,8 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.32] - 2026-12-20
+
 ### Added
 - **Penjaga koneksi YouTube**: channel tertaut kini dicek di latar tiap 6 jam (cek pertama sesudah jeda boot 60 detik, tidak menghalangi startup), bukan hanya saat halaman YouTube dibuka/upload/jadwal live mulai. Token dicabut/kedaluwarsa atau kredensial OAuth berubah ditandai mati persisten per channel (status + waktu cek terakhir + alasan ringkas tanpa secret); gangguan sesaat (jaringan, timeout, kuota, 5xx) tidak menandai mati dan tidak alarm, dicoba lagi siklus berikut. Channel mati muncul di lonceng notifikasi topbar ("perlu tautkan ulang", ikut badge) dan badge halaman YouTube dari sumber yang sama, lalu hilang sesudah koneksi valid lagi/ditautkan ulang. Tanpa channel tertaut atau kredensial belum diset, penjaga diam tanpa error.
 
