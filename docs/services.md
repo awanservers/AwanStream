@@ -765,6 +765,7 @@ Helper internal `parseLocalToUTC(str, tz)` — convert `YYYY-MM-DDTHH:MM` (brows
 | GET | `/youtube/connect` | Redirect ke Google OAuth consent screen |
 | GET | `/youtube/callback` | OAuth callback handler — exchange code, persist tokens |
 | POST | `/youtube/disconnect/:id?` | Revoke channel terpilih (tanpa id: semua, per-token) |
+| POST | `/youtube/validate/:id` | Paksa validasi ulang satu channel (eksplisit, abaikan TTL) |
 | POST | `/youtube/upload/:videoId` | Start upload ke channel terpilih (urlencoded/multipart; JSON kalau Accept: application/json) |
 | POST | `/youtube/uploads/:uploadId/resume` | Lanjutkan sesi resumable tersimpan |
 | GET | `/youtube/upload/:jobId/progress` | JSON progress polling |

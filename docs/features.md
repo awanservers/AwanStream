@@ -639,7 +639,7 @@ pending → started → done | error
 **Teknis:**
 - Tabel: `youtube_uploads` (video_id, account_id, channel_id, title, description, tags, is_ai_content, template_id, privacy, category_id, status, bytes_sent, total_bytes, percent, resumable_session_enc, last_error, started_at, finished_at)
 - Status: `pending → uploading → done | error | cancelled`
-- Resumable sungguhan mengikuti protokol YouTube (POST session URI → PUT chunk `Content-Range` → 308/`Range`; putus/5xx → query `bytes */total` lalu lanjut dari offset terkonfirmasi). Bukan `videos.insert` multipart googleapis yang mengulang dari nol. Sesi tersimpan terenkripsi, jadi restart server melanjutkan sesi yang sama selama belum kedaluwarsa (404 sesi = error jujur, mulai baru). Cancel ikut `DELETE` sesi di YouTube.
+- Resumable sungguhan mengikuti protokol YouTube (POST session URI → PUT chunk `Content-Range` → 308/`Range`; putus/5xx → query `bytes */total` lalu lanjut dari offset terkonfirmasi). Bukan `videos.insert` multipart googleapis yang mengulang dari nol. Sesi tersimpan terenkripsi, jadi restart server melanjutkan sesi yang sama selama belum kedaluwarsa (404 sesi = error jujur, mulai baru). Cancel ikut `DELETE` sesi di YouTube. Setiap request punya timeout (chunk diskalakan ukuran); kegagalan transien 429/5xx/network/timeout pada create/query/chunk di-retry backoff, kuota/auth tidak (401 refresh sekali). Session URI hanya https `*.googleapis.com`. Baris video menampilkan upload terbaru kronologis termasuk tombol Lanjutkan + warning/`last_error` sesudah reload, dan modal reset field antar-video.
 - Error kuota/batas upload/rate-limit dipetakan ke pesan jelas dan tidak di-retry otomatis. Form modal dikirim urlencoded (server juga menerima multipart lama) supaya field tidak hilang.
 - Log per upload: `logs/youtube-upload-<id>.log` (tanpa token/session URI); error log tidak menjatuhkan proses.
 
@@ -651,6 +651,7 @@ Modal ditutup mid-upload: tombol persen di kartu/baris video membuka lagi modal 
 - `GET /youtube` — koneksi channel + template + analytics nyata
 - `GET /youtube/connect` / `GET /youtube/callback` — OAuth
 - `POST /youtube/disconnect/:id?` — revoke channel terpilih (tanpa id: semua channel)
+- `POST /youtube/validate/:id` — paksa validasi ulang satu channel (tombol Validasi Ulang; halaman lain tidak memvalidasi)
 - `POST /youtube/templates`, `POST /youtube/templates/:id/delete`
 - `POST /youtube/upload/:videoId` — start upload (JSON bila Accept: application/json)
 - `POST /youtube/uploads/:uploadId/resume` — lanjutkan sesi resumable tersimpan

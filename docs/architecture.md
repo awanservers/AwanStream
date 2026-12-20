@@ -129,20 +129,21 @@ JSON endpoints untuk polling:
 - Probe metadata: codec, duration, bitrate, sample rate, channels (mono/stereo)
 
 ### `src/youtubeManager.js` (YouTube OAuth)
-- State: tabel `youtube_accounts` (single-row model)
+- State: tabel `youtube_accounts` — **multi-channel**, satu baris per channel, token terenkripsi at-rest
 - OAuth credentials (Client ID + Secret) dari env (`.env`), bukan DB — itu app-level secret
-- User tokens (access + refresh) di DB
-- Auto-refresh transparently via googleapis `oauth2.on('tokens')` event handler — persist refreshed tokens kembali ke DB
+- `connected` = tervalidasi ke API (`channels.list mine=true`, channel_id cocok) dan segar; TTL validasi 10 menit berlaku untuk state valid/invalid/unknown, revalidasi paksa hanya aksi eksplisit halaman YouTube (tombol Validasi Ulang/upload/resume) — halaman aset/profil tidak memblokir menunggu API
+- Auto-refresh via googleapis `oauth2.on('tokens')` — persist token baru ke DB
+- Disconnect per-token; revoke gagal/token tak terdekripsi mempertahankan baris + laporan gagal
 - Scopes: `youtube.upload` + `youtube.readonly`
 
 ### `src/youtubeUploader.js` (YouTube Upload)
-- State: `jobs: Map<jobId, { jobState, abortController, logStream }>` + tabel `youtube_uploads`
-- `start(videoId, options)` — fire-and-forget, return jobId. Upload jalan async.
-- Resumable upload via googleapis `youtube.videos.insert({ media: { body: fs.createReadStream(...) } })` — library handle chunked transfer + auto-retry transparently
-- AbortController untuk cancel mid-upload
-- Progress via `onUploadProgress` callback, persist ke DB tiap 5%
-- On success: row update `status='done'`, `youtube_video_id` set
-- Reconcile on boot: stale `pending`/`uploading` → `error`
+- State: `jobs: Map<jobId, { jobState, abortController, logStream, sessionUri }>` + tabel `youtube_uploads`
+- `start(videoId, options)` — fire-and-forget, return jobId. Upload jalan async ke channel terpilih eksplisit
+- Resumable protokol asli via `fetch`: POST session URI → PUT chunk `Content-Range` → 308/`Range`; bukan multipart googleapis. Timeout per request (chunk diskalakan), retry backoff untuk transien 429/5xx/network/timeout pada create/query/chunk, query offset sesudah putus; kuota/auth tidak di-retry (401 refresh sekali)
+- Session URI allowlist https `*.googleapis.com`, terenkripsi di DB, tidak di-log; cancel = abort + `DELETE` sesi
+- Progress = byte terkonfirmasi server, persist ke DB per chunk
+- On success: row `status='done'`, `youtube_video_id` set, warning privasi/channel berbeda disimpan di `last_error` dan dirender di baris video
+- Reconcile on boot: pending/uploading bersesi → resume (validasi akun dulu); tanpa sesi → `error`
 
 ### `src/auth.js`
 - `requireAuth` — cek `req.session.userId`, kalau tidak ada: redirect `/login` (HTML) atau 401 JSON
@@ -238,19 +239,28 @@ audio_tracks (
 )
 
 youtube_accounts (
-  id, channel_id, channel_title,
-  access_token, refresh_token,        -- secrets, never expose
+  id, channel_id, channel_title,      -- satu baris per channel
+  access_token, refresh_token,        -- secrets terenkripsi, never expose
   token_type, scope, expiry_date,
+  thumbnail_url, subscriber_count, video_count, view_count, custom_url,
+  hidden_subscriber_count,            -- 1 = subscriber disembunyikan (bukan 0)
+  validation_state,                   -- valid | invalid | unknown (TTL 10 mnt)
+  last_validated_at, validation_error,
   created_at, updated_at
 )
 
 youtube_uploads (
-  id, video_id FK,
+  id, video_id FK, account_id, channel_id,
   youtube_video_id,                   -- set after upload completes
-  title, privacy, category_id,
+  title, description, tags, is_ai_content, template_id,
+  privacy, category_id,
   status TEXT DEFAULT 'pending',      -- pending | uploading | done | error | cancelled
   bytes_sent, total_bytes, percent,
+  resumable_session_enc,              -- sesi resumable terenkripsi, never expose
   last_error, started_at, finished_at, created_at
+)
+youtube_templates (
+  id, title, description, tags, category_id, privacy, is_ai_content, created_at
 )
 ```
 
@@ -311,8 +321,9 @@ pending    --start upload→       uploading
 uploading  --complete→           done (youtube_video_id set)
 uploading  --error→              error (last_error set)
 uploading  --user cancel→        cancelled
-pending    --server restart→     error (via reconcileOnBoot)
-uploading  --server restart→     error (via reconcileOnBoot)
+pending    --server restart→     resume sesi tersimpan / error bila tanpa sesi
+uploading  --server restart→     resume sesi tersimpan / error bila tanpa sesi
+error      --resume (validasi akun dulu)→ pending → uploading dari offset terkonfirmasi
 ```
 
 ### Audio Track

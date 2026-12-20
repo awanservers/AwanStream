@@ -40,10 +40,10 @@ Fitur utama:
 - **Codec validation** sebelum stream start (H.264 + AAC check)
 
 ### YouTube Upload
-- **OAuth2 multi-channel** — tiap channel satu baris; koneksi divalidasi ke API (`channels.list mine=true`, channel_id cocok, validasi segar) sebelum dianggap connected; exchange gagal fetch channel tidak menyimpan akun hantu. Disconnect mencabut token channel yang dimaksud (semua = per-token, gagal revoke mempertahankan baris).
+- **OAuth2 multi-channel** — tiap channel satu baris; koneksi divalidasi ke API (`channels.list mine=true`, channel_id cocok, validasi segar) sebelum dianggap connected; TTL validasi 10 menit untuk semua state (valid/invalid/unknown), paksa validasi hanya tombol eksplisit halaman YouTube/upload/resume — halaman aset/profil tidak memvalidasi. Exchange gagal fetch/INSERT tidak menyimpan akun hantu dan mencabut token baru. Disconnect mencabut token channel yang dimaksud (semua = per-token; gagal revoke/token tak terdekripsi mempertahankan baris + laporan gagal).
 - **Tombol upload di kartu/list video** membuka modal: channel tujuan (wajib eksplisit bila >1), template (deskripsi/tag/kategori/privasi/deklarasi Konten AI; nama template bukan judul), title, deskripsi, tag, privacy (dikirim persis), category, centang Konten AI (`containsSyntheticMedia`). Form urlencoded; server juga menerima multipart lama.
-- **Resumable sungguhan** protokol YouTube (session URI + chunk Content-Range + query offset), bukan multipart googleapis: putus/restart lanjut dari offset terkonfirmasi (sesi terenkripsi di DB, tidak di-log), cancel ikut DELETE sesi, error kuota dipetakan dan tidak di-retry otomatis, progress per chunk terkonfirmasi, badge persen + tombol lanjutkan di baris video.
-- **Analytics jujur**: hanya subscriber/video/views nyata dari statistik channel; jam tonton/pendapatan tidak tersedia dari API/scope saat ini dan tidak ditebak.
+- **Resumable sungguhan** protokol YouTube (session URI + chunk Content-Range + query offset), bukan multipart googleapis: putus/restart lanjut dari offset terkonfirmasi (sesi terenkripsi di DB, tidak di-log), cancel ikut DELETE sesi, error kuota dipetakan dan tidak di-retry otomatis, progress per chunk terkonfirmasi, badge persen + tombol lanjutkan di baris video (baris upload terbaru kronologis yang ditampilkan; warning privasi-berbeda/`last_error` dirender di baris sesudah reload). Modal reset semua field antar-video ke default eksplisit.
+- **Analytics jujur**: hanya subscriber/video/views nyata dari channel valid+segar yang dijumlah (invalid/stale tidak ikut, subscriber tersembunyi tampil "disembunyikan" bukan 0); jam tonton/pendapatan tidak tersedia dari API/scope saat ini dan tidak ditebak.
 - Setelah upload: "Open in YouTube Studio" + "View on YouTube"; privasi yang diterapkan YouTube berbeda dari pilihan ditampilkan sebagai peringatan.
 
 ### UI / UX
@@ -66,7 +66,7 @@ Fitur utama:
 - `morgan` untuk HTTP request logging (NestJS-style custom format)
 - `bcryptjs` untuk password hash
 - `axios` untuk HTTP download (Google Drive, direct URL)
-- **`googleapis`** untuk YouTube OAuth + upload (resumable)
+- **`googleapis`** untuk YouTube OAuth; upload resumable via `fetch` protokol asli (timeout per request, retry transien create/query/chunk, session URI allowlist https `*.googleapis.com`)
 - **FFmpeg + ffprobe** (dari system `$PATH`) untuk transcode, RTMP push, codec validation, media probe, loop, audio mix
 - Child process spawn per stream / per transcode job — **bukan** queue terpusat
 - `setInterval` 15 detik di main process untuk scheduler (no external cron)
@@ -257,7 +257,7 @@ Lihat `docs/deployment.md` section "WSL (Ubuntu 24.04) development notes" untuk 
 - Pakai `transcoder.validateCodec(path)` sebelum start stream di Copy mode.
 - Pakai `uniqueTitle(base)` pattern di route videos untuk auto-suffix duplicate titles.
 - Pakai `audioManager.getFilePath(id)` untuk resolve audio file path (jangan query langsung tabel videos).
-- Pakai `youtubeManager.getAuthedClient()` untuk dapat OAuth2 client yang auto-refresh.
+- Pakai `youtubeManager.getAuthedClient(id)` / `getAccessToken(id)` untuk channel terpilih (auto-refresh); jangan fallback channel terakhir.
 
 **Don't:**
 - Jangan introduce framework baru (Next.js, React, TypeScript, ORM) tanpa diskusi. Project ini sengaja simple.
@@ -281,7 +281,6 @@ Urut dari yang paling feasible:
 8. **Disk usage warning** — alert di dashboard kalau disk > 85%.
 9. **Re-enable chunked upload** — backend sudah ada (`src/chunkUpload.js`), tinggal wire ke client dengan logic resume yang robust.
 10. **YouTube Phase 3** — set thumbnail via API, set tags/description templates, schedule publish via API.
-11. **Encrypt YouTube tokens at rest** — pakai SESSION_SECRET sebagai master key untuk encrypt access_token + refresh_token di DB.
 
 ## Lihat juga
 
