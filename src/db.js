@@ -201,19 +201,89 @@ function ensureSchema() {
     );
   `);
 
+  // Round 13: canonicalize case-variant identifiers. A legacy /
+  // hand-restored schema may declare Type/TYPE/Shuffle/Folder_ID
+  // (or even a Playlists table). SQLite resolves those names
+  // case-insensitively in SQL, but better-sqlite3 row keys keep the
+  // declared case, so row.type / row.name came back undefined in
+  // JS/EJS. Rename any mixed-case table/column to its lowercase
+  // form (every app identifier is lowercase snake_case; a collision
+  // is impossible because SQLite already treats the names as one).
+  // RENAME updates trigger/view/FK references. A rename failure is
+  // logged and boot continues — the lowercased PRAGMA checks below
+  // still prevent the duplicate-column crash either way.
+  try {
+    const quoteIdent = (name) => '"' + String(name).replace(/"/g, '""') + '"';
+    const tables = db.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+      .all().map((r) => r.name);
+    for (const table of tables) {
+      const cols = db.prepare('PRAGMA table_info(' + quoteIdent(table) + ')').all();
+      for (const col of cols) {
+        const lower = String(col.name).toLowerCase();
+        if (col.name !== lower) {
+          try {
+            db.exec('ALTER TABLE ' + quoteIdent(table)
+              + ' RENAME COLUMN ' + quoteIdent(col.name)
+              + ' TO ' + quoteIdent(lower));
+          } catch (err) {
+            console.error('[db] Gagal menormalkan nama kolom ' + table + '.'
+              + col.name + ' ke ' + lower + ': '
+              + (err && err.message ? err.message : String(err)));
+          }
+        }
+      }
+      const lowerTable = String(table).toLowerCase();
+      if (table !== lowerTable) {
+        try {
+          db.exec('ALTER TABLE ' + quoteIdent(table)
+            + ' RENAME TO ' + quoteIdent(lowerTable));
+        } catch (err) {
+          console.error('[db] Gagal menormalkan nama tabel ' + table
+            + ' ke ' + lowerTable + ': '
+            + (err && err.message ? err.message : String(err)));
+        }
+      }
+    }
+  } catch (err) {
+    console.error('[db] Normalisasi nama tabel/kolom gagal: '
+      + (err && err.message ? err.message : String(err)));
+  }
+
   // Fitur AI sudah dihapus: bersihkan sisa pengaturannya (termasuk API
   // key tersimpan) dari install lama. Idempotent, aman tiap boot.
   try {
     db.prepare("DELETE FROM settings WHERE key IN ('ai_provider', 'ai_base_url', 'ai_api_key', 'ai_model')").run();
   } catch (_) { /* settings table optional on very old DBs */ }
 
-  // Lightweight migrations: add encode-related columns to existing installs.
-  const cols = db.prepare('PRAGMA table_info(streams)').all().map((c) => c.name);
-  const add = (name, type, def) => {
-    if (!cols.includes(name)) {
-      db.exec(`ALTER TABLE streams ADD COLUMN ${name} ${type} DEFAULT ${def}`);
+  // Round 13: SQLite identifiers are case-insensitive, but PRAGMA
+  // table_info returns column names exactly as declared. A legacy /
+  // hand-restored schema may declare Type/TYPE/Shuffle/Folder_ID;
+  // a case-sensitive includes() then tried to ADD COLUMN type again
+  // and boot crashed with "duplicate column name". Every migration
+  // column list below is normalized to lowercase before includes(),
+  // and every ALTER failure is logged with its table.column before
+  // being rethrown (boot still fails loudly, never silently).
+  const tableCols = (table) => db.prepare('PRAGMA table_info(' + table + ')')
+    .all().map((c) => String(c.name).toLowerCase());
+  const addColumn = (table, cols, name, type, def) => {
+    if (cols.includes(name)) return false;
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type} DEFAULT ${def}`);
+    } catch (err) {
+      console.error('[db] Migrasi kolom ' + table + '.' + name + ' gagal: '
+        + (err && err.message ? err.message : String(err)));
+      throw err;
     }
+    cols.push(name);
+    return true;
   };
+  const makeAdder = (table, cols) => (name, type, def) =>
+    addColumn(table, cols, name, type, def);
+
+  // Lightweight migrations: add encode-related columns to existing installs.
+  const cols = tableCols('streams');
+  const add = makeAdder('streams', cols);
   add('re_encode', 'INTEGER NOT NULL', '1');
   add('video_bitrate', 'TEXT', "'2500k'");
   add('keyframe_interval', 'INTEGER NOT NULL', '2');
@@ -231,12 +301,8 @@ function ensureSchema() {
   add('playlist_shuffle', 'INTEGER', 'NULL');
   add('playlist_loop', 'INTEGER', 'NULL');
 
-  const vcols = db.prepare('PRAGMA table_info(videos)').all().map((c) => c.name);
-  const addv = (name, type, def) => {
-    if (!vcols.includes(name)) {
-      db.exec(`ALTER TABLE videos ADD COLUMN ${name} ${type} DEFAULT ${def}`);
-    }
-  };
+  const vcols = tableCols('videos');
+  const addv = makeAdder('videos', vcols);
   // Existing rows are raw uploads, so mark them as 'uploaded' (not 'ready')
   // to reflect the actual file state.
   addv('status', 'TEXT NOT NULL', "'uploaded'");
@@ -258,10 +324,19 @@ function ensureSchema() {
   try { db.exec("UPDATE videos SET status='uploaded' WHERE status='transcoding'"); } catch (_) {}
 
   // Playlist migrations.
-  const pcols = db.prepare('PRAGMA table_info(playlists)').all().map((c) => c.name);
-  if (!pcols.includes('shuffle')) {
-    db.exec(`ALTER TABLE playlists ADD COLUMN shuffle INTEGER NOT NULL DEFAULT 0`);
-  }
+  const pcols = tableCols('playlists');
+  const addp = makeAdder('playlists', pcols);
+  // Round 13: CREATE TABLE IF NOT EXISTS adds nothing to an existing
+  // (legacy / partially restored) table, so base columns the queries
+  // rely on may be missing entirely — GET /playlists then 500s on
+  // p.created_at / p.name with no migration log. Add any missing base
+  // column with a safe default. created_at cannot default to
+  // CURRENT_TIMESTAMP in ALTER TABLE, so existing rows get NULL
+  // (sorts last under ORDER BY created_at DESC) instead of a fake date.
+  addp('name', 'TEXT NOT NULL', "''");
+  addp('loop_playlist', 'INTEGER NOT NULL', '1');
+  addp('created_at', 'DATETIME', 'NULL');
+  addp('shuffle', 'INTEGER NOT NULL', '0');
   // Round 12: a DB old enough to have NO type column at all gets
   // every existing row filled with the ALTER default 'video', so
   // content inference at the end (which only looks at ''/NULL rows)
@@ -274,27 +349,80 @@ function ensureSchema() {
   // '' and are retried next boot instead of being stranded). The
   // ALTER default itself stays 'video': inserts after the migration
   // rely on it (create-playlist-from-folder inserts without type).
-  let playlistTypeColumnAdded = false;
-  if (!pcols.includes('type')) playlistTypeColumnAdded = true;
-  if (playlistTypeColumnAdded) {
-    db.transaction(() => {
-      db.exec(`ALTER TABLE playlists ADD COLUMN type TEXT NOT NULL DEFAULT 'video'`);
-      db.exec(`UPDATE playlists SET type=''`);
-    })();
+  if (!pcols.includes('type')) {
+    try {
+      db.transaction(() => {
+        db.exec(`ALTER TABLE playlists ADD COLUMN type TEXT NOT NULL DEFAULT 'video'`);
+        db.exec(`UPDATE playlists SET type=''`);
+      })();
+    } catch (err) {
+      // e.g. a BEFORE UPDATE trigger RAISE(ABORT) on a type-less
+      // table: boot still fails (the '' marking must not be skipped
+      // silently), but the log names the table/column first.
+      console.error('[db] Migrasi kolom type tabel playlists '
+        + '(ALTER + penandaan baris lama) gagal: '
+        + (err && err.message ? err.message : String(err)));
+      throw err;
+    }
+    pcols.push('type');
   }
-  if (!pcols.includes('user_id')) {
-    db.exec(`ALTER TABLE playlists ADD COLUMN user_id INTEGER DEFAULT NULL`);
-  }
+  addp('user_id', 'INTEGER', 'NULL');
 
   // Folders migrations: folder type (video or audio)
-  const fcols = db.prepare('PRAGMA table_info(folders)').all().map((c) => c.name);
-  let folderTypeColumnAdded = false;
-  if (!fcols.includes('type')) folderTypeColumnAdded = true;
-  if (folderTypeColumnAdded) {
-    db.transaction(() => {
-      db.exec(`ALTER TABLE folders ADD COLUMN type TEXT NOT NULL DEFAULT 'video'`);
-      db.exec(`UPDATE folders SET type=''`);
-    })();
+  const fcols = tableCols('folders');
+  const addf = makeAdder('folders', fcols);
+  // Round 13: same missing-base-column guard as playlists above.
+  addf('name', 'TEXT NOT NULL', "''");
+  addf('created_at', 'DATETIME', 'NULL');
+  if (!fcols.includes('type')) {
+    try {
+      db.transaction(() => {
+        db.exec(`ALTER TABLE folders ADD COLUMN type TEXT NOT NULL DEFAULT 'video'`);
+        db.exec(`UPDATE folders SET type=''`);
+      })();
+    } catch (err) {
+      console.error('[db] Migrasi kolom type tabel folders '
+        + '(ALTER + penandaan baris lama) gagal: '
+        + (err && err.message ? err.message : String(err)));
+      throw err;
+    }
+    fcols.push('type');
+  }
+
+  // Round 13: content-table column guards. An existing
+  // playlist_items without position let inference succeed, then
+  // GET /playlists 500ed on ORDER BY pi.position. Add every missing
+  // content column the handlers read/write, with safe defaults —
+  // EXCEPT playlist_id: a content table without playlist_id keeps
+  // the round-12 behaviour (inference for that side fails, logs
+  // once, rows stay ''/NULL and are retried next boot); inventing
+  // the column here would silently orphan every existing row.
+  const contentColumnGuards = [
+    ['playlist_items', [
+      ['video_id', 'INTEGER', 'NULL'],
+      ['position', 'INTEGER NOT NULL', '0'],
+    ]],
+    ['playlist_audio_items', [
+      ['audio_id', 'INTEGER', 'NULL'],
+      ['position', 'INTEGER NOT NULL', '0'],
+    ]],
+    ['playlist_title_items', [
+      ['title', 'TEXT NOT NULL', "''"],
+      ['description', 'TEXT', "''"],
+      ['tags', 'TEXT', "''"],
+      ['position', 'INTEGER NOT NULL', '0'],
+      ['created_at', 'DATETIME', 'NULL'],
+    ]],
+    ['playlist_thumbnail_items', [
+      ['image_id', 'INTEGER', 'NULL'],
+      ['custom_title', 'TEXT', 'NULL'],
+      ['position', 'INTEGER NOT NULL', '0'],
+      ['created_at', 'DATETIME', 'NULL'],
+    ]],
+  ];
+  for (const [table, columns] of contentColumnGuards) {
+    const addc = makeAdder(table, tableCols(table));
+    for (const [name, type, def] of columns) addc(name, type, def);
   }
 
   // Legacy rows predating the type columns can carry type='' (or NULL
@@ -308,12 +436,8 @@ function ensureSchema() {
   // (they get the 'video' default and keep it).
 
   // Audio tracks migrations: loudness metadata (EBU R128 / ITU BS.1770).
-  const acols = db.prepare('PRAGMA table_info(audio_tracks)').all().map((c) => c.name);
-  const adda = (name, type, def) => {
-    if (!acols.includes(name)) {
-      db.exec(`ALTER TABLE audio_tracks ADD COLUMN ${name} ${type} DEFAULT ${def}`);
-    }
-  };
+  const acols = tableCols('audio_tracks');
+  const adda = makeAdder('audio_tracks', acols);
   adda('integrated_lufs', 'REAL', 'NULL');     // measured integrated loudness (LUFS)
   adda('true_peak_db', 'REAL', 'NULL');        // measured true peak (dBFS)
   adda('loudness_range', 'REAL', 'NULL');      // measured LRA (LU)
@@ -330,23 +454,15 @@ function ensureSchema() {
 
   // Images migrations: verification status (queue-full imports stay
   // 'unverified' + re-probe instead of being deleted or orphaned).
-  const icols = db.prepare('PRAGMA table_info(images)').all().map((c) => c.name);
-  const addi = (name, type, def) => {
-    if (!icols.includes(name)) {
-      db.exec(`ALTER TABLE images ADD COLUMN ${name} ${type} DEFAULT ${def}`);
-    }
-  };
+  const icols = tableCols('images');
+  const addi = makeAdder('images', icols);
   addi('status', 'TEXT NOT NULL', "'uploaded'");
   addi('last_error', 'TEXT', 'NULL');
   addi('folder_id', 'INTEGER', 'NULL');
 
   // Schedules migrations.
-  const scols = db.prepare('PRAGMA table_info(schedules)').all().map((c) => c.name);
-  const addsc = (name, type, def) => {
-    if (!scols.includes(name)) {
-      db.exec(`ALTER TABLE schedules ADD COLUMN ${name} ${type} DEFAULT ${def}`);
-    }
-  };
+  const scols = tableCols('schedules');
+  const addsc = makeAdder('schedules', scols);
   addsc('schedule_type', 'TEXT NOT NULL', "'daily'");
   addsc('daily_time_start', 'TEXT', 'NULL');
   addsc('daily_time_stop', 'TEXT', 'NULL');
@@ -379,12 +495,8 @@ function ensureSchema() {
   addsc('subset_mode', 'TEXT', "'sequential'");
 
   // YouTube accounts migrations
-  const ytcols = db.prepare('PRAGMA table_info(youtube_accounts)').all().map((c) => c.name);
-  const addyt = (name, type, def) => {
-    if (!ytcols.includes(name)) {
-      db.exec(`ALTER TABLE youtube_accounts ADD COLUMN ${name} ${type} DEFAULT ${def}`);
-    }
-  };
+  const ytcols = tableCols('youtube_accounts');
+  const addyt = makeAdder('youtube_accounts', ytcols);
   addyt('thumbnail_url', 'TEXT', 'NULL');
   addyt('subscriber_count', 'INTEGER NOT NULL', '0');
   addyt('video_count', 'INTEGER NOT NULL', '0');
@@ -405,12 +517,8 @@ function ensureSchema() {
   // YouTube uploads: channel terpilih + metadata persis yang dikirim +
   // sesi resumable (terenkripsi, capability URL) supaya upload bisa
   // dilanjutkan sesudah putus/restart, bukan mulai dari nol.
-  const yupcols = db.prepare('PRAGMA table_info(youtube_uploads)').all().map((c) => c.name);
-  const addyup = (name, type, def) => {
-    if (!yupcols.includes(name)) {
-      db.exec(`ALTER TABLE youtube_uploads ADD COLUMN ${name} ${type} DEFAULT ${def}`);
-    }
-  };
+  const yupcols = tableCols('youtube_uploads');
+  const addyup = makeAdder('youtube_uploads', yupcols);
   addyup('account_id', 'INTEGER', 'NULL');
   addyup('channel_id', 'TEXT', 'NULL');
   addyup('description', 'TEXT', 'NULL');
@@ -430,12 +538,8 @@ function ensureSchema() {
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`);
   // Users migrations: track last successful login for the profile page.
-  const ucols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
-  const addu = (name, type, def) => {
-    if (!ucols.includes(name)) {
-      db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type} DEFAULT ${def}`);
-    }
-  };
+  const ucols = tableCols('users');
+  const addu = makeAdder('users', ucols);
   addu('last_login_at', 'DATETIME', 'NULL');
   addu('last_login_ip', 'TEXT', 'NULL');
   // Bumped on every password change/reset. Sessions store the version they
@@ -548,6 +652,114 @@ function ensureSchema() {
   } catch (err) {
     console.error('[db] Inferensi tipe playlist lama gagal; playlist type \'\'/NULL '
       + 'dibiarkan dan dicoba lagi boot berikutnya: '
+      + (err && err.message ? err.message : String(err)));
+  }
+
+  // Round 13: orphan references must not be inherited by the next
+  // new playlist/folder. If playlists was emptied with foreign_keys
+  // OFF (or partially restored) while playlist_items /
+  // playlist_title_items still point at playlist_id=1, the first
+  // playlist created after boot reused id=1 and silently inherited
+  // those items; same for folder_id in videos/audio_tracks/images.
+  // Detect positive reference ids with no target row and make sure
+  // that id can never be handed out again — WITHOUT deleting the
+  // orphan data:
+  //   - AUTOINCREMENT target: advance sqlite_sequence past the
+  //     highest orphan id (logged once, when it actually moves;
+  //     if the sequence is already past it, reuse is already
+  //     impossible and nothing is logged or changed).
+  //   - Non-AUTOINCREMENT target (hand-built schema): there is no
+  //     sequence to advance and a freed max id CAN be reused, so
+  //     quarantine the orphans by negating the reference
+  //     (playlist_id=1 -> -1; ids handed out are always positive).
+  //     Rows and contents are preserved and the move is logged.
+  // A reference table missing the column (e.g. playlist_title_items
+  // without playlist_id) is skipped here — round-12 inference above
+  // already logs that side and retries next boot. A failure in this
+  // guard is logged and never crashes boot.
+  const guardOrphanRefs = (target, refs) => {
+    const orphans = new Set();
+    const sources = [];
+    for (const [table, column] of refs) {
+      if (!tableCols(table).includes(column)) continue;
+      const rows = db.prepare(
+        'SELECT DISTINCT ' + column + ' AS ref FROM ' + table
+        + ' WHERE ' + column + ' IS NOT NULL AND ' + column + ' > 0'
+        + ' AND ' + column + ' NOT IN (SELECT id FROM ' + target + ')').all();
+      if (rows.length) {
+        sources.push(table + '.' + column);
+        for (const r of rows) {
+          const ref = Number(r.ref);
+          if (Number.isInteger(ref) && ref > 0) orphans.add(ref);
+        }
+      }
+    }
+    if (!orphans.size) return;
+    const maxOrphan = Math.max(...orphans);
+    const targetSql = (db.prepare(
+      "SELECT sql FROM sqlite_master WHERE type='table' AND name=?")
+      .get(target) || {}).sql || '';
+    if (/AUTOINCREMENT/i.test(targetSql)) {
+      const seqTable = db.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'")
+        .get();
+      const seqRow = seqTable && db.prepare(
+        'SELECT seq FROM sqlite_sequence WHERE name=?').get(target);
+      const currentSeq = seqRow ? Number(seqRow.seq) : 0;
+      if (currentSeq < maxOrphan) {
+        if (seqRow) {
+          db.prepare('UPDATE sqlite_sequence SET seq=? WHERE name=?')
+            .run(maxOrphan, target);
+        } else {
+          db.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)')
+            .run(target, maxOrphan);
+        }
+        console.error('[db] Referensi yatim ' + sources.join(', ')
+          + ' menunjuk id ' + [...orphans].sort((a, b) => a - b).join(', ')
+          + ' yang tidak ada di tabel ' + target
+          + '; sqlite_sequence ' + target + ' dimajukan ke ' + maxOrphan
+          + ' agar baris ' + target + ' baru tidak mewarisi data yatim itu. '
+          + 'Data yatim tidak dihapus.');
+      }
+    } else {
+      const list = [...orphans].sort((a, b) => a - b);
+      const placeholders = list.map(() => '?').join(', ');
+      db.transaction(() => {
+        for (const [table, column] of refs) {
+          if (!tableCols(table).includes(column)) continue;
+          db.prepare('UPDATE ' + table + ' SET ' + column + ' = -' + column
+            + ' WHERE ' + column + ' IN (' + placeholders + ')').run(...list);
+        }
+      })();
+      console.error('[db] Referensi yatim ' + sources.join(', ')
+        + ' menunjuk id ' + list.join(', ')
+        + ' yang tidak ada di tabel ' + target + ' (tanpa AUTOINCREMENT); '
+        + 'referensi yatim dikarantina ke id negatif agar baris ' + target
+        + ' baru tidak mewarisinya. Data yatim tidak dihapus.');
+    }
+  };
+  try {
+    guardOrphanRefs('playlists', [
+      ['playlist_items', 'playlist_id'],
+      ['playlist_audio_items', 'playlist_id'],
+      ['playlist_title_items', 'playlist_id'],
+      ['playlist_thumbnail_items', 'playlist_id'],
+      ['streams', 'playlist_id'],
+      ['streams', 'title_playlist_id'],
+      ['streams', 'thumbnail_playlist_id'],
+    ]);
+  } catch (err) {
+    console.error('[db] Penjaga referensi yatim playlist gagal: '
+      + (err && err.message ? err.message : String(err)));
+  }
+  try {
+    guardOrphanRefs('folders', [
+      ['videos', 'folder_id'],
+      ['audio_tracks', 'folder_id'],
+      ['images', 'folder_id'],
+    ]);
+  } catch (err) {
+    console.error('[db] Penjaga referensi yatim folder gagal: '
       + (err && err.message ? err.message : String(err)));
   }
 }

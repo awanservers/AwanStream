@@ -78,6 +78,9 @@ jobs:
       - name: Round 12 regression tests (no type column at all, split inference failure)
         run: node scripts/test-round12-no-type-column.js
 
+      - name: Round 13 regression tests (case-variant/missing columns, orphan refs)
+        run: node scripts/test-round13-legacy-schema-orphans.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 
