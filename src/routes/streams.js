@@ -765,6 +765,7 @@ router.post('/', (req, res) => {
     streamId: null,
     rtmpUrl: effectiveRtmpUrl,
     plainKey: decryptSecret(effectiveStreamKey),
+    keyEnc: effectiveStreamKey,
   })) {
     return res.redirect(back + '?error='
       + markedLiveError('Tidak ada yang disimpan.'));
@@ -846,6 +847,7 @@ router.post('/:id/start', async (req, res) => {
       streamId: existing.id,
       rtmpUrl: existing.rtmp_url,
       plainKey: decryptSecret(existing.stream_key),
+      keyEnc: existing.stream_key,
     })) {
       return res.redirect(back + '?error='
         + markedLiveError('Stream tidak dimulai.'));
@@ -931,6 +933,7 @@ router.post('/:id/schedule', (req, res) => {
     streamId: stream.id,
     rtmpUrl: stream.rtmp_url,
     plainKey: decryptSecret(stream.stream_key),
+    keyEnc: stream.stream_key,
   })) {
     return res.redirect(back + '?error='
       + markedLiveError('Tidak ada yang disimpan.'));
@@ -1090,6 +1093,7 @@ router.post('/:id/edit', (req, res) => {
         streamId: id,
         rtmpUrl: rtmpUrlS.trim(),
         plainKey: decryptSecret(nextStreamKey),
+        keyEnc: nextStreamKey,
       }, schedulePlan.pending
         ? { identity: schedulePlan.identity, row: schedulePlan.pending }
         : undefined)) {

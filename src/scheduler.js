@@ -7,7 +7,8 @@ const {
   computeNextOccurrence, isValidTime, isRealYmd, parseRepeatDays,
 } = require('./scheduler/occurrence');
 const { safeTz } = require('./timezone');
-const { decryptSecret } = require('./secretBox');
+const { decryptSecret, isEncrypted } = require('./secretBox');
+const { canonicalRtmpUrl, sameRtmpTarget } = require('./rtmpUrl');
 const { resolveRowIdentity } = require('./rowIdentity');
 const { parseExactId, isSafeId, formatIdForLog, normalizeRow } = require('./exactId');
 const { parseScheduleTime } = require('./scheduleTime');
@@ -342,13 +343,19 @@ function liveTargets(activeDb) {
     FROM schedules sc JOIN streams st ON st.id = sc.stream_id
     WHERE sc.status IN ('started', 'stopping', 'finishing')
   `).safeIntegers(true).all().map(normalizeRow);
-  return rows.map((r) => ({
-    scheduleId: r.schedule_id,
-    scheduleKey: scheduleRowKey(r, identity),
-    streamId: r.stream_id,
-    url: String(r.rtmp_url || '').trim().replace(/\/+$/, ''),
-    key: decryptSecret(r.stream_key) || '',
-  }));
+  return rows.map((r) => {
+    const key = decryptSecret(r.stream_key) || '';
+    return {
+      scheduleId: r.schedule_id,
+      scheduleKey: scheduleRowKey(r, identity),
+      streamId: r.stream_id,
+      url: canonicalRtmpUrl(r.rtmp_url),
+      key,
+      // Round 26: undecryptable live key = unknown target key,
+      // not proven different from the candidate's.
+      keyUnknown: !key && isEncrypted(r.stream_key),
+    };
+  });
 }
 
 function isRecurringSchedule(sch) {
@@ -541,13 +548,19 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     // passes while busy. Claiming it here used to mark it 'started' and
     // later stop the other owner's stream at this schedule's stop_at.
     const live = liveTargets(activeDb);
-    const myUrl = String(sch.stream_rtmp_url || '').trim().replace(/\/+$/, '');
+    // Round 26: canonical endpoint (scheme/host case, host
+    // trailing dot, default port) via the one shared helper,
+    // so a respelled same endpoint is busy, not a double-push.
+    const myUrl = canonicalRtmpUrl(sch.stream_rtmp_url);
     const myKey = decryptSecret(sch.stream_key_enc) || '';
+    const myKeyUnknown = !myKey && isEncrypted(sch.stream_key_enc);
     const busy = sm.isRunning(Number(sch.stream_id)) || live.some((t) =>
       t.scheduleKey !== scheduleRowKey(sch, identity) &&
       ((parseExactId(t.streamId) !== null
           && parseExactId(t.streamId) === parseExactId(sch.stream_id))
-        || (myKey && t.key === myKey && t.url === myUrl)));
+        || sameRtmpTarget(
+          { url: t.url, key: t.key, keyUnknown: t.keyUnknown },
+          { url: myUrl, key: myKey, keyUnknown: myKeyUnknown })));
     if (busy) continue;
 
     // Round 25 mayor: the busy gate above only sees a live
@@ -572,6 +585,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
         streamId: sch.stream_id,
         rtmpUrl: myUrl,
         plainKey: myKey,
+        keyEnc: sch.stream_key_enc,
       });
     } catch (err) {
       // A failed check proves nothing: defer, never start blind.
@@ -595,7 +609,14 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
         + 'memulainya bisa mendorong stream key yang sama dua '
         + 'kali. Jadwal dibiarkan pending dan tanda '
         + 'dipertahankan; hentikan stream itu manual di Sesi '
-        + 'Aktif atau lewat tombol Coba Hentikan Lagi.');
+        + 'Aktif atau lewat tombol Coba Hentikan Lagi.'
+        + (markedRow._markBlockReason === 'key-unknown'
+          ? ' (Stream key salah satu jadwal tidak bisa didekripsi,'
+            + ' jadi tidak terbukti berbeda.)'
+          : markedRow._markBlockReason === 'orphan-unknown'
+            ? ' (Target jadwal bertanda tidak diketahui, jadi'
+              + ' tidak bisa dibuktikan berbeda.)'
+            : ''));
       continue;
     }
 

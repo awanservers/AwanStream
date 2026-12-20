@@ -11,8 +11,8 @@ const {
 } = require('../inputUtils');
 const { validatePostedFields, parseRepeatDaysField, parseNumericField } = require('../postedFields');
 const { toClientStream } = require('../streamKeyMask');
-const { encryptSecret, decryptSecret } = require('../secretBox');
-const { assertValidRtmpUrl } = require('../rtmpUrl');
+const { encryptSecret, decryptSecret, isEncrypted } = require('../secretBox');
+const { assertValidRtmpUrl, sameRtmpTarget } = require('../rtmpUrl');
 const { parsePlaylistMode } = require('../playlistMode');
 const { playlistRefError, postedPlaylistRefs } = require('../playlistTypes');
 const {
@@ -260,8 +260,6 @@ function timingCandidate(timing) {
   };
 }
 
-const normUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
-
 // Find an active schedule that would be live at the same time on the same
 // stream, or on another stream row carrying the same RTMP url + stream key.
 // Paused/done/cancelled schedules do not block; a recurring schedule in
@@ -290,9 +288,15 @@ function findScheduleConflict(candidate, identity, excludeRow, tz) {
     const wantStreamId = parseExactId(identity.streamId);
     const sameStream = rowStreamId !== null && wantStreamId !== null
       && rowStreamId === wantStreamId;
-    const sameTarget = identity.plainKey &&
-      decryptSecret(row.stream_key_enc) === identity.plainKey &&
-      normUrl(row.stream_rtmp_url) === normUrl(identity.rtmpUrl);
+    // Round 26: canonical endpoint + unknown-key gate via the
+    // one shared helper (same as mark gate / scheduler busy).
+    const rowKey = decryptSecret(row.stream_key_enc);
+    const sameTarget = sameRtmpTarget(
+      { url: row.stream_rtmp_url, key: rowKey,
+        keyUnknown: !rowKey && isEncrypted(row.stream_key_enc) },
+      { url: identity.rtmpUrl, key: identity.plainKey,
+        keyUnknown: !identity.plainKey
+          && isEncrypted(identity.keyEnc) });
     if (!sameStream && !sameTarget) continue;
     if (schedulesOverlap(candidate, row, tz)) return row;
   }
@@ -428,6 +432,7 @@ function markedLiveConflict(sch, rowIdentity, stream) {
       streamId: sch && sch.stream_id,
       rtmpUrl: stream && stream.rtmp_url,
       plainKey: stream ? decryptSecret(stream.stream_key) : null,
+      keyEnc: stream ? stream.stream_key : null,
     }, { identity: rowIdentity, row: sch });
   } catch (e) {
     console.error('[schedules] marked-live check failed:', e.message);
@@ -669,6 +674,7 @@ router.post('/', (req, res) => {
     identity = {
       streamId: effectiveStreamId,
       plainKey: decryptSecret(existing.stream_key),
+      keyEnc: existing.stream_key,
       rtmpUrl: existing.rtmp_url,
     };
   } else {
@@ -1354,6 +1360,7 @@ function toggleSchedule(req, res) {
   const identity = {
     streamId: sch.stream_id,
     plainKey: decryptSecret(stream.stream_key),
+    keyEnc: stream.stream_key,
     rtmpUrl: stream.rtmp_url,
   };
 
@@ -1488,6 +1495,7 @@ function editSchedule(req, res) {
     const conflict = findScheduleConflict(plan.candidate, {
       streamId: sch.stream_id,
       plainKey: decryptSecret(stream.stream_key),
+      keyEnc: stream.stream_key,
       rtmpUrl: stream.rtmp_url,
     }, sch, tz);
     if (conflict) return fail(conflictMessage(conflict));

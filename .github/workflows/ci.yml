@@ -117,6 +117,9 @@ jobs:
       - name: Round 25 regression tests (stop-failed mark gates scheduler start, schedule create/insert, manual start)
         run: node scripts/test-round25-marked-start-create.js
 
+      - name: Round 26 regression tests (canonical RTMP endpoint equivalence, unknown/orphan mark keys)
+        run: node scripts/test-round26-url-equivalence.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

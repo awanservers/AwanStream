@@ -6,13 +6,20 @@
 // disappear once its stream is PROVEN stopped (manager not
 // running AND no stream row running, exact safe id).
 //
+// Round 26: endpoint equivalence is canonical (scheme/host
+// case, host trailing dot, default port — src/rtmpUrl.js);
+// an undecryptable marked key or an orphan mark (stream row
+// gone) is unknown, not proven different, and gates while
+// not proven stopped.
+//
 // Round 25: every path that could push the same stream or
 // the same RTMP url+key again must honour a live mark —
 // scheduler start (incl. a marked pending row itself and a
 // marked twin), schedule create/insert, edit-stream schedule
 // insert/update, duplicate, resume, and manual start. This
 // module is the one shared check so those paths cannot drift.
-const { decryptSecret } = require('./secretBox');
+const { decryptSecret, isEncrypted } = require('./secretBox');
+const { canonicalRtmpUrl, sameRtmpTarget } = require('./rtmpUrl');
 const { resolveRowIdentity } = require('./rowIdentity');
 const { parseExactId, normalizeRow } = require('./exactId');
 
@@ -23,7 +30,10 @@ function hasStopFailedMark(sch) {
     && sch.last_error.startsWith(STOP_FAILED_MARK);
 }
 
-const normUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
+// Round 26: canonical endpoint form (scheme/host case, host
+// trailing dot, default port) — one helper in src/rtmpUrl.js
+// shared with the scheduler busy gate and findScheduleConflict.
+const normUrl = canonicalRtmpUrl;
 
 // Live state of one stream id. An unsafe/garbage id can never
 // prove the Number-keyed manager is not pushing that stream,
@@ -60,9 +70,12 @@ function streamLiveState(db, streamManager, streamId) {
 // the candidate could push the same key twice (double-push
 // over the stream that failed to stop).
 //
-// candidate: { streamId, rtmpUrl, plainKey } — plainKey is
-// the decrypted key (decryptSecret passes legacy plaintext
-// through, so a typed key works too). excludeKey/identity
+// candidate: { streamId, rtmpUrl, plainKey, keyEnc } —
+// plainKey is the decrypted key (decryptSecret passes legacy
+// plaintext through, so a typed key works too); keyEnc is the
+// stored form when plainKey came from a stored row, so an
+// enc:v1: value that no longer decrypts is recognised as
+// key-unknown instead of key-absent. excludeKey/identity
 // skip ONE physical schedule row (the row being resumed /
 // edited / duplicated, whose own mark is checked separately;
 // the scheduler passes no exclusion, so a marked pending row
@@ -88,20 +101,50 @@ function markedLiveConflict(db, streamManager, candidate, exclude) {
   const myStreamId = parseExactId(candidate && candidate.streamId);
   const myKey = candidate && candidate.plainKey
     ? String(candidate.plainKey) : null;
+  const myKeyUnknown = !myKey && !!(candidate
+    && isEncrypted(candidate.keyEnc));
   for (const row of rows) {
     if (excludeKey && identity
       && identity.rowKey(row) === excludeKey) continue;
     const rowStreamId = parseExactId(row.stream_id);
     const sameStream = myStreamId !== null && rowStreamId !== null
       && myStreamId === rowStreamId;
-    const sameTarget = !!myKey
-      && decryptSecret(row._stream_key_enc) === myKey
-      && normUrl(row._rtmp_url) === normUrl(candidate.rtmpUrl);
-    if (!sameStream && !sameTarget) continue;
-    if (!streamLiveState(db, streamManager, row.stream_id)
-      .provenStopped) {
-      return row;
-    }
+    const markedKey = decryptSecret(row._stream_key_enc);
+    // Round 26 minor: a marked key that no longer decrypts
+    // (enc:v1: + rotated secret/corrupt) used to compare
+    // null !== candidate key and let the real same key push
+    // again. Unknown is not proven different: same canonical
+    // URL gates as same target (sameRtmpTarget).
+    const sameTarget = sameRtmpTarget(
+      { url: row._rtmp_url, key: markedKey,
+        keyUnknown: !markedKey && isEncrypted(row._stream_key_enc) },
+      { url: candidate && candidate.rtmpUrl, key: myKey,
+        keyUnknown: myKeyUnknown });
+    // Round 26 minor: orphan mark — the marked stream row is
+    // gone (legacy delete), so its url/key are unknowable.
+    // While its stream is not proven stopped (manager still
+    // pushing that id) a keyed candidate cannot be proven a
+    // different target, so it gates too; the retry-stop
+    // button still stops it by stream_id. Once proven stopped
+    // (manager idle + no running row) nothing blocks and the
+    // scheduler clears the mark — never blocked forever. An
+    // unsafe/garbage stream_id can neither be proven nor
+    // stopped, so orphan-unknown only gates a safe id (the
+    // same-stream exact match above still gates any id).
+    const orphanUnknown = !row._rtmp_url
+      && !!(candidate && (candidate.rtmpUrl || myKey
+        || myKeyUnknown));
+    if (!sameStream && !sameTarget && !orphanUnknown) continue;
+    const live = streamLiveState(db, streamManager, row.stream_id);
+    if (live.provenStopped) continue;
+    if (!sameStream && !sameTarget && orphanUnknown
+      && !live.safe) continue;
+    row._markBlockReason = sameStream ? 'same-stream'
+      : (sameTarget
+        ? ((!markedKey && isEncrypted(row._stream_key_enc))
+          || myKeyUnknown ? 'key-unknown' : 'same-target')
+        : 'orphan-unknown');
+    return row;
   }
   return null;
 }
