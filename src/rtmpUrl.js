@@ -89,6 +89,23 @@
 // on every surface, as are entities without ';', triple
 // encodings, lookalikes beyond the tables, and anything
 // beyond the 16K writer cap.
+// Round 36: the cross-encoding builder now generates the
+// two-layer forms for EVERY lookalike too (percent-entity
+// %26#65306; / %26#65312;, entity-entity &#38;ratio; /
+// &#38;#65306;, entity-percent UTF-8 &#37;ef%bc%9a,
+// small-lookalike UTF-8, double-percent UTF-8), in every
+// slot (scheme letters, colon/@, separators) and for the
+// non-ASCII interleave whitespace (entity-percent NBSP
+// &#37;c2%a0). Encoded whitespace around a credential
+// colon/@ is the same composite as literal whitespace
+// (u2&#0032;:PASS&#0032;@h3, cross entity-amp /
+// entity-percent, hex tab, NBSP): canonical/sanitize
+// redact the outer form instead of leaking it through
+// WHATWG assembly, and a healthy encoded/literal
+// whitespace port (h3&#32;:&#32;1935, h3 : 1935, outer
+// and embedded) stays exact and accepted. A healthy
+// entity-amp scheme (&#38;#114;tmp://) is exact: the
+// '#' of the inner entity is not a fragment.
 function pctUtf8(ch) {
   return [...Buffer.from(ch, 'utf8')]
     .map((b) => '%' + b.toString(16).padStart(2, '0')).join('');
@@ -103,34 +120,51 @@ function escapeRegExp(s) {
 // Longest / cross forms first so a composite wins over
 // any shorter overlap at the same start.
 function slotSource(spec, includeLiteral) {
+  const parts = [];
+  // Two-layer cross forms for one character form: base
+  // char, named entity, each lookalike (numeric / named),
+  // so no slot can drift (round 36). pctSeq is the
+  // percent-encoding tail after the first '%'
+  // ('3a' for ':', 'ef%bc%9a' for fullwidth colon).
+  const addForms = (cp, named, pctSeq) => {
+    const dec = cp === null ? null : String(cp);
+    const hex = cp === null ? null : cp.toString(16);
+    if (pctSeq) {
+      parts.push('(?:&#0*37;|&#x0*25;|&percnt;)' + pctSeq);
+    }
+    parts.push('%26(?:' + (named ? named + '|' : '')
+      + (dec ? '#0*' + dec + '|#x0*' + hex
+        + '|%230*' + dec + '|%23x0*' + hex : named)
+      + ')(?:%3b|;)');
+    parts.push('(?:&#0*38;|&#x0*26;|&amp;)(?:'
+      + (named ? named + ';' : '')
+      + (named && dec ? '|' : '')
+      + (dec ? '#0*' + dec + ';|#x0*' + hex + ';' : '')
+      + ')');
+    parts.push('&(?:' + (named ? named + '|' : '')
+      + (dec ? '#0*' + dec + '|#x0*' + hex : named)
+      + ')%3b');
+    if (dec) {
+      parts.push('&%23(?:0*' + dec + '|x0*' + hex + ')(?:;|%3b)');
+      parts.push('&#0*' + dec + ';', '&#x0*' + hex + ';');
+    }
+    if (named) parts.push('&' + named + ';');
+    if (pctSeq) {
+      // Double-percent: every '%' of the inner percent
+      // form encoded (%253A, %25ef%25bc%259a).
+      parts.push('%25' + pctSeq.replace(/%/g, '%25'), '%' + pctSeq);
+    }
+  };
   const cp = spec.ch.codePointAt(0);
-  const dec = String(cp);
-  const hex = cp.toString(16);
-  const hex2 = hex.padStart(2, '0');
-  const named = spec.named || null;
-  const parts = [
-    '(?:&#0*37;|&#x0*25;|&percnt;)' + hex2,
-    '%26(?:' + (named ? named + '|' : '')
-      + '#0*' + dec + '|#x0*' + hex
-      + '|%230*' + dec + '|%23x0*' + hex + ')(?:%3b|;)',
-    '(?:&#0*38;|&#x0*26;|&amp;)(?:'
-      + (named ? named + ';|' : '')
-      + '#0*' + dec + ';|#x0*' + hex + ';)',
-    '&(?:' + (named ? named + '|' : '')
-      + '#0*' + dec + '|#x0*' + hex + ')%3b',
-    '&%23(?:0*' + dec + '|x0*' + hex + ')(?:;|%3b)',
-    '&#0*' + dec + ';',
-    '&#x0*' + hex + ';',
-  ];
-  if (named) parts.push('&' + named + ';');
-  parts.push('%25' + hex2, '%' + hex2);
+  addForms(cp, spec.named || null,
+    cp.toString(16).padStart(2, '0'));
   for (const look of spec.lookalikes || []) {
     const lcp = look.codePointAt(0);
-    parts.push(escapeRegExp(look), pctUtf8(look),
-      '&#0*' + lcp + ';', '&#x0*' + lcp.toString(16) + ';');
+    addForms(lcp, null, pctUtf8(look).slice(1));
+    parts.push(escapeRegExp(look));
   }
   for (const namedLook of spec.namedLookalikes || []) {
-    parts.push('&' + namedLook + ';');
+    addForms(null, namedLook, null);
   }
   if (includeLiteral) parts.push(escapeRegExp(spec.ch));
   return '(?:' + parts.join('|') + ')';
@@ -201,11 +235,17 @@ const RTMP_ALT_SOURCE =
   '(?<colon>' + RTMP_COLON_SLOT.altSource + ')'
   + '|(?<at>' + RTMP_AT_SLOT.altSource + ')'
   + '|(?<sep>' + RTMP_SEPARATOR_SOURCE + ')'
-  + '|(?<entity>&#0*(?:[0-9]+|x[0-9a-f]+)(?:;|%3b)'
+  // Cross entity-amp first: &#38;#114; / &#38;ratio; is
+  // ONE form; matching &#38; alone would expose the inner
+  // '#' as a fragment (round 36 healthy entity-amp scheme
+  // was truncated / rejected).
+  + '|(?<entity>(?:&#0*38;|&#x0*26;|&amp;)'
+  + '(?:[a-z]+;|#0*(?:[0-9]+|x[0-9a-f]+);)'
+  + '|&#0*(?:[0-9]+|x[0-9a-f]+)(?:;|%3b)'
   + '|&[a-z]+(?:;|%3b)'
   + '|%26#0*(?:[0-9]+|x[0-9a-f]+)(?:;|%3b)'
   + '|%26[a-z]+(?:;|%3b)'
-  + '|(?:&#0*38;|&#x0*26;|&amp;)#0*(?:[0-9]+|x[0-9a-f]+);)';
+  + '|&%23(?:0*[0-9]+|x0*[0-9a-f]+)(?:;|%3b))';
 const RTMP_ALT_RE = new RegExp(RTMP_ALT_SOURCE, 'gi');
 const RTMP_QUERY_SCAN_RE = new RegExp(
   RTMP_ALT_SOURCE + '|(?<query>[?#])', 'gi');
@@ -286,9 +326,20 @@ const RTMP_IL_NAMED =
   '(?:Tab|NewLine|nbsp|ensp|emsp|thinsp|zwnj|zwj)';
 const RTMP_IL_ASCII_HEX2 =
   '(?:0[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f])';
+// Percent-UTF8 tails (after the first '%') of the
+// non-ASCII interleave whitespace: NBSP, ogham, en/em
+// spaces, ZWSP/ZWNJ/ZWJ, line/para sep, narrow NBSP,
+// word joiner, medium math space, ideographic, BOM.
+const RTMP_IL_UTF8_TAIL =
+  '(?:c2%a0|e1%9a%80|e2%(?:80%(?:8[0-9a-d]|a[89f])'
+  + '|81%(?:a0|9f))|e3%80%80|ef%bb%bf)';
 const RTMP_INTERLEAVE_UNIT_SOURCE =
   '(?:[\\s\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200d\\u2060]'
-  + '|(?:&#0*37;|&#x0*25;|&percnt;)' + RTMP_IL_ASCII_HEX2
+  + '|(?:&#0*37;|&#x0*25;|&percnt;)(?:' + RTMP_IL_ASCII_HEX2
+  + '|' + RTMP_IL_UTF8_TAIL + ')'
+  + '|%25(?:c2%25a0|e1%259a%2580'
+  + '|e2%25(?:80%25(?:8[0-9a-d]|a[89f])|81%25(?:a0|9f))'
+  + '|e3%2580%2580|ef%25bb%25bf)'
   + '|%26(?:' + RTMP_IL_NAMED + '|#0*' + RTMP_IL_DEC
   + '|#x0*' + RTMP_IL_HEX + '|%230*' + RTMP_IL_DEC
   + '|%23x0*' + RTMP_IL_HEX + ')(?:%3b|;)'
@@ -307,6 +358,10 @@ const RTMP_INTERLEAVE_UNIT_SOURCE =
   + '|&' + RTMP_IL_NAMED + ';)';
 const RTMP_INTERLEAVE_SOURCE =
   '(?:' + RTMP_INTERLEAVE_UNIT_SOURCE + '*)';
+const RTMP_INTERLEAVE_UNIT_STICKY =
+  new RegExp(RTMP_INTERLEAVE_UNIT_SOURCE, 'iy');
+const RTMP_INTERLEAVE_UNIT_GLOBAL =
+  new RegExp(RTMP_INTERLEAVE_UNIT_SOURCE, 'gi');
 const RTMP_SCHEME_LIKE_SOURCE =
   RTMP_LETTER_SLOTS.r.source + RTMP_INTERLEAVE_SOURCE
   + RTMP_LETTER_SLOTS.t.source + RTMP_INTERLEAVE_SOURCE
@@ -455,8 +510,52 @@ function digitsRange(s, start, end, index) {
   }
   return true;
 }
+// Skip whitespace/interleave units (literal or encoded:
+// &#32; &#x9; &#160; &nbsp; %20 &#38;#32; &#37;20
+// &#37;c2%a0) starting at pos, bounded by end.
+function skipInterleave(s, pos, end) {
+  let p = pos;
+  while (p < end) {
+    const ch = s[p];
+    if (ch !== '%' && ch !== '&'
+      && !/[\s\u0000-\u001f\u007f-\u009f\u200b-\u200d\u2060]/
+        .test(ch)) break;
+    const len = stickyLengthAt(RTMP_INTERLEAVE_UNIT_STICKY, s, p);
+    if (!len || p + len > end) break;
+    p += len;
+  }
+  return p;
+}
+// s[start..end) is a port: interleave*, digits,
+// interleave* (round 36: encoded whitespace around the
+// port colon is the same healthy form as literal).
+function portDigitsRange(s, start, end, index) {
+  const digitStart = skipInterleave(s, start, end);
+  let digitEnd = digitStart;
+  while (digitEnd < end && s[digitEnd] >= '0' && s[digitEnd] <= '9') {
+    digitEnd++;
+  }
+  // Empty port (authority exactly 'rtmp:' before the
+  // embedded slash) counts as host:port-like, as the old
+  // vacuous digitsRange did: it lets the token scan split
+  // at the nested scheme instead of collapsing it.
+  if (digitEnd === digitStart) return digitStart === end;
+  return skipInterleave(s, digitEnd, end) === end;
+}
+// An encoded (non-literal) interleave unit in s[start..end)?
+function hasEncodedInterleave(s, start, end) {
+  const slice = s.slice(start, end);
+  RTMP_INTERLEAVE_UNIT_GLOBAL.lastIndex = 0;
+  let m;
+  while ((m = RTMP_INTERLEAVE_UNIT_GLOBAL.exec(slice)) !== null) {
+    if (m[0].includes('%') || m[0].includes('&')) return true;
+    if (m[0].length === 0) RTMP_INTERLEAVE_UNIT_GLOBAL.lastIndex++;
+  }
+  return false;
+}
 // Authority s[e..authEnd) is a healthy host:port /
 // [v6]:port form (colon is a port colon, not userinfo)?
+// Whitespace (literal or encoded) may surround the colon.
 function hostPortRange(s, e, authEnd, colon, index) {
   const colonLen = (pos) => (index && index.colonLen.get(pos))
     || colonLengthAt(s, pos);
@@ -465,13 +564,13 @@ function hostPortRange(s, e, authEnd, colon, index) {
       ? firstPosAtLeast(index.close, e)
       : s.indexOf(']', e);
     if (close >= authEnd) return false;
-    const after = close + 1;
+    const after = skipInterleave(s, close + 1, authEnd);
     if (after === authEnd) return true;
     const portColon = index
       ? firstPosAtLeast(index.colon, after)
       : after;
     return portColon === after
-      && digitsRange(
+      && portDigitsRange(
         s, after + colonLen(after), authEnd, index);
   }
   if (colon <= e || colon >= authEnd) return false;
@@ -479,7 +578,7 @@ function hostPortRange(s, e, authEnd, colon, index) {
     ? firstPosAtLeast(index.colon, colon + colonLen(colon))
     : Infinity;
   if (second < authEnd) return false;
-  return digitsRange(s, colon + colonLen(colon), authEnd, index);
+  return portDigitsRange(s, colon + colonLen(colon), authEnd, index);
 }
 // Does a path separator (any encoding) end right before
 // `start`? A syntactic scheme-like form there is a path
@@ -646,8 +745,9 @@ function compositeTokenInfo(s, e, idx) {
       ? 'at' : 'host';
   } else if (colonPos !== -1) {
     const afterStart = colonPos + colonLengthAt(s, colonPos);
-    if (afterStart >= chunkEnd) phase = 'colon';
-    else if (digitsRange(s, afterStart, chunkEnd, index)) {
+    if (skipInterleave(s, afterStart, chunkEnd) >= chunkEnd) {
+      phase = 'colon';
+    } else if (portDigitsRange(s, afterStart, chunkEnd, index)) {
       phase = 'portDigits';
     } else {
       phase = 'password';
@@ -667,10 +767,10 @@ function compositeTokenInfo(s, e, idx) {
   const afterColonPhase = (colonAt, fragEnd, pathAt) => {
     const afterStart = colonAt + colonLengthAt(s, colonAt);
     const afterEnd = pathAt === -1 ? fragEnd : pathAt;
-    if (afterStart >= afterEnd) {
+    if (skipInterleave(s, afterStart, afterEnd) >= afterEnd) {
       return pathAt === -1 ? 'colon' : 'path';
     }
-    if (digitsRange(s, afterStart, afterEnd, index)) {
+    if (portDigitsRange(s, afterStart, afterEnd, index)) {
       return pathAt === -1 ? 'portDigits' : 'path';
     }
     credential = true;
@@ -799,7 +899,7 @@ function compositeTokenInfo(s, e, idx) {
           credential = true;
           end = cEnd;
         } else if (phase === 'colon'
-          && !digitsRange(s, dEnd, pathAt, index)) {
+          && !portDigitsRange(s, dEnd, pathAt, index)) {
           credential = true;
           end = cEnd;
         }
@@ -817,7 +917,7 @@ function compositeTokenInfo(s, e, idx) {
     // Plain fragment.
     if (phase === 'colon') {
       structuralEnd = cEnd;
-      if (digitsRange(s, dEnd, cEnd, index)) {
+      if (portDigitsRange(s, dEnd, cEnd, index)) {
         phase = 'portDigits';
       } else {
         phase = 'password';
@@ -911,35 +1011,72 @@ function outerAuthorityCredential(raw) {
   for (const pos of idx.colonLen.keys()) {
     if (pos >= authStart && pos < authEnd) altDelim = true;
   }
+  // Round 36: encoded whitespace around the delimiter
+  // (u2&#0032;:PASS&#0032;@h3) is opaque to WHATWG
+  // assembly like an encoded delimiter: canonical leaked
+  // it whole, sanitize truncated at the entity '#'.
+  const encodedWs = comp.credential
+    && hasEncodedInterleave(raw, authStart, authEnd);
   return {
-    credential: comp.credential, altDelim, authStart, authEnd, comp,
+    credential: comp.credential, altDelim, encodedWs,
+    authStart, authEnd, comp,
   };
 }
-// Healthy outer IPv6 alt-colon port ([::1]%3A1935,
-// [::1]&#058;1935, cross forms) does not parse through
-// WHATWG, while the embedded form is healthy and exact
-// (round 35 minor: equalise). Normalise only that colon
-// span for validation; the raw value is kept elsewhere.
-function normalizeAltPortOuter(raw) {
+// Healthy outer port authority: host/[v6], interleave*
+// (literal or encoded whitespace), colon (literal or any
+// alt/cross form), interleave*, digits, interleave*.
+// Round 35: [::1]%3A1935; round 36: h3 : 1935,
+// h3&#32;:&#32;1935, h3%20:%201935, [::1]&#32;:&#32;1935
+// — all healthy and exact embedded, so outer must match
+// (assert accepts, sanitize/canonical keep exact).
+function parseOuterPortAuthority(raw) {
   const outerM = /^rtmps?:\/\//i.exec(raw);
   if (!outerM) return null;
   const authStart = outerM[0].length;
-  if (raw[authStart] !== '[') return null;
-  const close = raw.indexOf(']', authStart);
-  if (close === -1) return null;
-  const d = delimAt(raw, close + 1);
-  if (!d || d.kind !== 'colon') return null;
-  const portStart = close + 1 + d.len;
-  const slashAt = raw.indexOf('/', portStart);
-  const queryAt = findRtmpQueryStart(raw, portStart);
-  let portEnd = raw.length;
-  if (slashAt !== -1) portEnd = Math.min(portEnd, slashAt);
-  if (queryAt !== -1) portEnd = Math.min(portEnd, queryAt);
-  if (portEnd <= portStart
-    || !/^[0-9]+$/.test(raw.slice(portStart, portEnd))) {
-    return null;
+  const slashAt = raw.indexOf('/', authStart);
+  const queryAt = findRtmpQueryStart(raw, authStart);
+  let authEnd = raw.length;
+  if (slashAt !== -1) authEnd = Math.min(authEnd, slashAt);
+  if (queryAt !== -1) authEnd = Math.min(authEnd, queryAt);
+  let pos = authStart;
+  let host;
+  if (raw[pos] === '[') {
+    const close = raw.indexOf(']', pos);
+    if (close === -1 || close >= authEnd) return null;
+    host = raw.slice(pos, close + 1);
+    pos = close + 1;
+  } else {
+    const m = /^[A-Za-z0-9._~-]+/.exec(raw.slice(pos, authEnd));
+    if (!m) return null;
+    host = m[0];
+    pos += m[0].length;
   }
-  return raw.slice(0, close + 1) + ':' + raw.slice(portStart);
+  let next = skipInterleave(raw, pos, authEnd);
+  const hasInterleave = next !== pos;
+  pos = next;
+  const d = delimAt(raw, pos);
+  if (!d || d.kind !== 'colon') return null;
+  pos += d.len;
+  next = skipInterleave(raw, pos, authEnd);
+  const interleaveAfter = next !== pos;
+  pos = next;
+  const digitStart = pos;
+  while (pos < authEnd && raw[pos] >= '0' && raw[pos] <= '9') pos++;
+  if (pos === digitStart) return null;
+  const port = raw.slice(digitStart, pos);
+  next = skipInterleave(raw, pos, authEnd);
+  if (next !== authEnd) return null;
+  return {
+    host, port, authStart, authEnd,
+    hasInterleave: hasInterleave || interleaveAfter
+      || next !== pos,
+  };
+}
+function normalizeAltPortOuter(raw) {
+  const parsed = parseOuterPortAuthority(raw);
+  if (!parsed) return null;
+  return raw.slice(0, parsed.authStart) + parsed.host
+    + ':' + parsed.port + raw.slice(parsed.authEnd);
 }
 function assertValidRtmpUrl(rtmpUrl) {
   const raw = String(rtmpUrl || '').trim();
@@ -1051,7 +1188,8 @@ function sanitizeRtmpUrl(rtmpUrl) {
   // port is not a credential and stays exact.
   let outerCred = outerAuthorityCredential(preRedacted);
   if (outerCred && outerCred.credential
-    && (outerCred.altDelim || /\s/.test(preRedacted))) {
+    && (outerCred.altDelim || outerCred.encodedWs
+      || /\s/.test(preRedacted))) {
     preRedacted = redactRtmpCredentials(preRedacted);
     outerCred = outerAuthorityCredential(preRedacted);
   }
@@ -1066,8 +1204,10 @@ function sanitizeRtmpUrl(rtmpUrl) {
   // arrives here as ***@host and its userinfo is dropped.
   const wsDelim = /\s(?:[:@\\/]|%3a|%40|&#0*58;|&#0*64;|&colon;|&commat;)|(?:[:@\\/]|%3a|%40|&#0*58;|&#0*64;|&colon;|&commat;)\s/i
     .test(preRedacted);
+  const outerPort = parseOuterPortAuthority(preRedacted);
   if (/&#x?[0-9a-f]+;/i.test(preRedacted) || wsDelim
-    || (outerCred && outerCred.altDelim)
+    || (outerPort && outerPort.hasInterleave)
+    || (outerCred && (outerCred.altDelim || outerCred.encodedWs))
     || (preRedacted.includes('#')
       && findRtmpQueryStart(preRedacted, 0) === -1)) {
     const flat = preRedacted.replace(/[\t\r\n]/g, '');
@@ -1092,7 +1232,9 @@ function sanitizeRtmpUrl(rtmpUrl) {
       // forms are garbage and display as ''.
       const comp = compositeTokenInfo(
         flat, authStart, buildRtmpIndex(flat));
-      if (comp.credential || !comp.complete) return '';
+      const flatPort = parseOuterPortAuthority(flat);
+      if (comp.credential
+        || (!comp.complete && !flatPort)) return '';
     }
     const tailEnd = queryAt === -1 ? flat.length : queryAt;
     const tail = slashAt === -1 || slashAt > tailEnd
@@ -1639,8 +1781,6 @@ function redactEmbeddedRtmpSchemes(s) {
 // exceeds the cap, so emitting an over-cap token redacted
 // as-is cannot also emit the partial scheme that would let
 // the next chunk's credential through unrecognised.
-const RTMP_INTERLEAVE_UNIT_STICKY =
-  new RegExp(RTMP_INTERLEAVE_UNIT_SOURCE, 'iy');
 const RTMP_INTERLEAVE_CHAR_RE =
   /[\s\u0000-\u001f\u007f-\u009f\u200b-\u200d\u2060]/;
 // Remaining text s[pos..] could still complete into an
@@ -1672,7 +1812,10 @@ function partialEncodedToEnd(s, pos, namedEntities) {
     }
     if (/^&(?:#[0-9a-fx]*(?:%[0-9a-f]?)?|%2[0-9a-f]?|%23[0-9a-fx]*(?:;|%[0-9a-f]?)?)$/i
       .test(tail)) return true;
-    if (/^(?:&#0*37;|&#x0*25;|&percnt;)[0-9a-f]?$/i.test(tail)) {
+    // Entity-percent, incl. a split inside the UTF-8
+    // percent tail (&#37;ef%bc%9, round 36).
+    if (/^(?:&#0*37;|&#x0*25;|&percnt;)(?:[0-9a-f]{0,2}(?:%[0-9a-f]{0,2})*%?)?$/i
+      .test(tail)) {
       return true;
     }
     if (/^(?:&#0*38;|&#x0*26;|&amp;)[#a-z0-9]*$/i.test(tail)) {
@@ -2027,6 +2170,16 @@ function canonicalRtmpUrl(rtmpUrl) {
     return redacted.slice(0, embedded.index).toLowerCase()
       + redacted.slice(embedded.index);
   }
+  // Round 36: healthy whitespace port outer
+  // (h3 : 1935, h3&#32;:&#32;1935) is exact, matching
+  // the embedded form; assembly would drift or blank it.
+  {
+    const outerPort = parseOuterPortAuthority(raw);
+    if (outerPort && outerPort.hasInterleave) {
+      return redactEmbeddedRtmpSchemes(
+        raw.replace(/\/+$/, ''));
+    }
+  }
   // Round 34: encoded credential delimiters in the outer
   // authority parse as an opaque hostname and assembly
   // would lowercase/leak the password (u2%3apass%40h3).
@@ -2042,7 +2195,8 @@ function canonicalRtmpUrl(rtmpUrl) {
     // authority opaque; a literal '@' userinfo containing
     // %40 in the password is dropped by assembly as
     // before and still equates with the clean twin.
-    if (outerCred && outerCred.credential && outerCred.altDelim
+    if (outerCred && outerCred.credential
+      && (outerCred.altDelim || outerCred.encodedWs)
       && !url.username && !url.password) {
       return redactRtmpCredentials(raw.replace(/\/+$/, ''))
         .replace(/^rtmps?:\/\//i, (m) => m.toLowerCase());
@@ -2110,6 +2264,7 @@ module.exports = {
   rtmpSchemeLikeRe, RTMP_SCHEME_LIKE_SOURCE, isExactRtmpScheme,
   isNonSyntacticSchemeLike, schemeLikeTokenBearing,
   RTMP_SEPARATOR_SOURCE, sepLengthAt, delimAt, compositeTokenInfo,
+  RTMP_AT_SOURCE: RTMP_AT_SLOT.source,
   buildRtmpIndex,
   findRtmpQueryStart,
   partialSchemeLikeSuffixLength,

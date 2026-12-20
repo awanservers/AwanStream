@@ -8,7 +8,7 @@ const {
   isNonSyntacticSchemeLike, schemeLikeTokenBearing,
   RTMP_SEPARATOR_SOURCE, sepLengthAt, compositeTokenInfo,
   buildRtmpIndex,
-  findRtmpQueryStart,
+  findRtmpQueryStart, RTMP_AT_SOURCE,
 } = require('../rtmpUrl');
 
 function redact(text, secret) {
@@ -130,7 +130,17 @@ function blankTargetPiece(piece) {
     }
     return piece;
   }
-  parts[last * 2] = '***REDACTED***';
+  // Round 36: an '@' fragment inside the key region
+  // (host/live/KEY@frag/x, host/live/KEY/@x, encoded @
+  // forms) means the key is not the last segment:
+  // blanking only the last segment leaked it. Blank the
+  // whole key region from segment 2 onward.
+  const atRe = new RegExp(RTMP_AT_SOURCE, 'i');
+  if (segments.slice(2).some((seg) => atRe.test(seg))) {
+    for (let i = 2; i <= last; i++) parts[i * 2] = '***REDACTED***';
+  } else {
+    parts[last * 2] = '***REDACTED***';
+  }
   return piece.slice(0, schemeEnd) + parts.join('')
     + query + suffix;
 }
