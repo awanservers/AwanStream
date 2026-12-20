@@ -51,6 +51,8 @@ let broadcastSeq = 0;
 let streamSeq = 0;
 const broadcastState = new Map(); // id -> lifeCycleStatus
 let streamStatusQueue = []; // statuses for liveStreams.list
+let broadcastListQueue = []; // statuses for liveBroadcasts.list (poll)
+let realisticTransitions = false; // testing->testStarting, live->liveStarting
 let hangMethod = null;
 const INGEST_SECRET = 'INGEST-SECRET-KEY-12345';
 
@@ -110,12 +112,23 @@ function fakeYoutube(auth) {
       },
       transition: async (params) => {
         await maybeFail('liveBroadcasts.transition');
-        broadcastState.set(params.id, params.broadcastStatus);
+        if (realisticTransitions && params.broadcastStatus === 'live'
+          && broadcastState.get(params.id) !== 'testing') {
+          throw apiError(403, 'invalidTransition',
+            'live hanya dari testing, sekarang ' + broadcastState.get(params.id));
+        }
+        broadcastState.set(params.id, realisticTransitions
+          ? ({ testing: 'testStarting', live: 'liveStarting' }[params.broadcastStatus]
+            || params.broadcastStatus)
+          : params.broadcastStatus);
         (FakeOAuth2.transitions = FakeOAuth2.transitions || []).push(params.broadcastStatus);
         return { data: { id: params.id, status: { lifeCycleStatus: params.broadcastStatus } } };
       },
       list: async (params) => {
         await maybeFail('liveBroadcasts.list');
+        if (broadcastListQueue.length) {
+          broadcastState.set(params.id, broadcastListQueue.shift());
+        }
         return { data: { items: [{ id: params.id, status: { lifeCycleStatus: broadcastState.get(params.id) || 'created' } }] } };
       },
       delete: async (params) => {
@@ -190,6 +203,8 @@ async function main() {
     sleepImpl: async () => {},
     pollIntervalMs: 1,
     maxPollAttempts: 5,
+    broadcastPollIntervalMs: 1,
+    maxBroadcastPollAttempts: 5,
     apiTimeoutMs: 200,
     retryDelayMs: 1,
   });
@@ -577,6 +592,307 @@ async function main() {
     && broadcastState.get(failedRun.broadcast_id) === 'deleted'
     && db.prepare('SELECT rotation_title_cursor c FROM schedules WHERE id=?').get(schThumbFail.id).c === 0);
 
+  // ---------- scheduledStartTime buffer (ronde 1 mayor 1) ----------
+  console.log('[scheduled start buffer]');
+  for (const [label, occurrence] of [
+    ['past occurrence', new Date(Date.now() - 60 * 60 * 1000).toISOString()],
+    ['occurrence tepat sekarang', new Date().toISOString()],
+  ]) {
+    const schBuf = seedSchedule(seedStream('Sesi Buffer ' + label, 'KB'));
+    const before = Date.now();
+    const prepBuf = await live.prepareRun({
+      schedule: schBuf, stream: streamRow1, occurrenceStart: occurrence,
+    });
+    const after = Date.now();
+    const sent = Date.parse(
+      FakeOAuth2.lastBroadcastInsert.requestBody.snippet.scheduledStartTime);
+    check('scheduledStartTime buffer masa depan: ' + label,
+      sent >= before + live.SCHEDULED_START_BUFFER_MS - 5000
+      && sent <= after + live.SCHEDULED_START_BUFFER_MS + 5000,
+      new Date(sent).toISOString());
+    await live.completeRun(prepBuf.run.id);
+  }
+
+  // ---------- transition polling realistis (mayor 2) ----------
+  console.log('[transition polling]');
+  realisticTransitions = true;
+  const schPoll = seedSchedule(seedStream('Sesi Poll', 'KP'));
+  const prepPoll = await live.prepareRun({
+    schedule: schPoll, stream: streamRow1, occurrenceStart: schPoll.start_at,
+  });
+  streamStatusQueue = ['active'];
+  // 'ready' = bacaan status awal; sesudah transition testing API
+  // menjawab testStarting beberapa poll sebelum testing, dan
+  // sesudah transition live menjawab liveStarting sebelum live.
+  broadcastListQueue = ['ready', 'testStarting', 'testStarting', 'testing',
+    'liveStarting', 'live'];
+  FakeOAuth2.transitions = [];
+  await live.transitionToLive(prepPoll.run.id);
+  check('poll testStarting->testing lalu liveStarting->live (live dari testStarting ditolak stub)',
+    FakeOAuth2.transitions.join(',') === 'testing,live'
+    && db.prepare('SELECT status FROM youtube_live_runs WHERE id=?').get(prepPoll.run.id).status === 'live'
+    && db.prepare('SELECT rotation_title_cursor c FROM schedules WHERE id=?').get(schPoll.id).c === 1,
+    FakeOAuth2.transitions.join(','));
+  broadcastListQueue = [];
+  broadcastState.set(prepPoll.run.broadcast_id, 'live');
+  await live.completeRun(prepPoll.run.id);
+
+  // timeout poll: tidak live, kursor tidak maju
+  const schPollTo = seedSchedule(seedStream('Sesi Poll Timeout', 'KPT'));
+  const prepPollTo = await live.prepareRun({
+    schedule: schPollTo, stream: streamRow1, occurrenceStart: schPollTo.start_at,
+  });
+  streamStatusQueue = ['active'];
+  broadcastListQueue = ['ready', ...Array(12).fill('testStarting')];
+  err = null;
+  try { await live.transitionToLive(prepPollTo.run.id); } catch (e) { err = e; }
+  check('timeout poll testing: error jelas, run tidak live, kursor tidak maju',
+    !!err && /belum mencapai status/i.test(err.message)
+    && db.prepare('SELECT status FROM youtube_live_runs WHERE id=?').get(prepPollTo.run.id).status === 'ready'
+    && db.prepare('SELECT rotation_title_cursor c FROM schedules WHERE id=?').get(schPollTo.id).c === 0,
+    err && err.message);
+  broadcastListQueue = [];
+  broadcastState.set(prepPollTo.run.broadcast_id, 'testing');
+  await live.failRun(prepPollTo.run.id, err);
+  check('failRun sesudah timeout poll membersihkan broadcast testing',
+    db.prepare('SELECT status FROM youtube_live_runs WHERE id=?').get(prepPollTo.run.id).status === 'failed'
+    && broadcastState.get(prepPollTo.run.broadcast_id) === 'complete');
+  realisticTransitions = false;
+
+  // cleanup dari status transisi: tunggu, jangan delete
+  for (const [from, queue] of [
+    ['testStarting', ['testStarting', 'testing']],
+    ['liveStarting', ['liveStarting', 'live']],
+  ]) {
+    const schClean = seedSchedule(seedStream('Sesi Clean ' + from, 'KC'));
+    const prepClean = await live.prepareRun({
+      schedule: schClean, stream: streamRow1, occurrenceStart: schClean.start_at,
+    });
+    broadcastState.set(prepClean.run.broadcast_id, from);
+    broadcastListQueue = queue;
+    FakeOAuth2.transitions = [];
+    const deletesBefore = countCalls('liveBroadcasts.delete');
+    await live.completeRun(prepClean.run.id);
+    check('cleanup ' + from + ' menunggu lalu complete, bukan delete',
+      FakeOAuth2.transitions.includes('complete')
+      && countCalls('liveBroadcasts.delete') === deletesBefore
+      && db.prepare('SELECT status FROM youtube_live_runs WHERE id=?').get(prepClean.run.id).status === 'complete');
+  }
+  broadcastListQueue = [];
+
+  // ---------- pemulihan cleanup (mayor 3) ----------
+  console.log('[cleanup recovery]');
+  const schRec = seedSchedule(seedStream('Sesi Recovery', 'KR'));
+  const prepRec = await live.prepareRun({
+    schedule: schRec, stream: streamRow1, occurrenceStart: schRec.start_at,
+  });
+  streamStatusQueue = ['active'];
+  await live.transitionToLive(prepRec.run.id);
+  failNext('liveBroadcasts.transition', apiError(403, 'quotaExceeded', 'quota habis'));
+  err = null;
+  try { await live.completeRun(prepRec.run.id); } catch (e) { err = e; }
+  let recRow = db.prepare('SELECT * FROM youtube_live_runs WHERE id=?').get(prepRec.run.id);
+  check('complete gagal kuota: complete_failed aktif + backoff persisten',
+    !!err && recRow.status === 'complete_failed'
+    && recRow.cleanup_attempts === 1
+    && Date.parse(recRow.next_retry_at) > Date.now() + 10 * 60 * 1000
+    && !!recRow.broadcast_id && /kuota/i.test(recRow.last_error),
+    JSON.stringify(recRow));
+  const apiCallsBefore = calls.length;
+  await live.completeRun(prepRec.run.id);
+  await live.reconcileOnBoot();
+  check('backoff dihormati: completeRun/reconcile tidak retry rapat',
+    calls.length === apiCallsBefore
+    && db.prepare('SELECT status FROM youtube_live_runs WHERE id=?').get(prepRec.run.id).status === 'complete_failed');
+  db.prepare('UPDATE youtube_live_runs SET next_retry_at=? WHERE id=?')
+    .run(new Date(Date.now() - 1000).toISOString(), prepRec.run.id);
+  await live.reconcileOnBoot();
+  check('reconcile sesudah backoff due + kuota pulih: broadcast complete',
+    db.prepare('SELECT status FROM youtube_live_runs WHERE id=?').get(prepRec.run.id).status === 'complete'
+    && broadcastState.get(prepRec.run.broadcast_id) === 'complete');
+
+  // failRun cleanup gagal -> cleanup_failed; event baru diblokir
+  const schRec2 = seedSchedule(seedStream('Sesi Recovery 2', 'KR2'));
+  const prepRec2 = await live.prepareRun({
+    schedule: schRec2, stream: streamRow1, occurrenceStart: schRec2.start_at,
+  });
+  failNext('liveBroadcasts.delete', apiError(403, 'quotaExceeded', 'quota habis'));
+  const failedRec2 = await live.failRun(prepRec2.run.id, new Error('RTMP gagal jalan'));
+  check('failRun cleanup gagal kuota: cleanup_failed, bukan failed terminal',
+    failedRec2.status === 'cleanup_failed' && !!failedRec2.broadcast_id
+    && Date.parse(failedRec2.next_retry_at) > Date.now(),
+    JSON.stringify(failedRec2));
+  let insertsBeforeRec = countCalls('liveBroadcasts.insert');
+  err = null;
+  try {
+    await live.prepareRun({
+      schedule: schRec2, stream: streamRow1, occurrenceStart: schRec2.start_at,
+    });
+  } catch (e) { err = e; }
+  check('event baru tidak dibuat di atas broadcast belum bersih (backoff)',
+    !!err && err.code === 'YT_LIVE_CLEANUP_PENDING'
+    && countCalls('liveBroadcasts.insert') === insertsBeforeRec, err && err.message);
+  db.prepare('UPDATE youtube_live_runs SET next_retry_at=? WHERE id=?')
+    .run(new Date(Date.now() - 1000).toISOString(), prepRec2.run.id);
+  failNext('liveBroadcasts.delete', apiError(403, 'quotaExceeded', 'quota habis'));
+  err = null;
+  try {
+    await live.prepareRun({
+      schedule: schRec2, stream: streamRow1, occurrenceStart: schRec2.start_at,
+    });
+  } catch (e) { err = e; }
+  recRow = db.prepare('SELECT * FROM youtube_live_runs WHERE id=?').get(prepRec2.run.id);
+  check('cleanup retry masih gagal: tetap cleanup_failed, tetap tanpa event baru',
+    !!err && recRow.status === 'cleanup_failed' && recRow.cleanup_attempts >= 2
+    && countCalls('liveBroadcasts.insert') === insertsBeforeRec);
+  db.prepare('UPDATE youtube_live_runs SET next_retry_at=? WHERE id=?')
+    .run(new Date(Date.now() - 1000).toISOString(), prepRec2.run.id);
+  const prepRec2b = await live.prepareRun({
+    schedule: schRec2, stream: streamRow1, occurrenceStart: schRec2.start_at,
+  });
+  check('sesudah broadcast lama bersih event baru boleh dibuat',
+    !!prepRec2b.run.broadcast_id
+    && countCalls('liveBroadcasts.insert') === insertsBeforeRec + 1
+    && db.prepare('SELECT status FROM youtube_live_runs WHERE id=?').get(prepRec2.run.id).status === 'deleted');
+  await live.completeRun(prepRec2b.run.id);
+
+  // run creating yatim: cleanup gagal tidak ditelan, tanpa event baru
+  const schOrphanCreate = seedSchedule(seedStream('Sesi Orphan Create', 'KOC'));
+  const orphanRunId = Number(db.prepare(`INSERT INTO youtube_live_runs
+    (schedule_id, stream_id, youtube_account_id, occurrence_start, status, broadcast_id)
+    VALUES (?, ?, ?, ?, 'creating', 'bc-orphan-create')`)
+    .run(schOrphanCreate.id, schOrphanCreate.stream_id, accLive,
+      schOrphanCreate.start_at).lastInsertRowid);
+  broadcastState.set('bc-orphan-create', 'ready');
+  failNext('liveBroadcasts.delete', apiError(403, 'quotaExceeded', 'quota habis'));
+  insertsBeforeRec = countCalls('liveBroadcasts.insert');
+  err = null;
+  try {
+    await live.prepareRun({
+      schedule: schOrphanCreate, stream: streamRow1,
+      occurrenceStart: schOrphanCreate.start_at,
+    });
+  } catch (e) { err = e; }
+  check('creating yatim cleanup gagal: cleanup_failed tercatat, tanpa event baru',
+    !!err && err.code === 'YT_LIVE_CLEANUP_PENDING'
+    && db.prepare('SELECT status FROM youtube_live_runs WHERE id=?').get(orphanRunId).status === 'cleanup_failed'
+    && countCalls('liveBroadcasts.insert') === insertsBeforeRec, err && err.message);
+  db.prepare('UPDATE youtube_live_runs SET next_retry_at=? WHERE id=?')
+    .run(new Date(Date.now() - 1000).toISOString(), orphanRunId);
+  const prepOrphanCreate = await live.prepareRun({
+    schedule: schOrphanCreate, stream: streamRow1,
+    occurrenceStart: schOrphanCreate.start_at,
+  });
+  await live.completeRun(prepOrphanCreate.run.id);
+  check('creating yatim bersih lalu event baru jalan',
+    broadcastState.get('bc-orphan-create') === 'deleted'
+    && !!prepOrphanCreate.run.broadcast_id);
+
+  // ---------- validasi thumbnail rotasi (mayor 4) ----------
+  console.log('[thumbnail validation]');
+  function seedThumbGroup(label, ext, mime, bytes) {
+    const fn = `yt-live-test-${process.pid}-${label}.${ext}`;
+    fs.writeFileSync(path.join(imagesDir, fn), bytes);
+    thumbFiles.push(path.join(imagesDir, fn));
+    const imgId = Number(db.prepare(
+      "INSERT INTO images (title, filename, status, mime_type) VALUES (?, ?, 'uploaded', ?)")
+      .run('Thumb ' + label, fn, mime).lastInsertRowid);
+    const groupId = Number(db.prepare(
+      "INSERT INTO playlists (name, type) VALUES (?, 'thumbnail')")
+      .run('Thumb ' + label).lastInsertRowid);
+    db.prepare('INSERT INTO playlist_thumbnail_items (playlist_id, image_id, position) VALUES (?, ?, 1)')
+      .run(groupId, imgId);
+    return groupId;
+  }
+  const jpegHead = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+  const thumbCases = [
+    ['webp', 'webp', 'image/webp',
+      Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')]), false],
+    ['svg', 'svg', 'image/svg+xml',
+      Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), false],
+    ['bmp', 'bmp', 'image/bmp', Buffer.from('BMxxxxxx'), false],
+    ['bigjpg', 'jpg', 'image/jpeg',
+      Buffer.concat([jpegHead, Buffer.alloc(live.THUMBNAIL_MAX_BYTES)]), false],
+    ['exactjpg', 'jpg', 'image/jpeg',
+      Buffer.concat([jpegHead, Buffer.alloc(live.THUMBNAIL_MAX_BYTES - jpegHead.length)]), true],
+    ['pngok', 'png', 'image/png',
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]), true],
+    ['gifok', 'gif', 'image/gif', Buffer.from('GIF89a....'), true],
+    // isi JPG tapi ekstensi/mime tercatat webp: isi yang menang
+    ['mislabel', 'webp', 'image/webp', jpegHead, true],
+  ];
+  let webpGroup = null;
+  for (const [label, ext, mime, bytes, ok] of thumbCases) {
+    const groupId = seedThumbGroup(label, ext, mime, bytes);
+    if (label === 'webp') webpGroup = groupId;
+    const result = live.validateEventConfig(db,
+      { ...goodConfig, rotationThumbnailPlaylistId: groupId });
+    check('thumbnail ' + label + (ok ? ' lolos' : ' ditolak simpan'),
+      ok ? !result.error : !!result.error
+        && /tidak kompatibel|JPG\/PNG\/GIF/i.test(result.error),
+      result.error);
+  }
+  const schWebp = seedSchedule(seedStream('Sesi Webp', 'KW'), {
+    rotation_thumbnail_playlist_id: webpGroup,
+  });
+  insertsBeforeRec = countCalls('liveBroadcasts.insert');
+  err = null;
+  try {
+    await live.prepareRun({
+      schedule: schWebp, stream: streamRow1, occurrenceStart: schWebp.start_at,
+    });
+  } catch (e) { err = e; }
+  check('thumbnail webp ditolak saat jalan, tanpa insert event',
+    !!err && /WEBP/.test(err.message)
+    && countCalls('liveBroadcasts.insert') === insertsBeforeRec, err && err.message);
+
+  // item judul legacy di atas batas YouTube
+  const legacyTitleGroup = Number(db.prepare(
+    "INSERT INTO playlists (name, type) VALUES ('Judul Legacy','title')").run().lastInsertRowid);
+  const legacyItem = Number(db.prepare(
+    'INSERT INTO playlist_title_items (playlist_id, title, description, tags, position) VALUES (?,?,?,?,1)')
+    .run(legacyTitleGroup, 'Judul Legacy', 'd'.repeat(5001), 'ok').lastInsertRowid);
+  check('deskripsi item judul legacy >5000 ditolak',
+    !!live.validateEventConfig(db,
+      { ...goodConfig, rotationTitlePlaylistId: legacyTitleGroup }).error);
+  db.prepare('UPDATE playlist_title_items SET description=?, tags=? WHERE id=?')
+    .run('ok', 't'.repeat(501), legacyItem);
+  check('tags item judul legacy >500 ditolak',
+    !!live.validateEventConfig(db,
+      { ...goodConfig, rotationTitlePlaylistId: legacyTitleGroup }).error);
+
+  // ---------- template kategori/privasi (mayor 5) ----------
+  console.log('[template category/privacy]');
+  const tplPrivate = Number(db.prepare(`INSERT INTO youtube_templates
+    (title, description, tags, category_id, privacy, is_ai_content)
+    VALUES ('Tpl Private Gaming', 'Desc template', 'tpltag', '20', 'private', 0)`)
+    .run().lastInsertRowid);
+  const schTpl = seedSchedule(seedStream('Sesi Template', 'KT'), {
+    use_asset_rotation: 0, youtube_title: 'Judul Template',
+    youtube_description: '', youtube_tags: '',
+    youtube_category: null, privacy: null, youtube_template: tplPrivate,
+  });
+  meta = live.resolveEventMetadata(db, schTpl, streamRow1);
+  check('template private/Gaming diterapkan bila kategori/privasi kosong',
+    meta.privacy === 'private' && meta.categoryId === '20'
+    && meta.description === 'Desc template' && meta.tags.join(',') === 'tpltag',
+    JSON.stringify(meta));
+  const schTplOverride = seedSchedule(seedStream('Sesi Template Override', 'KTO'), {
+    use_asset_rotation: 0, youtube_title: 'Judul Override',
+    youtube_category: 'Music', privacy: 'public',
+    youtube_template: tplPrivate,
+  });
+  meta = live.resolveEventMetadata(db, schTplOverride, streamRow1);
+  check('override manual eksplisit menang atas template',
+    meta.privacy === 'public' && meta.categoryId === '10');
+  const schNoTpl = seedSchedule(seedStream('Sesi Tanpa Template', 'KNT'), {
+    use_asset_rotation: 0, youtube_title: 'Judul Polos',
+    youtube_category: null, privacy: null, youtube_template: null,
+  });
+  meta = live.resolveEventMetadata(db, schNoTpl, streamRow1);
+  check('tanpa template default lama tetap (public/People & Blogs)',
+    meta.privacy === 'public' && meta.categoryId === '22');
+
   // ---------- scheduler integration ----------
   console.log('[scheduler]');
   const scheduler = require('../src/scheduler');
@@ -612,6 +928,28 @@ async function main() {
   scheduler.tick(db, fakeSm, 'Asia/Jakarta', now);
   await scheduler._whenEventIdle();
   check('second tick no double event', countCalls('liveBroadcasts.insert') === insertsBefore);
+
+  // tick menghormati backoff run pemulihan, lalu retry sesudah due
+  const tickRunId = Number(db.prepare(`INSERT INTO youtube_live_runs
+    (schedule_id, stream_id, youtube_account_id, occurrence_start, status,
+     broadcast_id, cleanup_attempts, next_retry_at)
+    VALUES (?, ?, ?, '2026-12-20T11:00:00.000Z', 'cleanup_failed',
+            'bc-tick-recovery', 1, '2026-12-20T12:30:00.000Z')`)
+    .run(schDue.id, schDue.stream_id, accLive).lastInsertRowid);
+  broadcastState.set('bc-tick-recovery', 'ready');
+  let deletesBeforeTick = countCalls('liveBroadcasts.delete');
+  scheduler.tick(db, fakeSm, 'Asia/Jakarta', now);
+  await scheduler._whenEventIdle();
+  check('tick tidak retry cleanup_failed sebelum backoff due',
+    countCalls('liveBroadcasts.delete') === deletesBeforeTick
+    && db.prepare('SELECT status FROM youtube_live_runs WHERE id=?').get(tickRunId).status === 'cleanup_failed');
+  db.prepare('UPDATE youtube_live_runs SET next_retry_at=? WHERE id=?')
+    .run('2026-12-20T11:30:00.000Z', tickRunId);
+  scheduler.tick(db, fakeSm, 'Asia/Jakarta', now);
+  await scheduler._whenEventIdle();
+  check('tick retry cleanup_failed sesudah backoff due sampai bersih',
+    db.prepare('SELECT status FROM youtube_live_runs WHERE id=?').get(tickRunId).status === 'deleted'
+    && broadcastState.get('bc-tick-recovery') === 'deleted');
 
   // event failure: RTMP never starts, no manual fallback
   const schDueFail = seedSchedule(seedStream('Sesi Due Gagal', 'MANUAL-FAIL'), {
@@ -774,6 +1112,27 @@ async function main() {
     && createdManual.use_asset_rotation === 0
     && createdManual.youtube_title === 'Manual HTTP',
     r.location + ' ' + JSON.stringify(createdManual));
+  // template private/Gaming lewat HTTP: kategori/privasi kosong
+  // (opsi "Ikut template") tersimpan kosong dan diterapkan template
+  check('schedules UI: opsi ikut template + data privasi template terlihat',
+    page.text.includes('Ikut template / default')
+    && page.text.includes('data-template-privacy="private"')
+    && page.text.includes('data-template-category="Gaming"'));
+  r = await post('/schedules',
+    [...basePairs.filter(([k]) => k !== 'name'), ['name', 'HTTP Template'],
+    ['auto_youtube_event', '1'], ['youtube_account_id', String(accLive)],
+    ['youtube_template', String(tplPrivate)],
+    ['youtube_title', 'Manual Template HTTP'],
+    ['privacy', ''], ['youtube_category', ''], ['is_ai_content', '0']]);
+  const createdTpl = db.prepare(
+    "SELECT sc.* FROM schedules sc JOIN streams st ON st.id=sc.stream_id WHERE st.name='HTTP Template'").get();
+  const tplMeta = createdTpl
+    ? live.resolveEventMetadata(db, createdTpl, streamRow1) : {};
+  check('create template private/Gaming: kosong tersimpan, template diterapkan',
+    /notice=/.test(r.location) && !!createdTpl
+    && !createdTpl.privacy && !createdTpl.youtube_category
+    && tplMeta.privacy === 'private' && tplMeta.categoryId === '20',
+    r.location + ' ' + JSON.stringify(createdTpl));
   // auto event on unrelated endpoint still rejected (not swallowed)
   r = await post('/streams', [['name', 'Junk'], ['video_id', String(V)],
     ['platform', 'youtube'], ['stream_key', 'abc'], ['auto_youtube_event', '1']]);

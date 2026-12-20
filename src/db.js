@@ -206,6 +206,8 @@ function ensureSchemaInner() {
       rotation_applied INTEGER NOT NULL DEFAULT 0,
       cancel_requested INTEGER NOT NULL DEFAULT 0,
       last_error TEXT,
+      cleanup_attempts INTEGER NOT NULL DEFAULT 0,
+      next_retry_at TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       completed_at DATETIME
@@ -1269,15 +1271,28 @@ function ensureSchemaInner() {
   ylrAdd('rotation_applied', 'INTEGER NOT NULL', '0');
   ylrAdd('cancel_requested', 'INTEGER NOT NULL', '0');
   ylrAdd('last_error', 'TEXT', 'NULL');
+  // Pemulihan pembersihan broadcast: percobaan + jadwal retry
+  // berikutnya (backoff persisten untuk cleanup_failed/
+  // complete_failed, lihat src/youtubeLive.js).
+  ylrAdd('cleanup_attempts', 'INTEGER NOT NULL', '0');
+  ylrAdd('next_retry_at', 'TEXT', 'NULL');
   ylrAdd('created_at', 'DATETIME', 'NULL');
   ylrAdd('updated_at', 'DATETIME', 'NULL');
   ylrAdd('completed_at', 'DATETIME', 'NULL');
   if (!nonTableTables.has('youtube_live_runs')) {
     try {
+      // Indeks lama belum mencakup cleanup_failed: buat ulang
+      // supaya status pemulihan ikut unik per occurrence.
+      const idx = db.prepare(
+        `SELECT sql FROM sqlite_master WHERE type='index'
+           AND name='idx_yt_live_runs_active'`).get();
+      if (idx && !(idx.sql || '').includes('cleanup_failed')) {
+        db.exec('DROP INDEX idx_yt_live_runs_active');
+      }
       db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_yt_live_runs_active
         ON youtube_live_runs(schedule_id, occurrence_start)
         WHERE status IN ('creating', 'ready', 'live', 'completing',
-                         'complete_failed')`);
+                         'complete_failed', 'cleanup_failed')`);
     } catch (err) {
       console.error('[db] Indeks unik run event YouTube aktif gagal '
         + 'dibuat: ' + (err && err.message ? err.message : String(err))

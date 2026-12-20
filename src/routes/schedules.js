@@ -127,7 +127,10 @@ function parseEventConfig(req, posted, refs) {
     youtubeDescription: scalar(body.youtube_description),
     youtubeTags: scalar(body.youtube_tags),
     youtubeCategory: posted.enums.youtube_category || '',
-    privacy: posted.enums.privacy || 'public',
+    // Kosong = ikut template (manual) / default public (rotasi).
+    // Select form tidak lagi memposting default People & Blogs/
+    // public, jadi privasi/kategori template tidak kalah diam-diam.
+    privacy: posted.enums.privacy || '',
     isAiContent: posted.booleans.is_ai_content === 0 ? 0 : 1,
     youtubeTemplate: posted.ids.youtube_template || null,
   };
@@ -162,7 +165,7 @@ function eventConfigColumns(config) {
     youtube_description: config.youtubeDescription || null,
     youtube_tags: config.youtubeTags || null,
     youtube_category: config.youtubeCategory || null,
-    privacy: config.privacy,
+    privacy: config.privacy || null,
     is_ai_content: config.isAiContent,
     youtube_template: config.youtubeTemplate,
   };
@@ -187,8 +190,8 @@ function normalizedEventConfig(config) {
     youtubeTitle: config.youtubeTitle || '',
     youtubeDescription: config.youtubeDescription || '',
     youtubeTags: config.youtubeTags || '',
-    youtubeCategory: config.youtubeCategory || 'People & Blogs',
-    privacy: config.privacy || 'public',
+    youtubeCategory: config.youtubeCategory || '',
+    privacy: config.privacy || '',
     isAiContent: config.isAiContent ? 1 : 0,
     youtubeTemplate: config.youtubeTemplate || null,
   };
@@ -199,8 +202,9 @@ function eventConfigChanged(stored, config) {
   return Object.keys(b).some((key) => a[key] !== b[key]);
 }
 // Selesaikan broadcast run aktif jadwal ini (pause/cancel/delete).
-// Kegagalan tidak ditelan: run tercatat complete_failed dan tick
-// scheduler mencobanya lagi; pemanggil melaporkan partial-nya.
+// Kegagalan tidak ditelan: run tercatat complete_failed/
+// cleanup_failed dan tick scheduler mencobanya lagi sesudah
+// backoff; pemanggil melaporkan partial-nya.
 async function completeScheduleEvent(sch) {
   if (!sch || !sch.auto_youtube_event) return null;
   try {
@@ -705,7 +709,7 @@ router.get('/', (req, res) => {
   let youtubeTemplates = [];
   try {
     youtubeTemplates = db.prepare(
-      'SELECT id, title FROM youtube_templates ORDER BY title ASC').all();
+      'SELECT id, title, category_id, privacy FROM youtube_templates ORDER BY title ASC').all();
   } catch (_) {}
 
   res.render('schedules', {

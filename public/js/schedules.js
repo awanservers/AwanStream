@@ -489,8 +489,9 @@ function openScheduleEditModal(btn) {
   setVal('edit-yt-title-input', attr('data-youtube-title'));
   setVal('edit-yt-desc-input', attr('data-youtube-description'));
   setVal('edit-yt-tags-input', attr('data-youtube-tags'));
-  setVal('edit-yt-category-select', attr('data-youtube-category') || 'People & Blogs');
-  setVal('edit-yt-privacy-select', attr('data-privacy') || 'public');
+  setVal('edit-yt-category-select', attr('data-youtube-category'));
+  setVal('edit-yt-privacy-select', attr('data-privacy'));
+  syncTemplateFollowLabels('edit-yt-template-select', 'edit-yt-category-select', 'edit-yt-privacy-select');
   var aiYes = document.getElementById('edit-ai-yes');
   var aiNo = document.getElementById('edit-ai-no');
   if (aiYes) aiYes.checked = attr('data-is-ai-content') === '1';
@@ -504,6 +505,42 @@ function openScheduleEditModal(btn) {
   editSyncSections();
   if (typeof modal.showModal === 'function') modal.showModal();
 }
+
+// Kategori/privasi kosong = ikut template terpilih (atau default
+// People & Blogs/Public tanpa template). Label opsi kosong
+// diperbarui supaya nilai template yang akan dipakai terlihat;
+// pilihan eksplisit user di select tetap menang.
+function syncTemplateFollowLabels(templateId, categoryId, privacyId) {
+  var tpl = document.getElementById(templateId);
+  var opt = tpl && tpl.options[tpl.selectedIndex];
+  var category = opt ? (opt.getAttribute('data-template-category') || '') : '';
+  var privacy = opt ? (opt.getAttribute('data-template-privacy') || '') : '';
+  var privacyLabel = { public: 'Public', unlisted: 'Unlisted', private: 'Private' }[privacy] || '';
+  var catSelect = document.getElementById(categoryId);
+  var privSelect = document.getElementById(privacyId);
+  var catFollow = catSelect && catSelect.querySelector('option[data-template-follow]');
+  var privFollow = privSelect && privSelect.querySelector('option[data-template-follow]');
+  if (catFollow) {
+    catFollow.textContent = category
+      ? 'Ikut template (' + category + ')'
+      : 'Ikut template / default (People & Blogs)';
+  }
+  if (privFollow) {
+    privFollow.textContent = privacyLabel
+      ? 'Ikut template (' + privacyLabel + ')'
+      : 'Ikut template / default (Public)';
+  }
+}
+[['sch-select-template', 'sch-yt-category-select', 'sch-yt-privacy-select'],
+ ['edit-yt-template-select', 'edit-yt-category-select', 'edit-yt-privacy-select']]
+  .forEach(function (ids) {
+    var tpl = document.getElementById(ids[0]);
+    if (tpl) {
+      tpl.addEventListener('change', function () {
+        syncTemplateFollowLabels(ids[0], ids[1], ids[2]);
+      });
+    }
+  });
 
 document.querySelectorAll('.js-edit-schedule').forEach(function (btn) {
   btn.addEventListener('click', function () { openScheduleEditModal(btn); });

@@ -51,13 +51,42 @@ const CATEGORY_IDS = {
   'Nonprofits & Activism': '29',
 };
 
-const ACTIVE_RUN_STATUSES = ['creating', 'ready', 'live', 'completing', 'complete_failed'];
+const ACTIVE_RUN_STATUSES = ['creating', 'ready', 'live', 'completing',
+  'complete_failed', 'cleanup_failed'];
+// Run yang broadcast-nya belum terbukti bersih: tetap aktif supaya
+// tick/reconcile mencobanya lagi (dengan backoff persisten di
+// next_retry_at), dan event baru tidak dibuat di atasnya.
+const RECOVERY_RUN_STATUSES = ['complete_failed', 'cleanup_failed'];
+const TERMINAL_RUN_STATUSES = ['complete', 'deleted', 'failed'];
+
+// scheduledStartTime harus di masa depan saat request tiba di API:
+// tick berjalan saat/sesudah start_at, jadi occurrence yang sudah
+// lewat/tepat sekarang digeser buffer ini dari sekarang. Occurrence
+// masa depan yang lebih jauh dari buffer tetap memakai waktunya
+// sendiri; makna occurrence/kursor tidak berubah.
+const SCHEDULED_START_BUFFER_MS = 5 * 60 * 1000;
+// thumbnails.set hanya menerima JPG/PNG/GIF maks 2 MB.
+const THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024;
 
 // Test seams (pola yang sama dengan youtubeManager._setGoogleForTest).
 let deps = {
   sleepImpl: (ms) => new Promise((r) => setTimeout(r, ms)),
   pollIntervalMs: 5000,
   maxPollAttempts: 60, // 60 x 5 dtk = maks 5 menit menunggu ingestion
+  // Poll status broadcast sesudah transition: testStarting ->
+  // testing dan liveStarting -> live biasanya beberapa detik s.d.
+  // ~1 menit; backoff 2 dtk naik sampai 10 dtk, maks 18 poll
+  // (~2,5 menit) per fase sebelum dinyatakan timeout.
+  broadcastPollIntervalMs: 2000,
+  maxBroadcastPollAttempts: 18,
+  scheduledStartBufferMs: SCHEDULED_START_BUFFER_MS,
+  // Backoff retry pembersihan broadcast: mulai 5 menit (kuota
+  // 30 menit, kuota harian tidak pulih dalam hitungan detik),
+  // dobel tiap gagal, maks 6 jam. Persisten di next_retry_at
+  // supaya tick 15 detik tidak menggerus kuota.
+  cleanupRetryBaseMs: 5 * 60 * 1000,
+  quotaCleanupRetryBaseMs: 30 * 60 * 1000,
+  cleanupRetryCapMs: 6 * 60 * 60 * 1000,
   apiTimeoutMs: 30000,
   retryDelayMs: 1000,
   random: Math.random,
@@ -126,6 +155,7 @@ function mapApiError(err, label, secrets) {
   const mapped = new Error(sanitize(message, secrets));
   mapped.reason = reason;
   mapped.status = apiStatus(err);
+  mapped.code = err && err.code;
   mapped.quota = QUOTA_REASONS.has(reason) || RATE_REASONS.has(reason);
   return mapped;
 }
@@ -245,7 +275,7 @@ function loadTitleItems(activeDb, groupId) {
 function loadThumbnailItems(activeDb, groupId) {
   return activeDb.prepare(
     `SELECT pti.*, img.filename AS image_filename, img.status AS image_status,
-            img.mime_type AS image_mime
+            img.mime_type AS image_mime, img.title AS image_title
      FROM playlist_thumbnail_items pti
      LEFT JOIN images img ON img.id = pti.image_id
      WHERE pti.playlist_id=? ORDER BY pti.position ASC, pti.id ASC`)
@@ -256,13 +286,61 @@ function thumbnailFile(item) {
   const filePath = path.join(imagesDir, path.basename(item.image_filename));
   return fs.existsSync(filePath) ? filePath : null;
 }
-function thumbnailMime(item, filePath) {
-  if (item && item.image_mime) return item.image_mime;
-  const ext = path.extname(filePath || '').toLowerCase();
-  if (ext === '.png') return 'image/png';
-  if (ext === '.webp') return 'image/webp';
-  if (ext === '.gif') return 'image/gif';
-  return 'image/jpeg';
+// Format thumbnail dari isi file (magic bytes), bukan ekstensi/mime
+// tercatat: thumbnails.set hanya menerima JPG/PNG/GIF maks 2 MB,
+// sedangkan library gambar panel menerima WEBP/SVG/BMP s.d. 50 MB.
+function inspectThumbnail(item) {
+  const filePath = thumbnailFile(item);
+  if (!filePath) return null;
+  let stat;
+  let head;
+  try {
+    stat = fs.statSync(filePath);
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      head = Buffer.alloc(512);
+      const read = fs.readSync(fd, head, 0, 512, 0);
+      head = head.subarray(0, read);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (_) {
+    return null;
+  }
+  let format = null;
+  let mime = null;
+  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) {
+    format = 'JPG'; mime = 'image/jpeg';
+  } else if (head.length >= 8 && head.subarray(0, 8)
+    .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    format = 'PNG'; mime = 'image/png';
+  } else if (head.subarray(0, 6).toString('ascii') === 'GIF87a'
+    || head.subarray(0, 6).toString('ascii') === 'GIF89a') {
+    format = 'GIF'; mime = 'image/gif';
+  } else if (head.length >= 12 && head.subarray(0, 4).toString('ascii') === 'RIFF'
+    && head.subarray(8, 12).toString('ascii') === 'WEBP') {
+    format = 'WEBP';
+  } else if (head.subarray(0, 2).toString('ascii') === 'BM') {
+    format = 'BMP';
+  } else if (/<svg[\s>]/i.test(head.toString('utf8'))) {
+    format = 'SVG';
+  } else {
+    const ext = path.extname(filePath).replace('.', '').toUpperCase();
+    format = ext || 'tidak dikenal';
+  }
+  return { filePath, size: stat.size, format, mime };
+}
+function thumbnailCompatibilityError(item) {
+  const info = inspectThumbnail(item);
+  if (!info) return null; // hilang ditangani pemanggil
+  if (info.mime && info.size <= THUMBNAIL_MAX_BYTES) return null;
+  const label = '"' + (item.image_title || item.image_filename || 'thumbnail')
+    + '" (' + path.basename(item.image_filename || '') + ', ' + info.format
+    + ', ' + (info.size / (1024 * 1024)).toFixed(2) + ' MB)';
+  return 'Thumbnail rotasi ' + label + ' tidak kompatibel dengan YouTube: '
+    + 'thumbnails.set hanya menerima JPG/PNG/GIF maks 2 MB. Ganti gambar '
+    + 'itu di grup thumbnail (konversi ke JPG/PNG dan kecilkan di bawah '
+    + '2 MB), lalu simpan lagi.';
 }
 function parseTags(raw) {
   if (Array.isArray(raw)) return raw.map((t) => String(t).trim()).filter(Boolean);
@@ -328,26 +406,69 @@ function validateEventConfig(activeDb, config, opts = {}) {
         return { error: 'Judul rotasi "' + String(item.title).slice(0, 40)
           + '..." lebih dari 100 karakter (batas YouTube).' };
       }
+      // Item legacy bisa membawa deskripsi/tags di atas batas
+      // YouTube; tolak saat simpan/jalan, bukan gagal di API nanti.
+      if (String(item.description || '').length > 5000) {
+        return { error: 'Deskripsi judul rotasi "' + String(item.title).slice(0, 40)
+          + '" lebih dari 5000 karakter (batas YouTube). Perbaiki grup judul dulu.' };
+      }
+      if (tagsLength(parseTags(item.tags)) > 500) {
+        return { error: 'Tags judul rotasi "' + String(item.title).slice(0, 40)
+          + '" lebih dari 500 karakter total (batas YouTube). Perbaiki grup judul dulu.' };
+      }
     }
     const thumbs = loadThumbnailItems(database, config.rotationThumbnailPlaylistId);
     if (!thumbs.length) {
       return { error: 'Grup thumbnail rotasi masih kosong. Isi minimal satu thumbnail dulu.' };
     }
+    // SEMUA thumbnail grup divalidasi (bukan hanya yang terpilih
+    // berikutnya): item mana pun bisa terpilih pada occurrence
+    // berikutnya, jadi grup tidak kompatibel ditolak di depan.
     for (const item of thumbs) {
       if (!item.image_id || item.image_status === 'error'
         || item.image_status === 'unverified' || !thumbnailFile(item)) {
         return { error: 'Grup thumbnail rotasi berisi gambar yang hilang/belum terverifikasi. Perbaiki grup itu dulu.' };
       }
+      const thumbErr = thumbnailCompatibilityError(item);
+      if (thumbErr) return { error: thumbErr };
     }
-  } else if (config.youtubeTitle && String(config.youtubeTitle).length > 100) {
+    if (String(config.defaultDescription || '').length > 5000) {
+      return { error: 'Deskripsi default maksimal 5000 karakter.' };
+    }
+    if (tagsLength(parseTags(config.defaultTags)) > 500) {
+      return { error: 'Tags default maksimal 500 karakter total.' };
+    }
+    return {};
+  }
+  if (config.youtubeTitle && String(config.youtubeTitle).length > 100) {
     return { error: 'Judul YouTube maksimal 100 karakter.' };
   }
-  const description = config.useAssetRotation
-    ? config.defaultDescription : config.youtubeDescription;
-  if (description && String(description).length > 5000) {
+  // Manual: batas diperiksa pada nilai efektif (form, atau template
+  // pengisi yang kosong) termasuk kategori/privasi template.
+  let template = null;
+  if (config.youtubeTemplate) {
+    try {
+      template = database.prepare('SELECT * FROM youtube_templates WHERE id=?')
+        .get(config.youtubeTemplate) || null;
+    } catch (_) { template = null; }
+  }
+  if (template) {
+    if (template.privacy
+      && !['public', 'unlisted', 'private'].includes(template.privacy)) {
+      return { error: 'Privasi template YouTube tidak valid. Perbaiki template itu dulu.' };
+    }
+    if (template.category_id
+      && !Object.values(CATEGORY_IDS).includes(String(template.category_id))) {
+      return { error: 'Kategori template YouTube tidak valid. Perbaiki template itu dulu.' };
+    }
+  }
+  const description = String(config.youtubeDescription || '').trim()
+    ? config.youtubeDescription : ((template && template.description) || '');
+  if (String(description || '').length > 5000) {
     return { error: 'Deskripsi maksimal 5000 karakter.' };
   }
-  const tags = parseTags(config.useAssetRotation ? config.defaultTags : config.youtubeTags);
+  const tags = parseTags(String(config.youtubeTags || '').trim()
+    ? config.youtubeTags : ((template && template.tags) || ''));
   if (tagsLength(tags) > 500) return { error: 'Tags maksimal 500 karakter total.' };
   return {};
 }
@@ -366,7 +487,9 @@ function configFromSchedule(sch) {
     youtubeDescription: sch.youtube_description || '',
     youtubeTags: sch.youtube_tags || '',
     youtubeCategory: sch.youtube_category || '',
-    privacy: sch.privacy || 'public',
+    // Kosong = ikut template (manual) / default public (rotasi);
+    // jangan dipaksa 'public' di sini atau privasi template kalah.
+    privacy: sch.privacy || '',
     isAiContent: sch.is_ai_content ? 1 : 0,
     youtubeTemplate: sch.youtube_template || null,
   };
@@ -402,10 +525,11 @@ function resolveEventMetadata(activeDb, sch, stream) {
       sch.rotation_thumbnail_cursor, sch.rotation_last_thumbnail_item_id);
     const titleItem = titles[titleIndex];
     const thumbItem = thumbs[thumbIndex];
-    const filePath = thumbnailFile(thumbItem);
-    if (!filePath) {
+    const thumbInfo = inspectThumbnail(thumbItem);
+    if (!thumbInfo) {
       throw new Error('File thumbnail rotasi terpilih tidak ditemukan di disk. Perbaiki grup thumbnail dulu.');
     }
+    const filePath = thumbInfo.filePath;
     const description = String(titleItem.description || '').trim()
       ? titleItem.description : (config.defaultDescription || '');
     const tags = parseTags(String(titleItem.tags || '').trim()
@@ -418,7 +542,7 @@ function resolveEventMetadata(activeDb, sch, stream) {
       privacy: config.privacy || 'public',
       isAiContent: !!config.isAiContent,
       thumbnailPath: filePath,
-      thumbnailMime: thumbnailMime(thumbItem, filePath),
+      thumbnailMime: thumbInfo.mime,
       titleItemId: titleItem.id,
       thumbnailItemId: thumbItem.id,
       titleIndex,
@@ -495,6 +619,49 @@ function updateRun(runId, fields) {
 
 const inFlightPrepares = new Map(); // runId -> Promise
 
+// ---------- pemulihan pembersihan (cleanup_failed/complete_failed) ----------
+
+function cleanupBackoffMs(attempts, quota) {
+  const base = quota ? deps.quotaCleanupRetryBaseMs : deps.cleanupRetryBaseMs;
+  return Math.min(deps.cleanupRetryCapMs,
+    base * (2 ** Math.max(0, attempts - 1)));
+}
+function cleanupDue(run, nowMs) {
+  if (!run.next_retry_at) return true;
+  const at = Date.parse(run.next_retry_at);
+  return !Number.isFinite(at) || at <= (nowMs || Date.now());
+}
+// Catat kegagalan pembersihan sebagai status pemulihan aktif,
+// bukan 'failed' terminal: broadcast_id + last_error + jadwal retry
+// berikutnya persisten, tick/reconcile mencobanya lagi sesudah
+// backoff, dan prepareRun menolak membuat event baru di atasnya.
+function markCleanupFailed(run, causeMessage, cleanupErr, secrets) {
+  const attempts = (Number(run.cleanup_attempts) || 0) + 1;
+  const nextRetryAt = new Date(Date.now()
+    + cleanupBackoffMs(attempts, !!(cleanupErr && cleanupErr.quota))).toISOString();
+  updateRun(run.id, {
+    status: 'cleanup_failed',
+    last_error: sanitize(causeMessage, secrets)
+      + ' Pembersihan broadcast gagal: '
+      + sanitize(cleanupErr && cleanupErr.message, secrets)
+      + ' (broadcast_id tercatat di run; akan dicoba lagi sesudah '
+      + nextRetryAt + ', periksa juga YouTube Studio).',
+    cleanup_attempts: attempts,
+    next_retry_at: nextRetryAt,
+    completed_at: null,
+  });
+  return getRun(run.id);
+}
+function blockedByRecoveryError(run) {
+  const err = new Error('Broadcast event sebelumnya (run #' + run.id
+    + ') belum terbukti bersih (' + run.status
+    + (run.next_retry_at ? ', retry berikutnya ' + run.next_retry_at : '')
+    + '), jadi event baru tidak dibuat di atasnya. '
+    + (run.last_error || ''));
+  err.code = 'YT_LIVE_CLEANUP_PENDING';
+  return err;
+}
+
 function youtubeClientOrThrow(accountId) {
   const client = youtubeManager.getYoutubeClient(accountId);
   if (!client) {
@@ -503,20 +670,65 @@ function youtubeClientOrThrow(accountId) {
   return client;
 }
 
+// Status broadcast dari API. found=false bila list kosong
+// (broadcast sudah terhapus/tidak ada).
+async function readBroadcastStatus(yt, run, secrets) {
+  const resp = await callApi('Membaca status event YouTube',
+    () => yt.liveBroadcasts.list({ part: ['status'], id: run.broadcast_id }),
+    { secrets });
+  const item = resp && resp.data && resp.data.items && resp.data.items[0];
+  if (!item) return { found: false, status: null };
+  return {
+    found: true,
+    status: (item.status && item.status.lifeCycleStatus) || null,
+  };
+}
+
+// Poll status broadcast terbatas dengan backoff sampai masuk status
+// yang diterima. Status di luar pending/accept = error jelas
+// (complete/revoked/dll tidak ditebak); timeout juga error jelas
+// dan pemanggil TIDAK boleh menandai live/memajukan kursor.
+async function pollBroadcastStatus(yt, run, secrets, { pending, accept, label }) {
+  for (let attempt = 0; attempt < deps.maxBroadcastPollAttempts; attempt++) {
+    const { found, status } = await readBroadcastStatus(yt, run, secrets);
+    if (found && accept.includes(status)) return status;
+    if (!found || !pending.includes(status)) {
+      throw new Error(label + ': status broadcast '
+        + (found ? '"' + status + '"' : 'tidak ditemukan')
+        + ' tidak terduga saat menunggu ' + accept.join('/'));
+    }
+    if (attempt < deps.maxBroadcastPollAttempts - 1) {
+      await deps.sleepImpl(Math.min(
+        deps.broadcastPollIntervalMs * (2 ** attempt),
+        deps.broadcastPollIntervalMs * 5));
+    }
+  }
+  const err = new Error(label + ': broadcast belum mencapai status '
+    + accept.join('/') + ' sesudah ' + deps.maxBroadcastPollAttempts
+    + ' kali pemeriksaan; event tidak dinyatakan live.');
+  err.code = 'YT_LIVE_POLL_TIMEOUT';
+  throw err;
+}
+
 // Bersihkan broadcast yang tidak jadi live: transition complete bila
-// sudah testing/live, delete bila belum pernah live. Mengembalikan
-// status akhir run ('complete' | 'deleted').
+// sudah testing/live, delete bila belum pernah live. testStarting/
+// liveStarting ditunggu (poll terbatas) sampai testing/live lalu
+// di-complete — delete pada status itu pasti ditolak API. Timeout
+// poll melempar error supaya pemanggil mencatat cleanup_failed/
+// complete_failed dan mencoba lagi, bukan jatuh ke delete.
+// Mengembalikan status akhir run ('complete' | 'deleted').
 async function cleanupBroadcast(run, secrets) {
   if (!run.broadcast_id) return 'deleted';
   const yt = youtubeClientOrThrow(run.youtube_account_id);
-  let lifeCycle = null;
-  try {
-    const resp = await callApi('Membaca status event YouTube',
-      () => yt.liveBroadcasts.list({ part: ['status'], id: run.broadcast_id }),
-      { secrets });
-    const item = resp && resp.data && resp.data.items && resp.data.items[0];
-    lifeCycle = item && item.status && item.status.lifeCycleStatus;
-  } catch (_) { /* coba complete lalu delete di bawah */ }
+  let { found, status: lifeCycle } = await readBroadcastStatus(yt, run, secrets);
+  if (!found) return 'deleted';
+  if (lifeCycle === 'testStarting' || lifeCycle === 'liveStarting') {
+    lifeCycle = await pollBroadcastStatus(yt, run, secrets, {
+      pending: ['testStarting', 'liveStarting'],
+      accept: ['testing', 'live', 'complete', 'created', 'ready', 'revoked'],
+      label: 'Membersihkan event YouTube',
+    });
+  }
   if (lifeCycle === 'live' || lifeCycle === 'testing') {
     await callApi('Menyelesaikan event YouTube',
       () => yt.liveBroadcasts.transition({
@@ -525,19 +737,31 @@ async function cleanupBroadcast(run, secrets) {
     return 'complete';
   }
   if (lifeCycle === 'complete') return 'complete';
-  try {
-    await callApi('Menghapus event YouTube yang belum live',
-      () => yt.liveBroadcasts.delete({ id: run.broadcast_id }), { secrets });
-  } catch (err) {
-    // Broadcast mungkin sudah complete di sisi YouTube; coba complete
-    // sebagai jalan terakhir sebelum menyatakan gagal.
-    await callApi('Menyelesaikan event YouTube',
-      () => yt.liveBroadcasts.transition({
-        part: ['status'], id: run.broadcast_id, broadcastStatus: 'complete',
-      }), { secrets });
-    return 'complete';
+  if (lifeCycle === 'created' || lifeCycle === 'ready' || lifeCycle === 'revoked') {
+    try {
+      await callApi('Menghapus event YouTube yang belum live',
+        () => yt.liveBroadcasts.delete({ id: run.broadcast_id }), { secrets });
+      return 'deleted';
+    } catch (err) {
+      // Balapan status: broadcast ternyata sudah testing/live/
+      // complete di sisi YouTube; buktikan dari API lalu selesaikan
+      // sesuai status itu, selain itu lempar error aslinya.
+      const again = await readBroadcastStatus(yt, run, secrets)
+        .catch(() => ({ found: true, status: null }));
+      if (!again.found) return 'deleted';
+      if (again.status === 'complete') return 'complete';
+      if (again.status === 'live' || again.status === 'testing') {
+        await callApi('Menyelesaikan event YouTube',
+          () => yt.liveBroadcasts.transition({
+            part: ['status'], id: run.broadcast_id, broadcastStatus: 'complete',
+          }), { secrets });
+        return 'complete';
+      }
+      throw err;
+    }
   }
-  return 'deleted';
+  throw new Error('Membersihkan event YouTube: status broadcast "'
+    + lifeCycle + '" tidak dikenal, pembersihan ditunda untuk dicoba lagi.');
 }
 
 // Buat event untuk satu occurrence. Idempotent per occurrence:
@@ -562,16 +786,51 @@ async function prepareRun({ schedule, stream, occurrenceStart }) {
     if (existing.status === 'creating' && inFlightPrepares.has(existing.id)) {
       return inFlightPrepares.get(existing.id);
     }
-    // Run aktif sisa proses lama (creating/completing/complete_failed
-    // tanpa pekerjaan in-flight): catat sebagai gagal yatim lalu buat
-    // run baru untuk occurrence yang masih due ini. Broadcast lama
-    // yang sempat tercatat dibersihkan best-effort.
-    try { await cleanupBroadcast(existing, []); } catch (_) {}
+    // Run aktif sisa proses lama (creating/completing/cleanup_failed/
+    // complete_failed tanpa pekerjaan in-flight): broadcast lamanya
+    // WAJIB terbukti bersih dulu. Bila pembersihan gagal atau
+    // backoff retry belum due, event baru TIDAK dibuat di atas
+    // broadcast lama — jadwal gagal jelas dengan status pemulihan
+    // persisten, bukan broadcast menggantung yang ditinggal.
+    if (RECOVERY_RUN_STATUSES.includes(existing.status)
+      && !cleanupDue(existing)) {
+      throw blockedByRecoveryError(existing);
+    }
+    let finalStatus;
+    try {
+      finalStatus = await cleanupBroadcast(existing, []);
+    } catch (cleanupErr) {
+      throw blockedByRecoveryError(markCleanupFailed(existing,
+        'Run event sebelumnya terputus/gagal sebelum selesai.',
+        cleanupErr, []));
+    }
     updateRun(existing.id, {
-      status: 'failed',
-      last_error: 'Run event terputus (restart/proses berhenti) sebelum selesai; digantikan run baru.',
+      status: RECOVERY_RUN_STATUSES.includes(existing.status)
+        ? finalStatus : 'failed',
+      last_error: 'Run event terputus (restart/proses berhenti) sebelum '
+        + 'selesai; broadcast lama dibersihkan (' + finalStatus
+        + ') lalu digantikan run baru.',
+      next_retry_at: null,
       completed_at: new Date().toISOString(),
     });
+  }
+  // Run pemulihan occurrence lain pada jadwal yang sama juga
+  // memblokir event baru sampai broadcast lamanya bersih.
+  const recoveryRuns = db.prepare(
+    `SELECT * FROM youtube_live_runs WHERE schedule_id=?
+       AND status IN (${RECOVERY_RUN_STATUSES.map(() => '?').join(',')})
+     ORDER BY id ASC`).all(schedule.id, ...RECOVERY_RUN_STATUSES);
+  for (const recovery of recoveryRuns) {
+    if (!cleanupDue(recovery)) throw blockedByRecoveryError(recovery);
+    try {
+      const settled = await completeRun(recovery.id);
+      if (!settled || !['complete', 'deleted'].includes(settled.status)) {
+        throw blockedByRecoveryError(getRun(recovery.id) || recovery);
+      }
+    } catch (err) {
+      if (err && err.code === 'YT_LIVE_CLEANUP_PENDING') throw err;
+      throw blockedByRecoveryError(getRun(recovery.id) || recovery);
+    }
   }
 
   const config = configFromSchedule(schedule);
@@ -597,8 +856,12 @@ async function prepareRun({ schedule, stream, occurrenceStart }) {
     try {
       const yt = youtubeClientOrThrow(config.youtubeAccountId);
       const startMs = Date.parse(occurrenceStart);
+      // Buffer masa depan: tick berjalan saat/sesudah start_at,
+      // jadi scheduledStartTime = sekarang persis akan sudah lewat
+      // saat request tiba dan ditolak invalidScheduledStartTime.
       const scheduledStart = new Date(Math.max(
-        Number.isFinite(startMs) ? startMs : Date.now(), Date.now())).toISOString();
+        Number.isFinite(startMs) ? startMs : 0,
+        Date.now() + deps.scheduledStartBufferMs)).toISOString();
       const snippet = {
         title: meta.title,
         description: meta.description || '',
@@ -685,11 +948,16 @@ async function prepareRun({ schedule, stream, occurrenceStart }) {
 
       const fresh = getRun(runId);
       if (fresh.cancel_requested) {
-        const finalStatus = await cleanupBroadcast(fresh, secrets);
-        updateRun(runId, {
-          status: finalStatus, completed_at: new Date().toISOString(),
-          last_error: 'Event dibatalkan sebelum RTMP jalan.',
-        });
+        try {
+          const finalStatus = await cleanupBroadcast(fresh, secrets);
+          updateRun(runId, {
+            status: finalStatus, completed_at: new Date().toISOString(),
+            last_error: 'Event dibatalkan sebelum RTMP jalan.',
+          });
+        } catch (cleanupErr) {
+          markCleanupFailed(fresh, 'Event dibatalkan sebelum RTMP jalan.',
+            cleanupErr, secrets);
+        }
         const cancelled = new Error('Event YouTube dibatalkan sebelum live.');
         cancelled.code = 'YT_LIVE_CANCELLED';
         throw cancelled;
@@ -698,20 +966,37 @@ async function prepareRun({ schedule, stream, occurrenceStart }) {
       return { run: getRun(runId), ingestion: { address, key } };
     } catch (err) {
       const run = getRun(runId);
-      if (run && !['complete', 'deleted'].includes(run.status)) {
-        let cleanupNote = '';
-        try {
-          await cleanupBroadcast(run, secrets);
-        } catch (cleanupErr) {
-          cleanupNote = ' Pembersihan broadcast juga gagal: '
-            + sanitize(cleanupErr.message, secrets)
-            + ' (broadcast_id tercatat di run, periksa YouTube Studio).';
+      if (run && !TERMINAL_RUN_STATUSES.includes(run.status)
+        && !RECOVERY_RUN_STATUSES.includes(run.status)) {
+        if (run.broadcast_id) {
+          try {
+            await cleanupBroadcast(run, secrets);
+            updateRun(runId, {
+              status: 'failed',
+              last_error: sanitize(err.message, secrets),
+              completed_at: new Date().toISOString(),
+            });
+          } catch (cleanupErr) {
+            // Broadcast belum bersih: status pemulihan aktif,
+            // bukan failed terminal yang tidak pernah dicoba lagi.
+            markCleanupFailed(run, err.message, cleanupErr, secrets);
+          }
+        } else {
+          // Belum ada broadcast tercatat. Khusus timeout insert:
+          // hasil di sisi YouTube tidak diketahui (known issue,
+          // lihat CHANGELOG) — tidak di-retry supaya tidak dobel,
+          // dan tidak dinyatakan bersih.
+          const unknownNote = err && err.code === 'YT_LIVE_TIMEOUT'
+            ? ' Hasil permintaan ke YouTube tidak diketahui dan '
+              + 'broadcast_id belum tercatat; periksa YouTube Studio '
+              + 'bila ada event yatim dari percobaan ini.'
+            : '';
+          updateRun(runId, {
+            status: 'failed',
+            last_error: sanitize(err.message, secrets) + unknownNote,
+            completed_at: new Date().toISOString(),
+          });
         }
-        updateRun(runId, {
-          status: 'failed',
-          last_error: sanitize(err.message, secrets) + cleanupNote,
-          completed_at: new Date().toISOString(),
-        });
       }
       throw err;
     } finally {
@@ -748,7 +1033,13 @@ function markRunLive(run) {
 }
 
 // Sesudah RTMP jalan: poll ingestion sampai aktif (terbatas), lalu
-// transition testing -> live.
+// transition testing -> live. API nyata tidak berpindah seketika:
+// sesudah transition testing statusnya testStarting (beberapa detik
+// s.d. ~1 menit) dan transition live dari testStarting ditolak;
+// sesudah transition live statusnya liveStarting. Keduanya dipoll
+// terbatas sampai testing/live terbukti dari liveBroadcasts.list.
+// markRunLive (dan kursor rotasi) hanya sesudah status live
+// terbukti, bukan saat transition diterima/liveStarting.
 async function transitionToLive(runId) {
   const run = getRun(runId);
   if (!run) throw new Error('Run event YouTube tidak ditemukan.');
@@ -770,38 +1061,77 @@ async function transitionToLive(runId) {
       + Math.round((deps.maxPollAttempts * deps.pollIntervalMs) / 1000)
       + ' detik; event tidak disiarkan.');
   }
-  for (const target of ['testing', 'live']) {
+
+  async function transition(target) {
     try {
       await callApi('Transition event YouTube ke ' + target,
         () => yt.liveBroadcasts.transition({
           part: ['status'], id: run.broadcast_id, broadcastStatus: target,
         }), { secrets });
     } catch (err) {
-      // Sudah di status itu / sudah live (retry sesudah crash):
-      // buktikan dari API, bukan menebak.
-      let lifeCycle = null;
-      try {
-        const resp = await callApi('Membaca status event YouTube',
-          () => yt.liveBroadcasts.list({ part: ['status'], id: run.broadcast_id }),
-          { secrets });
-        const item = resp && resp.data && resp.data.items && resp.data.items[0];
-        lifeCycle = item && item.status && item.status.lifeCycleStatus;
-      } catch (_) {}
-      if (lifeCycle === 'live') return markRunLive(run);
-      if (target === 'testing' && lifeCycle === 'testing') continue;
-      throw err;
+      // Mungkin sudah di status itu / sedang menuju ke sana (retry
+      // sesudah crash): buktikan dari API, bukan menebak. Selain
+      // itu error aslinya yang dilempar.
+      const { found, status } = await readBroadcastStatus(yt, run, secrets)
+        .catch(() => ({ found: false, status: null }));
+      const acceptable = target === 'testing'
+        ? ['testing', 'testStarting', 'live', 'liveStarting']
+        : ['live', 'liveStarting'];
+      if (!found || !acceptable.includes(status)) throw err;
     }
   }
+
+  // Status awal (retry sesudah crash bisa sudah testing/live).
+  const initial = await readBroadcastStatus(yt, run, secrets);
+  if (!initial.found) {
+    throw new Error('Broadcast YouTube tidak ditemukan saat akan disiarkan.');
+  }
+  if (initial.status === 'live') return markRunLive(run);
+  if (initial.status === 'liveStarting') {
+    await pollBroadcastStatus(yt, run, secrets, {
+      pending: ['liveStarting'], accept: ['live'],
+      label: 'Transition event YouTube ke live',
+    });
+    return markRunLive(run);
+  }
+  if (initial.status === 'complete' || initial.status === 'revoked') {
+    throw new Error('Broadcast YouTube sudah berstatus "' + initial.status
+      + '", tidak bisa disiarkan.');
+  }
+  if (initial.status !== 'testing') {
+    if (initial.status !== 'testStarting') await transition('testing');
+    const reached = await pollBroadcastStatus(yt, run, secrets, {
+      pending: ['testStarting'], accept: ['testing', 'live', 'liveStarting'],
+      label: 'Transition event YouTube ke testing',
+    });
+    if (reached === 'live') return markRunLive(run);
+    if (reached === 'liveStarting') {
+      await pollBroadcastStatus(yt, run, secrets, {
+        pending: ['liveStarting'], accept: ['live'],
+        label: 'Transition event YouTube ke live',
+      });
+      return markRunLive(run);
+    }
+  }
+  await transition('live');
+  await pollBroadcastStatus(yt, run, secrets, {
+    pending: ['liveStarting'], accept: ['live'],
+    label: 'Transition event YouTube ke live',
+  });
   return markRunLive(run);
 }
 
 // Selesaikan run: live/testing -> transition complete; belum live ->
-// delete. Idempotent; kegagalan dicatat 'complete_failed' supaya
-// tick/reconcile bisa mencoba lagi, tidak menggantung tanpa catatan.
+// delete. Idempotent; kegagalan dicatat 'complete_failed' (atau
+// tetap 'cleanup_failed' bila run itu memang sedang pemulihan)
+// dengan backoff persisten supaya tick/reconcile mencoba lagi
+// sesudah due — tidak tiap tick 15 detik, tidak menggantung tanpa
+// catatan. opts.force untuk aksi eksplisit user (stop/pause/hapus
+// jadwal) yang memang meminta penyelesaian sekarang juga.
 const inFlightCompletes = new Map(); // runId -> Promise
-async function completeRun(runId) {
+async function completeRun(runId, opts = {}) {
   if (inFlightCompletes.has(runId)) return inFlightCompletes.get(runId);
-  const work = completeRunInner(runId);
+  const work = completeRunInner(runId, opts);
   inFlightCompletes.set(runId, work);
   try {
     return await work;
@@ -809,11 +1139,13 @@ async function completeRun(runId) {
     inFlightCompletes.delete(runId);
   }
 }
-async function completeRunInner(runId) {
+async function completeRunInner(runId, opts = {}) {
   let run = getRun(runId);
   if (!run) return null;
-  if (run.status === 'complete' || run.status === 'deleted' || run.status === 'failed') {
-    return run;
+  if (TERMINAL_RUN_STATUSES.includes(run.status)) return run;
+  if (RECOVERY_RUN_STATUSES.includes(run.status)
+    && !opts.force && !cleanupDue(run)) {
+    return run; // backoff belum due: jangan gerus kuota
   }
   if (run.status === 'creating') {
     updateRun(runId, { cancel_requested: 1, status: 'completing' });
@@ -821,20 +1153,36 @@ async function completeRunInner(runId) {
     if (inFlight) {
       try { await inFlight; } catch (_) { /* prepare mencatat kegagalannya */ }
       run = getRun(runId);
-      if (!run || ['complete', 'deleted', 'failed'].includes(run.status)) return run;
+      if (!run || TERMINAL_RUN_STATUSES.includes(run.status)) return run;
+      if (RECOVERY_RUN_STATUSES.includes(run.status)) {
+        throw blockedByRecoveryError(run);
+      }
     }
   }
+  const wasCleanupFailed = run.status === 'cleanup_failed';
   const secrets = [decryptSecret(run.ingestion_key_enc)].filter(Boolean);
   try {
     const finalStatus = await cleanupBroadcast(run, secrets);
     updateRun(runId, {
-      status: finalStatus, last_error: null,
+      status: finalStatus,
+      last_error: wasCleanupFailed
+        ? sanitize(run.last_error, secrets)
+          + ' Broadcast akhirnya dibersihkan (' + finalStatus + ').'
+        : null,
+      next_retry_at: null,
       completed_at: new Date().toISOString(),
     });
   } catch (err) {
+    const attempts = (Number(run.cleanup_attempts) || 0) + 1;
+    const nextRetryAt = new Date(Date.now()
+      + cleanupBackoffMs(attempts, !!err.quota)).toISOString();
     updateRun(runId, {
-      status: 'complete_failed',
-      last_error: sanitize(err.message, secrets),
+      status: wasCleanupFailed ? 'cleanup_failed' : 'complete_failed',
+      last_error: sanitize(err.message, secrets)
+        + ' Akan dicoba lagi sesudah ' + nextRetryAt + '.',
+      cleanup_attempts: attempts,
+      next_retry_at: nextRetryAt,
+      completed_at: null,
     });
     throw err;
   }
@@ -842,20 +1190,24 @@ async function completeRunInner(runId) {
 }
 
 // RTMP gagal jalan / transition gagal sesudah event siap: bersihkan
-// broadcast dan catat run failed (kursor tidak maju).
+// broadcast dan catat run failed (kursor tidak maju). Bila
+// pembersihan gagal, run menjadi cleanup_failed aktif dengan
+// backoff — bukan failed terminal di atas broadcast menggantung.
 async function failRun(runId, cause) {
   const run = getRun(runId);
-  if (!run || ['complete', 'deleted', 'failed'].includes(run.status)) return run;
+  if (!run || TERMINAL_RUN_STATUSES.includes(run.status)
+    || RECOVERY_RUN_STATUSES.includes(run.status)) return run;
   const secrets = [decryptSecret(run.ingestion_key_enc)].filter(Boolean);
-  let note = '';
+  const causeMessage = cause && cause.message ? cause.message : String(cause);
   try {
     await cleanupBroadcast(run, secrets);
   } catch (err) {
-    note = ' Pembersihan broadcast gagal: ' + sanitize(err.message, secrets);
+    return markCleanupFailed(run, causeMessage, err, secrets);
   }
   updateRun(runId, {
     status: 'failed',
-    last_error: sanitize(cause && cause.message ? cause.message : String(cause), secrets) + note,
+    last_error: sanitize(causeMessage, secrets),
+    next_retry_at: null,
     completed_at: new Date().toISOString(),
   });
   return getRun(runId);
@@ -864,12 +1216,13 @@ async function failRun(runId, cause) {
 async function completeActiveRunForSchedule(scheduleId) {
   const run = activeRunForSchedule(scheduleId);
   if (!run) return null;
-  return completeRun(run.id);
+  return completeRun(run.id, { force: true });
 }
 
 // Boot: run aktif apa pun adalah sisa proses lama (RTMP mati bersama
 // proses), jadi broadcast-nya diselesaikan — tidak dibuat ulang,
-// tidak ditinggal menggantung tanpa catatan.
+// tidak ditinggal menggantung tanpa catatan. Run pemulihan yang
+// backoff-nya belum due dilewati (tick mencobanya sesudah due).
 async function reconcileOnBoot() {
   let rows = [];
   try {
@@ -884,11 +1237,16 @@ async function reconcileOnBoot() {
   }
   for (const row of rows) {
     try {
-      await completeRun(row.id);
+      const settled = await completeRun(row.id);
+      if (settled && RECOVERY_RUN_STATUSES.includes(settled.status)) {
+        console.error('[youtube-live] Run event #' + row.id + ' masih '
+          + settled.status + ' (backoff sampai '
+          + (settled.next_retry_at || '-') + '); tick akan mencoba lagi.');
+      }
     } catch (err) {
       console.error('[youtube-live] Run event #' + row.id
         + ' gagal diselesaikan saat boot: ' + err.message
-        + ' Status complete_failed tercatat dan akan dicoba lagi.');
+        + ' Status pemulihan tercatat dan akan dicoba lagi sesudah backoff.');
     }
   }
 }
@@ -896,6 +1254,11 @@ async function reconcileOnBoot() {
 module.exports = {
   CATEGORY_IDS,
   RELINK_MESSAGE,
+  ACTIVE_RUN_STATUSES,
+  RECOVERY_RUN_STATUSES,
+  SCHEDULED_START_BUFFER_MS,
+  THUMBNAIL_MAX_BYTES,
+  inspectThumbnail,
   hasLiveScope,
   resolveAccountId,
   validateChannelForLive,

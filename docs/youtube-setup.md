@@ -140,7 +140,13 @@ dibuat ulang.
 - Satu event live otomatis memakai beberapa panggilan API (buat
   broadcast/stream, bind, thumbnail, transition, complete); bila kuota
   habis, jadwal gagal dengan pesan kuota yang jelas sebelum RTMP jalan
-  dan tidak dicoba ulang otomatis
+  dan pembuatan event tidak dicoba ulang otomatis. Pengecualian:
+  pembersihan broadcast yang gagal karena kuota dicoba lagi dengan
+  backoff persisten (mulai 30 menit) sampai broadcast terbukti
+  bersih, dan event baru tidak dibuat di atasnya
+- Thumbnail rotasi event otomatis hanya bisa JPG/PNG/GIF maks 2 MB
+  (batas `thumbnails.set`); grup berisi WEBP/SVG/BMP atau gambar
+  lebih besar ditolak saat jadwal disimpan
 - Reset jam **00:00 Pacific Time** (= 15:00 WIB)
 - Request quota increase di [Google Cloud Console quota page](https://console.cloud.google.com/iam-admin/quotas) kalau perlu
 

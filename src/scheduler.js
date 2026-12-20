@@ -1079,20 +1079,25 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   }
 
   // 5. Fase 2: run event aktif yang jadwalnya sudah tidak started
-  // (dihapus, selesai, error, complete_failed) diselesaikan di sini
-  // supaya broadcast tidak menggantung tanpa catatan. Run jadwal
-  // yang masih started tidak disentuh (launch/live memilikinya).
+  // (dihapus, selesai, error) diselesaikan di sini supaya broadcast
+  // tidak menggantung tanpa catatan. Run jadwal yang masih started
+  // tidak disentuh (launch/live memilikinya) — kecuali run
+  // pemulihan cleanup_failed/complete_failed, yang broadcast-nya
+  // belum bersih dan bukan milik launch yang sedang jalan. Retry
+  // pemulihan menghormati backoff persisten next_retry_at supaya
+  // tick 15 detik tidak menggerus kuota.
   if (activeDb === db) {
     try {
       const orphanRuns = activeDb.prepare(
         `SELECT r.id, r.schedule_id FROM youtube_live_runs r
          LEFT JOIN schedules sc ON sc.id = r.schedule_id
-         WHERE r.status IN ('creating', 'ready', 'live', 'completing',
-                            'complete_failed')
-           AND (sc.id IS NULL OR sc.status NOT IN ('started', 'stopping',
-                                                   'finishing')
-                OR sc.paused = 1)`)
-        .all();
+         WHERE ((r.status IN ('creating', 'ready', 'live', 'completing')
+                 AND (sc.id IS NULL OR sc.status NOT IN ('started', 'stopping',
+                                                         'finishing')
+                      OR sc.paused = 1))
+                OR (r.status IN ('complete_failed', 'cleanup_failed')
+                    AND (r.next_retry_at IS NULL OR r.next_retry_at <= ?)))`)
+        .all(now.toISOString());
       for (const run of orphanRuns) {
         const key = 'complete-run:' + run.id;
         if (!inFlightEventTasks.has(key)) {

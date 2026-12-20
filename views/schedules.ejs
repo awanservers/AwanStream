@@ -11,6 +11,7 @@
   const _appTz = (typeof appTz !== 'undefined' && appTz) ? appTz : 'Asia/Jakarta';
   const _ytAccounts = (typeof youtubeAccounts !== 'undefined' && youtubeAccounts) ? youtubeAccounts : [];
   const _ytTemplates = (typeof youtubeTemplates !== 'undefined' && youtubeTemplates) ? youtubeTemplates : [];
+  const _ytCategoryNames = { '22': 'People & Blogs', '10': 'Music', '20': 'Gaming', '24': 'Entertainment', '1': 'Film & Animation', '2': 'Autos & Vehicles', '15': 'Pets & Animals', '17': 'Sports', '19': 'Travel & Events', '25': 'News & Politics', '26': 'Howto & Style', '27': 'Education', '28': 'Science & Technology', '29': 'Nonprofits & Activism' };
   function _tzParts(isoStr) {
     if (!isoStr) return null;
     const d = new Date(isoStr);
@@ -291,7 +292,7 @@
               data-youtube-description="<%= sc.youtube_description || '' %>"
               data-youtube-tags="<%= sc.youtube_tags || '' %>"
               data-youtube-category="<%= sc.youtube_category || '' %>"
-              data-privacy="<%= sc.privacy || 'public' %>"
+              data-privacy="<%= sc.privacy || '' %>"
               data-is-ai-content="<%= sc.is_ai_content ? '1' : '0' %>"
               data-youtube-template="<%= sc.youtube_template || '' %>">
               Edit
@@ -657,7 +658,7 @@
               <select name="youtube_template" id="sch-select-template" class="sh-select">
                 <option value="" selected>-- Pilih Template --</option>
                 <% _ytTemplates.forEach((tpl) => { %>
-                  <option value="<%= tpl.id %>"><%= tpl.title %></option>
+                  <option value="<%= tpl.id %>" data-template-category="<%= _ytCategoryNames[String(tpl.category_id)] || '' %>" data-template-privacy="<%= tpl.privacy || '' %>"><%= tpl.title %></option>
                 <% }) %>
               </select>
               <div style="font-size: 11px; color: #94a3b8; margin-top: 4px;">Template hanya mengisi deskripsi/tags/kategori/privasi yang kosong di bawah.</div>
@@ -695,8 +696,9 @@
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px;">
             <div class="sh-field-group">
               <label class="sh-label">KATEGORI</label>
-              <select name="youtube_category" class="sh-select">
-                <option value="People & Blogs" selected>People &amp; Blogs</option>
+              <select name="youtube_category" id="sch-yt-category-select" class="sh-select">
+                <option value="" selected data-template-follow>Ikut template / default (People &amp; Blogs)</option>
+                <option value="People & Blogs">People &amp; Blogs</option>
                 <option value="Music">Music</option>
                 <option value="Gaming">Gaming</option>
                 <option value="Entertainment">Entertainment</option>
@@ -715,8 +717,9 @@
 
             <div class="sh-field-group">
               <label class="sh-label">PRIVASI</label>
-              <select name="privacy" class="sh-select">
-                <option value="public" selected>Public</option>
+              <select name="privacy" id="sch-yt-privacy-select" class="sh-select">
+                <option value="" selected data-template-follow>Ikut template / default (Public)</option>
+                <option value="public">Public</option>
                 <option value="unlisted">Unlisted</option>
                 <option value="private">Private</option>
               </select>
@@ -1125,7 +1128,7 @@
               <select name="youtube_template" id="edit-yt-template-select" class="sh-select">
                 <option value="">-- Tanpa Template --</option>
                 <% _ytTemplates.forEach((tpl) => { %>
-                  <option value="<%= tpl.id %>"><%= tpl.title %></option>
+                  <option value="<%= tpl.id %>" data-template-category="<%= _ytCategoryNames[String(tpl.category_id)] || '' %>" data-template-privacy="<%= tpl.privacy || '' %>"><%= tpl.title %></option>
                 <% }) %>
               </select>
               <div style="font-size: 11px; color: #94a3b8; margin-top: 4px;">Template hanya mengisi deskripsi/tags/kategori/privasi yang kosong di bawah.</div>
@@ -1147,6 +1150,7 @@
             <div class="sh-field-group">
               <label class="sh-label" for="edit-yt-category-select">KATEGORI</label>
               <select name="youtube_category" id="edit-yt-category-select" class="sh-select">
+                  <option value="" data-template-follow>Ikut template / default (People &amp; Blogs)</option>
                   <option value="People &amp; Blogs">People &amp; Blogs</option>
                   <option value="Music">Music</option>
                   <option value="Gaming">Gaming</option>
@@ -1166,6 +1170,7 @@
             <div class="sh-field-group">
               <label class="sh-label" for="edit-yt-privacy-select">PRIVASI</label>
               <select name="privacy" id="edit-yt-privacy-select" class="sh-select">
+                <option value="" data-template-follow>Ikut template / default (Public)</option>
                 <option value="public">Public</option>
                 <option value="unlisted">Unlisted</option>
                 <option value="private">Private</option>
