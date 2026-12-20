@@ -156,6 +156,9 @@ jobs:
       - name: Round 38 regression tests (cross terminator percent/entity/double, percent-UTF8 whitespace authority, port-digit whitespace password)
         run: node scripts/test-round38-cross-terminator-percent-whitespace.js
 
+      - name: Round 39 regression tests (nested terminator, percent-encoded entity body in amp/semi/percnt/interleave prefixes, port-digit query companion, entity-percent tail percent-body)
+        run: node scripts/test-round39-nested-terminator-percent-body.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 
