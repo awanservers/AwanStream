@@ -31,6 +31,21 @@
 // — instead of a full extra cost-10 dummy, which made cost-9
 // logins measurably SLOWER than ghost/real cost-10 (117ms vs
 // ~80ms) and fingerprintable that way.
+//
+// ACCEPTED TRADEOFF (round 10, deliberate — do not "fix" silently):
+// a stored hash ABOVE cost 10 (cost 11/12) is NOT padded down and
+// cannot be: bcrypt verify cost is set by the stored hash, so such
+// a login takes ~2x/~4x the cost-10 ghost/real time and IS
+// fingerprintable by timing (it reveals that this username exists
+// AND carries an imported/manually-set hash). The app itself only
+// ever creates cost-10 hashes (setup, user create/change, reset
+// CLI), so cost 11/12 can only arrive via a hash imported or
+// hand-written into the DB. The alternatives were rejected: locking
+// those passwords out (breaking a valid credential) or raising
+// every ghost/real login to cost-12 dummy work (4x CPU on every
+// login attempt, including unauthenticated floods). Anyone who
+// imported a cost-11/12 hash and cares about the fingerprint can
+// re-set that password in the panel, which stores cost 10 again.
 const bcrypt = require('bcryptjs');
 
 const DUMMY_HASH =

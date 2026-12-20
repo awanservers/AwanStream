@@ -539,6 +539,15 @@ function handleEditPlaylist(req, res) {
     if (wantsJson) return res.status(400).json({ ok: false, error: errMsg });
     return res.redirect(`/playlists?type=${encodeURIComponent(type)}&error=` + encodeURIComponent(errMsg));
   };
+  // A stored type outside the whitelist (hand-edited/imported row)
+  // rejects up front, same as sync: the item lists below are only
+  // applied for video/muxing, so editing a 'banana' playlist used to
+  // validate video_ids/audio_ids, apply neither, rename the row and
+  // still report ok:true with empty contents. Nothing is mutated.
+  // (Delete stays allowed so such a row can still be cleaned up.)
+  if (!PLAYLIST_TYPES.includes(type)) {
+    return fail(`Tipe playlist tidak dikenal (${type}), tidak bisa diedit`);
+  }
   // Known fields (type enum, shuffle/loop, id references) strict:
   // type[x]=... or a repeated type must not be dropped/first-wins.
   const posted = validatePostedFields(db, req.body, {
@@ -824,6 +833,12 @@ router.post('/:id/settings', (req, res) => {
   const failSettings = (errMsg) => res.redirect(
     back0 + (back0.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(errMsg));
   const type = playlist.type || 'video';
+  // Same unknown-stored-type rejection as edit/sync, before any
+  // mutation: settings on a 'banana' playlist must not report
+  // success for a group no list/dropdown will ever show.
+  if (!PLAYLIST_TYPES.includes(type)) {
+    return failSettings(`Tipe playlist tidak dikenal (${type}), tidak bisa diubah pengaturannya`);
+  }
   const posted = validatePostedFields(db, req.body, {
     includeType: true,
     expectedType: type,

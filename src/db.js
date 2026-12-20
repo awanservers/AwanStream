@@ -275,6 +275,23 @@ function ensureSchema() {
     db.exec(`ALTER TABLE folders ADD COLUMN type TEXT NOT NULL DEFAULT 'video'`);
   }
 
+  // Legacy rows predating the type columns can carry type='' (or NULL
+  // on a hand-built schema): the pre-type default, i.e. a video
+  // playlist / video folder (both columns default 'video' above).
+  // Normalize once here, at the root: every list, count, dropdown and
+  // stream/schedule reference check filters on the exact type, so a
+  // type='' playlist was invisible in the panel and rejected as a
+  // stream/schedule source, and a type='' folder could not be renamed
+  // or seen — per-handler `type || 'video'` fallbacks only covered
+  // the playlist handlers themselves. Idempotent (runs every boot,
+  // matches nothing once normalized) and touches only ''/NULL: known
+  // types and unknown types (quarantined, still deletable) are left
+  // exactly as stored. The audio-folder inference at the end of this
+  // function still flips a legacy folder holding audio tracks to
+  // 'audio' after this.
+  db.exec(`UPDATE playlists SET type='video' WHERE type='' OR type IS NULL`);
+  db.exec(`UPDATE folders SET type='video' WHERE type='' OR type IS NULL`);
+
   // Audio tracks migrations: loudness metadata (EBU R128 / ITU BS.1770).
   const acols = db.prepare('PRAGMA table_info(audio_tracks)').all().map((c) => c.name);
   const adda = (name, type, def) => {

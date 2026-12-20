@@ -104,10 +104,12 @@ router.post('/login', loginLimiter, (req, res) => {
     });
   }
   const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username.trim());
-  // Always one cost-10 bcrypt compare (dummy hash for a ghost
-  // username, incl. array/empty password): short-circuiting on
-  // !user answered ghosts in 2-3ms vs 84-110ms for a real user,
-  // a username-enumeration timing oracle behind the identical 401.
+  // Always bcrypt work totalling at least one cost-10 compare
+  // (dummy hash for a ghost username, incl. array/empty password;
+  // see src/passwords.js for the accepted cost-11/12 imported-hash
+  // timing tradeoff): short-circuiting on !user answered ghosts in
+  // 2-3ms vs 84-110ms for a real user, a username-enumeration
+  // timing oracle behind the identical 401.
   if (!verifyPassword(password, user ? user.password_hash : null)) {
     rateLimit.recordFailure(userKey, 10);
     const status = req.rateLimit ? req.rateLimit.recordFailure() : null;

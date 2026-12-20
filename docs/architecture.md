@@ -368,7 +368,7 @@ Sidebar nav groups:
 - **Path traversal:** filename di-sanitize di multer (`replace(/[^a-zA-Z0-9._-]/g, '_')`).
 - **Command injection:** FFmpeg selalu di-`spawn` dengan args array (bukan shell string).
 - **File size limit:** multer 5 GB / file.
-- **Password:** bcrypt cost 10.
+- **Password:** bcrypt; aplikasi selalu membuat hash cost 10 dan menyamakan waktu verifikasi login hantu/hash rusak/legacy di bawah cost 10 ke total kerja cost 10. Hash cost 11/12 hasil import/edit manual DB tetap bisa login tetapi verifikasinya ~2x/~4x lebih lambat dan terfingerprint lewat timing — tradeoff yang diterima sadar, lihat `src/passwords.js`.
 - **Codec validation:** `validateCodec()` mencegah start stream dengan file yang tidak compatible (Copy mode).
 
 ## Non-goals
