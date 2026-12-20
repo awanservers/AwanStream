@@ -102,6 +102,9 @@ src/youtubeManager.js  YouTube OAuth multi-channel — exchangeCodeAndStore
                        (tanpa akun hantu), validateAccount/getStatus
                        (connected = tervalidasi segar), getAccessToken(id),
                        disconnect(id?) per-token.
+src/youtubeCredentials.js Kredensial OAuth app: form panel (settings,
+                       secret terenkripsi secretBox) didahulukan, .env
+                       fallback; dibaca segar tiap pemakaian.
 src/youtubeLive.js   Event live otomatis + rotasi aset judul/thumbnail
                        (liveBroadcasts/liveStreams/bind/thumbnail/transition/
                        complete, run persisten youtube_live_runs).
@@ -128,8 +131,10 @@ src/routes/looper.js   /looper (form + active jobs + recent errors)
                        + /start, /:jobId/{cancel,log}, /video/:videoId/log,
                        + /progress (JSON)
 src/routes/audio.js    /audio (list) + /upload (XHR) + /:id/{delete,rename,download}
-src/routes/youtube.js  /youtube (status), /connect, /callback (OAuth flow),
-                       /disconnect + /upload/:videoId, /upload/:jobId/{progress,
+src/routes/youtube.js  /youtube (status + form kredensial OAuth),
+                       /credentials (+/delete), /connect, /callback
+                       (OAuth flow), /disconnect + /upload/:videoId,
+                       /upload/:jobId/{progress,
                        cancel}, /uploads/active
 views/                 EJS templates, partials di views/partials/
   videos.ejs           Library + upload/import modal + folder bar + edit
@@ -147,8 +152,8 @@ views/                 EJS templates, partials di views/partials/
                        + audio overlay section (track + mode + volume)
                        + log modal
   audio.ejs            Audio library + upload modal + rename modal
-  youtube.ejs          OAuth status (3 states: not-configured, not-connected,
-                       connected) + setup guide inline + disconnect
+  youtube.ejs          Form kredensial OAuth panel + status sumber
+                       (panel/.env/belum diset) + channel + disconnect
   partials/header.ejs  Sidebar nav (Library + Streams parents) + topbar
   partials/footer.ejs  Toast root + confirm modal + stream-key toggle
   partials/flash.ejs   Toast notification renderer
@@ -188,7 +193,7 @@ node reset-password.js      # buat / reset admin user (interaktif)
 npm start                   # http://localhost:8080
 ```
 
-Untuk fitur YouTube upload, set `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REDIRECT_URI` di `.env` — lihat `docs/youtube-setup.md`.
+Untuk fitur YouTube, isi form kredensial OAuth di halaman YouTube panel (cara utama), atau set `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REDIRECT_URI` di `.env` sebagai fallback — lihat `docs/youtube-setup.md`.
 
 ## Environment notes (WSL + nvm)
 
@@ -270,7 +275,7 @@ Lihat `docs/deployment.md` section "WSL (Ubuntu 24.04) development notes" untuk 
 - Jangan overwrite file user tanpa safeguard. Transcoder hanya menimpa file original **setelah** file output sudah sukses dibuat.
 - Jangan delete file `public/uploads/*` kalau ada row `videos` yang refer — hapus row dulu.
 - Jangan reference `/uploads/...` di view — pakai protected route (`/videos/:id/file`, `/videos/:id/thumb`).
-- Jangan store OAuth credentials (client_secret) di DB — itu app-level secret, simpan di `.env`. Tabel `youtube_accounts` hanya untuk user-level tokens (access + refresh).
+- OAuth credentials (client_id/client_secret/redirect_uri) boleh disimpan di DB **hanya** lewat form kredensial di halaman YouTube panel (keputusan user 2026-12-20, menggantikan aturan lama ".env saja"): client_secret wajib terenkripsi secretBox (AES-256-GCM) di tabel `settings`, tidak pernah plaintext, tidak pernah dikirim balik ke client/log/audit/HTML. Kredensial panel didahulukan, `.env` (`YOUTUBE_CLIENT_ID`/`YOUTUBE_CLIENT_SECRET`/`YOUTUBE_REDIRECT_URI`) fallback; baca efektif tiap pemakaian (`src/youtubeCredentials.js`), tanpa cache boot, supaya simpan/hapus berlaku tanpa restart. Tabel `youtube_accounts` tetap hanya untuk user-level tokens (access + refresh).
 
 ## Next steps yang mungkin diminta user
 

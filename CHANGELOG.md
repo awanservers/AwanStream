@@ -9,6 +9,9 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+### Added
+- **Form kredensial OAuth YouTube di panel**: Client ID, Client Secret, dan Redirect URI kini diisi langsung di halaman YouTube (Redirect URI terisi otomatis dari alamat panel yang sedang dibuka dan bisa diedit), tanpa perlu edit `.env` + restart. Client Secret disimpan terenkripsi (AES-256-GCM, mekanisme secret yang sama dengan stream key/token), tidak pernah ditampilkan lagi di panel/log, dan perubahan langsung berlaku untuk Login dengan YouTube, upload, validasi, dan event live. Status sumber kredensial tampil jelas (aktif dari panel / aktif dari `.env` / belum diset, Client ID tersamar); kredensial panel didahulukan dan `.env` tetap jadi fallback, termasuk sesudah kredensial panel dihapus. Mengganti Client ID saat channel sudah terhubung diberi peringatan bahwa channel lama mungkin perlu dihubungkan ulang; token lama tidak dihapus otomatis.
+
 ## [0.2.30] - 2026-12-20
 
 ### Added

@@ -14,6 +14,7 @@ const {
   parseExactId, displayId, normalizeRow, formatIdForLog,
 } = require('./exactId');
 const { resolveRowIdentity } = require('./rowIdentity');
+const youtubeCredentials = require('./youtubeCredentials');
 
 // OAuth2 scopes — minimum needed for upload & live streaming.
 // youtube.force-ssl is required by the Live Streaming API
@@ -62,27 +63,25 @@ function _setGoogleForTest(fake) {
 }
 
 function buildOAuthClient() {
-  const clientId = process.env.YOUTUBE_CLIENT_ID;
-  const clientSecret = process.env.YOUTUBE_CLIENT_SECRET;
-  const redirectUri = process.env.YOUTUBE_REDIRECT_URI;
-
-  if (!clientId || !clientSecret || !redirectUri) {
+  // Read the effective credentials fresh on every use (panel form
+  // first, .env fallback — see src/youtubeCredentials.js) so saving
+  // or deleting credentials in the panel applies immediately,
+  // without a restart, to connect/callback/validation/upload/live.
+  const creds = youtubeCredentials.getEffectiveCredentials();
+  if (!creds) {
     throw new Error(
-      'YouTube OAuth credentials not configured. ' +
-      'Set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REDIRECT_URI in .env. ' +
-      'See docs/youtube-setup.md for details.'
+      'Kredensial OAuth YouTube belum diset. Isi form kredensial di '
+      + 'halaman YouTube panel, atau set YOUTUBE_CLIENT_ID, '
+      + 'YOUTUBE_CLIENT_SECRET, YOUTUBE_REDIRECT_URI di .env. '
+      + 'Lihat docs/youtube-setup.md.'
     );
   }
-
-  return new googleImpl.auth.OAuth2(clientId, clientSecret, redirectUri);
+  return new googleImpl.auth.OAuth2(
+    creds.clientId, creds.clientSecret, creds.redirectUri);
 }
 
 function isConfigured() {
-  return !!(
-    process.env.YOUTUBE_CLIENT_ID &&
-    process.env.YOUTUBE_CLIENT_SECRET &&
-    process.env.YOUTUBE_REDIRECT_URI
-  );
+  return !!youtubeCredentials.getEffectiveCredentials();
 }
 
 function getAuthUrl(state) {
@@ -1003,6 +1002,9 @@ module.exports = {
   getYoutubeClient,
   VALIDATION_TTL_MS,
   isConfigured,
+  getCredentialsStatus: youtubeCredentials.getCredentialsStatus,
+  savePanelCredentials: youtubeCredentials.savePanelCredentials,
+  deletePanelCredentials: youtubeCredentials.deletePanelCredentials,
   getAuthUrl,
   exchangeCodeAndStore,
   getAccounts,

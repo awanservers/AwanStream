@@ -55,11 +55,24 @@ router.get('/', asyncHandler(async (req, res) => {
     templates = [];
   }
 
+  // Credential status for the panel form: source + masked Client ID
+  // + redirect URI only — the secret never reaches the view.
+  const credentials = youtubeManager.getCredentialsStatus();
+  // Default redirect URI from the origin the admin is actually
+  // using right now, so the value registered in Google Cloud
+  // matches this panel address.
+  const host = req.get('host');
+  const defaultRedirectUri = host
+    ? req.protocol + '://' + host + '/youtube/callback'
+    : '/youtube/callback';
+
   res.render('youtube', {
     title: 'YouTube API',
     activeNav: 'youtube',
     activePath: 'youtube',
     configured,
+    credentials,
+    defaultRedirectUri,
     status,
     accounts,
     templates,
@@ -68,11 +81,57 @@ router.get('/', asyncHandler(async (req, res) => {
   });
 }));
 
+// Save OAuth app credentials from the panel form. Admin-only via
+// requireAuth on the router mount + global CSRF middleware, like
+// every other mutating form. The secret is stored encrypted and
+// never echoed back (not in the redirect, audit log, or HTML).
+router.post('/credentials', (req, res) => {
+  const posted = validatePostedFields(db, req.body || {}, { req });
+  if (posted.error) {
+    return res.redirect('/youtube?error=' + encodeURIComponent(posted.error));
+  }
+  try {
+    youtubeManager.savePanelCredentials({
+      clientId: req.body ? req.body.client_id : undefined,
+      clientSecret: req.body ? req.body.client_secret : undefined,
+      redirectUri: req.body ? req.body.redirect_uri : undefined,
+    });
+  } catch (e) {
+    return res.redirect('/youtube?error=' + encodeURIComponent(e.message));
+  }
+  audit(req, 'youtube.credentials.save', 'source=panel');
+  return res.redirect('/youtube?notice=' + encodeURIComponent(
+    'Kredensial OAuth YouTube tersimpan dari panel dan langsung berlaku '
+    + 'tanpa restart. Sekarang klik Login dengan YouTube.'));
+});
+
+// Delete panel credentials: falls back to .env, or unset. Linked
+// channel tokens are NOT touched.
+router.post('/credentials/delete', (req, res) => {
+  const posted = validatePostedFields(db, req.body || {}, { req });
+  if (posted.error) {
+    return res.redirect('/youtube?error=' + encodeURIComponent(posted.error));
+  }
+  let result;
+  try {
+    result = youtubeManager.deletePanelCredentials();
+  } catch (e) {
+    return res.redirect('/youtube?error=' + encodeURIComponent(e.message));
+  }
+  audit(req, 'youtube.credentials.delete', 'source=panel');
+  const note = !result.existed
+    ? 'Tidak ada kredensial panel yang tersimpan.'
+    : result.status.source === 'env'
+      ? 'Kredensial panel dihapus. Panel sekarang memakai kredensial dari .env.'
+      : 'Kredensial panel dihapus. Kredensial OAuth YouTube sekarang belum diset.';
+  return res.redirect('/youtube?notice=' + encodeURIComponent(note));
+});
+
 // Step 1 of OAuth: redirect to Google consent screen.
 router.get('/connect', (req, res) => {
   if (!youtubeManager.isConfigured()) {
     return res.redirect('/youtube?error=' + encodeURIComponent(
-      'YouTube credentials belum diset di .env. Silakan set YOUTUBE_CLIENT_ID dan YOUTUBE_CLIENT_SECRET.'
+      'Kredensial OAuth YouTube belum diset. Isi form kredensial di halaman ini dulu, lalu klik Login dengan YouTube.'
     ));
   }
   try {

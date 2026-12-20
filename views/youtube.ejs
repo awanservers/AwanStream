@@ -36,6 +36,13 @@
     const t = Date.parse(raw.includes('T') ? raw : raw.replace(' ', 'T') + 'Z');
     return Number.isFinite(t) && (Date.now() - t) <= 10 * 60 * 1000;
   };
+  const _credentials = (typeof credentials !== 'undefined' && credentials) ? credentials : {
+    source: configured ? 'env' : null, configured: !!configured,
+    panelSet: false, panelBroken: false, envSet: !!configured,
+    clientIdMasked: null, redirectUri: null,
+  };
+  const _defaultRedirectUri = (typeof defaultRedirectUri !== 'undefined' && defaultRedirectUri)
+    ? defaultRedirectUri : 'http://localhost:8080/youtube/callback';
   const _validAccounts = _accounts.filter(_isFreshValid);
   const _subsKnown = _validAccounts.filter((c) => !c.hidden_subscriber_count);
   const _subsHidden = _validAccounts.filter((c) => c.hidden_subscriber_count);
@@ -107,7 +114,7 @@
             <span>Login dengan YouTube</span>
           </a>
         <% } else { %>
-          <button type="button" class="btn-yt-login" onclick="openYtSetupModal()">
+          <button type="button" class="btn-yt-login" onclick="focusYtCredentials()">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
               <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
               <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
@@ -116,6 +123,96 @@
           </button>
         <% } %>
       </div>
+    </div>
+
+    <!-- Kredensial OAuth (form panel; .env hanya fallback) -->
+    <div class="yt-credentials-card" id="yt-credentials">
+      <div class="yt-credentials-head">
+        <div>
+          <h2 class="yt-connect-title">Kredensial OAuth Google</h2>
+          <p class="yt-connect-desc">
+            Kunci aplikasi dari Google Cloud supaya panel boleh login ke YouTube.
+            Isi sekali di sini, langsung berlaku tanpa restart.
+            Client Secret disimpan terenkripsi dan tidak pernah ditampilkan lagi.
+          </p>
+        </div>
+        <div class="yt-credentials-status">
+          <% if (_credentials.source === 'panel') { %>
+            <span class="yt-cred-badge yt-cred-badge-ok">Aktif dari panel</span>
+          <% } else if (_credentials.source === 'env') { %>
+            <span class="yt-cred-badge yt-cred-badge-ok">Aktif dari .env</span>
+          <% } else if (_credentials.source === 'panel-broken') { %>
+            <span class="yt-cred-badge yt-cred-badge-warn">Kredensial panel rusak</span>
+          <% } else { %>
+            <span class="yt-cred-badge">Belum diset</span>
+          <% } %>
+          <% if (_credentials.clientIdMasked) { %>
+            <div class="yt-cred-meta">Client ID: <code><%= _credentials.clientIdMasked %></code></div>
+          <% } %>
+          <% if (_credentials.redirectUri) { %>
+            <div class="yt-cred-meta">Redirect URI: <code><%= _credentials.redirectUri %></code></div>
+          <% } %>
+          <% if (_credentials.source === 'env') { %>
+            <div class="yt-cred-meta">Mengisi form di bawah akan menggantikan .env (tanpa mengubah file .env).</div>
+          <% } %>
+          <% if (_credentials.source === 'panel-broken') { %>
+            <div class="yt-cred-meta">Kredensial panel tersimpan tidak bisa dibaca (mungkin SESSION_SECRET berubah). Isi ulang form ini, atau hapus kredensial panel.</div>
+          <% } %>
+        </div>
+      </div>
+
+      <form method="POST" action="/youtube/credentials" class="yt-credentials-form"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
+        <div class="yt-cred-field">
+          <label class="form-label" for="yt-client-id">Client ID</label>
+          <input type="text" id="yt-client-id" name="client_id" autocomplete="off" spellcheck="false"
+                 placeholder="<%= _credentials.clientIdMasked ? _credentials.clientIdMasked : '1234567890-abc.apps.googleusercontent.com' %>" required>
+        </div>
+        <div class="yt-cred-field">
+          <label class="form-label" for="yt-client-secret">Client Secret</label>
+          <input type="password" id="yt-client-secret" name="client_secret" autocomplete="new-password"
+                 placeholder="Tempel Client Secret dari Google" required>
+        </div>
+        <div class="yt-cred-field yt-cred-field-wide">
+          <label class="form-label" for="yt-redirect-uri">Redirect URI</label>
+          <input type="text" id="yt-redirect-uri" name="redirect_uri" autocomplete="off" spellcheck="false"
+                 value="<%= _credentials.panelSet && _credentials.redirectUri ? _credentials.redirectUri : _defaultRedirectUri %>" required>
+          <div class="yt-cred-meta">
+            Daftarkan alamat ini persis di Google Cloud (Authorized redirect URIs).
+            Alamat panel yang sedang Anda buka: <code><%= _defaultRedirectUri %></code>
+          </div>
+        </div>
+        <% if (_accounts.length > 0) { %>
+          <p class="yt-cred-warning">
+            Perhatian: sudah ada channel terhubung. Kalau Client ID diganti ke aplikasi Google lain,
+            channel lama mungkin perlu dihubungkan ulang (Login dengan YouTube lagi).
+            Token channel lama tidak dihapus otomatis.
+          </p>
+        <% } %>
+        <div class="yt-cred-actions">
+          <button type="submit" class="btn btn-primary"><%= _credentials.panelSet ? 'Simpan Kredensial Baru' : 'Simpan Kredensial' %></button>
+          <% if (_credentials.panelSet || _credentials.panelBroken) { %>
+            <button type="submit" class="btn btn-secondary" form="yt-credentials-delete">Hapus Kredensial Panel</button>
+          <% } %>
+        </div>
+      </form>
+      <% if (_credentials.panelSet || _credentials.panelBroken) { %>
+        <form method="POST" action="/youtube/credentials/delete" id="yt-credentials-delete" class="inline"
+              data-confirm="Hapus kredensial OAuth yang disimpan dari panel? Sesudah itu panel memakai kredensial .env bila ada, atau belum diset. Channel terhubung tidak diputuskan."
+              data-confirm-title="Hapus Kredensial Panel"
+              data-confirm-action="Hapus"><%- typeof csrfField !== 'undefined' ? csrfField : '' %></form>
+      <% } %>
+
+      <details class="yt-cred-help">
+        <summary>Belum punya Client ID &amp; Secret? Cara membuatnya di Google Cloud</summary>
+        <ol>
+          <li>Buka <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a>, buat project.</li>
+          <li>Aktifkan <strong>YouTube Data API v3</strong> (menu APIs &amp; Services → Library).</li>
+          <li>Atur OAuth consent screen (External), tambahkan email Anda sebagai test user bila statusnya Testing.</li>
+          <li>Buat OAuth client ID tipe <strong>Web application</strong> (menu Credentials).</li>
+          <li>Di Authorized redirect URIs, tambahkan persis: <code><%= _defaultRedirectUri %></code></li>
+          <li>Salin Client ID dan Client Secret ke form di atas, simpan, lalu klik Login dengan YouTube.</li>
+        </ol>
+      </details>
     </div>
 
     <!-- Channel Cards Grid -->
@@ -311,41 +408,6 @@
   </div>
 </div>
 
-<!-- Modal: Setup OAuth Credentials -->
-<div class="modal" id="modal-yt-setup" style="display:none;">
-  <div class="modal-backdrop" onclick="closeYtSetupModal()"></div>
-  <div class="modal-dialog" style="max-width: 580px;">
-    <div class="modal-header">
-      <h3 class="modal-title" style="display:flex; align-items:center; gap:8px;">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M22 8l-6 4 6 4V8z"/></svg>
-        Setup OAuth Credentials Google
-      </h3>
-      <button type="button" class="modal-close" onclick="closeYtSetupModal()">&times;</button>
-    </div>
-    <div class="modal-body" style="line-height:1.6; font-size:13.5px; color:#cbd5e1;">
-      <p style="margin-top:0;">
-        OAuth credentials belum diset di file <code class="inline-code">.env</code>. Ikuti langkah singkat berikut:
-      </p>
-      <ol style="padding-left:20px; margin-bottom:16px;">
-        <li>Buka <a href="https://console.cloud.google.com/" target="_blank" rel="noopener" style="color:#38bdf8; text-decoration:underline;">Google Cloud Console</a> dan buat project baru.</li>
-        <li>Aktifkan <strong>YouTube Data API v3</strong> di menu Library.</li>
-        <li>Buat OAuth Client ID (Web Application) dengan Redirect URI:
-          <pre class="log-box" style="margin:6px 0; padding:8px; font-size:12px;"><%= (process.env.YOUTUBE_REDIRECT_URI || 'http://localhost:8080/youtube/callback') %></pre>
-        </li>
-        <li>Tambahkan ke file <code class="inline-code">.env</code>:
-          <pre class="log-box" style="margin:6px 0; padding:8px; font-size:12px;">YOUTUBE_CLIENT_ID=your-client-id.apps.googleusercontent.com
-YOUTUBE_CLIENT_SECRET=GOCSPX-your-secret
-YOUTUBE_REDIRECT_URI=http://localhost:8080/youtube/callback</pre>
-        </li>
-        <li>Restart server AwanStream dan klik tombol Login kembali.</li>
-      </ol>
-    </div>
-    <div class="modal-footer">
-      <button type="button" class="btn btn-secondary" onclick="closeYtSetupModal()">Tutup</button>
-    </div>
-  </div>
-</div>
-
 <!-- Modal: Buat Template Baru -->
 <div class="modal" id="modal-create-template" style="display:none;">
   <div class="modal-backdrop" onclick="closeCreateTemplateModal()"></div>
@@ -427,13 +489,11 @@ function rememberYtTab(tab) {
   if (['accounts', 'templates', 'analytics'].includes(tab)) switchYtTab(tab);
 })();
 
-function openYtSetupModal() {
-  const m = document.getElementById('modal-yt-setup');
-  if (m) m.style.display = 'flex';
-}
-function closeYtSetupModal() {
-  const m = document.getElementById('modal-yt-setup');
-  if (m) m.style.display = 'none';
+function focusYtCredentials() {
+  const card = document.getElementById('yt-credentials');
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const first = document.getElementById('yt-client-id');
+  if (first) first.focus({ preventScroll: true });
 }
 
 function openCreateTemplateModal() {
