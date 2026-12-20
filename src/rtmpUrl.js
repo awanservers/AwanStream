@@ -9,10 +9,103 @@
 // and anything rendered to the client or a log is sanitized/redacted for
 // legacy rows saved before this validation existed.
 
+// Round 32 minor: a second scheme nested in the AUTHORITY
+// position (rtmp://rtmp://user:pass@host2/live, and the
+// rtmps/xrtmp/)rtmp glue variants) parsed as host "rtmp"
+// with path "//user:pass@host2/live", so assertValid
+// accepted it, canonical/sanitize assembly dropped the
+// embedded colon (rtmp//user:pass@...) and leaked the
+// password, and redact treated the healthy-looking
+// authority "rtmp:" as host:port and left the token
+// intact. A scheme-LIKE form is therefore recognised
+// everywhere, not only the syntactic rtmps?:// :
+// percent-encoded (rtmp%3A%2F%2F), fullwidth
+// (rtmp：／／, incl. its percent-encoded UTF-8), backslash
+// (rtmp:\\), tab/newline-interleaved (WHATWG strips those,
+// turning rtmp\t:// into a real nested scheme), and
+// slash-count variants (rtmp:/, rtmp//, rtmp///, rtmp:).
+// Only a credential/query-bearing scheme-like token is
+// redacted/rejected when the form is syntactic-looking, so
+// a healthy host literally named "rtmp" (rtmp://rtmp/live,
+// rtmp://rtmp:1935/live) and healthy embedded URLs stay
+// byte-exact; a non-syntactic separator in authority
+// position is never a legitimate host, so nested forms
+// are rejected on save and redacted in legacy values.
+const RTMP_SCHEME_LIKE_SOURCE =
+  '(?:[rR\\uFF52\\uFF32]|%ef%bd%92|%ef%bc%b2)[\\t\\r\\n]*'
+  + '(?:[tT\\uFF54\\uFF34]|%ef%bd%94|%ef%bc%b4)[\\t\\r\\n]*'
+  + '(?:[mM\\uFF4D\\uFF2D]|%ef%bd%8d|%ef%bc%ad)[\\t\\r\\n]*'
+  + '(?:[pP\\uFF50\\uFF30]|%ef%bd%90|%ef%bc%b0)'
+  + '(?:[\\t\\r\\n]*(?:[sS\\uFF53\\uFF33]|%ef%bd%93|%ef%bc%b3))?'
+  + '(?:[\\t\\r\\n]*(?:[:\\uFF1A]|%3[aA]|%ef%bc%9a)'
+  + '(?:[\\t\\r\\n]*(?:[/\\\\\\uFF0F]|%2[fF]|%ef%bc%8f))*'
+  + '|(?:[\\t\\r\\n]*(?:[/\\\\\\uFF0F]|%2[fF]|%ef%bc%8f))+)';
+function rtmpSchemeLikeRe() {
+  return new RegExp(RTMP_SCHEME_LIKE_SOURCE, 'gi');
+}
+function isExactRtmpScheme(text) {
+  return /^rtmps?:\/\/$/i.test(text);
+}
+function isNonSyntacticSchemeLike(text) {
+  return /[%\\\t\r\n\uFF21-\uFF5A]/.test(text);
+}
+// Token right after a scheme-like match carries a
+// credential or query (user:pass@host, host?token=...)?
+function schemeLikeTokenBearing(s, matchEnd, matchText, queryCounts) {
+  const token = s.slice(matchEnd, rtmpChunkEnd(s, matchEnd));
+  const a = analyzeRtmpToken(token, -1);
+  if (queryCounts !== false && a.queryIdx !== -1) return true;
+  if (isExactRtmpScheme(matchText)
+    || isNonSyntacticSchemeLike(matchText)) {
+    return a.credential;
+  }
+  // Syntactic slash/colon variant (rtmp/, rtmp//, rtmp:):
+  // only a user:pass@ pair counts, so a path segment
+  // named rtmp with a key@foo after it stays exact.
+  const at = a.authority.indexOf('@');
+  return at !== -1 && a.authority.slice(0, at).includes(':');
+}
+// First scheme-like match in `s` at/after `from` that must
+// be treated as an embedded scheme: an exact scheme, a
+// non-syntactic form, or a syntactic form whose token
+// bears a credential/query. Healthy host-like matches
+// (rtmp/live, rtmp:1935/live) are skipped.
+function embeddedSchemeLike(s, from, queryCounts) {
+  const re = rtmpSchemeLikeRe();
+  re.lastIndex = from || 0;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    if (isExactRtmpScheme(m[0])
+      || isNonSyntacticSchemeLike(m[0])
+      || schemeLikeTokenBearing(
+        s, m.index + m[0].length, m[0], queryCounts)) {
+      return m;
+    }
+  }
+  return null;
+}
+// A scheme-like form nested before the first path slash /
+// query / fragment of the authority (rtmp://rtmp://...,
+// rtmp://xrtmp://..., rtmp://rtmp%3A%2F%2F...). Assembly
+// through WHATWG (canonical/sanitize) destroys the
+// embedded colon, so such values must bypass assembly and
+// be redacted as raw text instead.
+function nestedAuthorityScheme(raw) {
+  const outer = /^rtmps?:\/\//i.exec(raw);
+  if (!outer) return null;
+  const rest = raw.slice(outer[0].length);
+  const boundary = rest.search(/[/?#]/);
+  const m = embeddedSchemeLike(rest, 0, false);
+  if (!m) return null;
+  if (boundary !== -1 && m.index >= boundary) return null;
+  return m;
+}
+
 function assertValidRtmpUrl(rtmpUrl) {
+  const raw = String(rtmpUrl || '').trim();
   let url;
   try {
-    url = new URL(String(rtmpUrl || '').trim());
+    url = new URL(raw);
   } catch (_) {
     throw new Error('RTMP URL tidak valid. Gunakan rtmp:// atau rtmps://');
   }
@@ -25,6 +118,19 @@ function assertValidRtmpUrl(rtmpUrl) {
   if (url.search || url.hash) {
     throw new Error('RTMP URL tidak boleh berisi query/fragment (?token=...). Masukkan stream key di kolom Stream key.');
   }
+  // Round 32: a nested scheme in authority position, or an
+  // embedded scheme-like form carrying a credential/query
+  // anywhere (path included), smuggles a second endpoint's
+  // credential past the userinfo check above. A healthy
+  // embedded URL in the path stays accepted.
+  const outer = /^rtmps?:\/\//i.exec(raw);
+  const embedded = outer
+    ? embeddedSchemeLike(raw, outer[0].length) : null;
+  if (embedded && (nestedAuthorityScheme(raw)
+    || schemeLikeTokenBearing(
+      raw, embedded.index + embedded[0].length, embedded[0]))) {
+    throw new Error('RTMP URL tidak boleh berisi URL RTMP bersarang atau kredensial di dalam URL. Masukkan stream key di kolom Stream key.');
+  }
   return url;
 }
 
@@ -33,10 +139,25 @@ function assertValidRtmpUrl(rtmpUrl) {
 // whatever was typed into it.
 function sanitizeRtmpUrl(rtmpUrl) {
   if (!rtmpUrl) return rtmpUrl;
+  const raw = String(rtmpUrl).trim();
+  // Round 32: nested authority scheme — WHATWG assembly
+  // drops the embedded colon and leaks the password as
+  // path text, so redact the raw value instead (query /
+  // fragment cut, tab/newline stripped as WHATWG would).
+  if (nestedAuthorityScheme(raw)) {
+    const redacted = redactRtmpCredentials(raw)
+      .replace(/[\t\r\n]/g, '');
+    const cut = redacted.search(/[?#]/);
+    return cut === -1 ? redacted : redacted.slice(0, cut);
+  }
   let url;
   try {
-    url = new URL(String(rtmpUrl).trim());
+    url = new URL(raw);
   } catch (_) {
+    return '';
+  }
+  if ((url.protocol !== 'rtmp:' && url.protocol !== 'rtmps:')
+    || !url.hostname) {
     return '';
   }
   url.username = '';
@@ -260,7 +381,27 @@ function scanRtmpToken(text, schemeStart, schemeEnd, ctx) {
       const embedded = /rtmps?:\/\//gi;
       embedded.lastIndex = schemeEnd;
       const m = embedded.exec(text);
-      if (m && m.index > schemeEnd && firstSlash < m.index) {
+      // Round 32: the embedded scheme may also sit in
+      // authority position, before the first path slash
+      // (rtmp://rtmp://user:pass@host2/live, xrtmp/)rtmp
+      // glue): the authority slice is then the healthy-
+      // looking "rtmp:"/"xrtmp:" and the old firstSlash <
+      // m.index requirement left the whole token intact.
+      // Split there too, unless the prefix shows the
+      // scheme is password content: a ':' before an '@'
+      // in the prefix (user:pa@ssrtmp://x@host — splitting
+      // would leak the ss fragment), or a '?'/'#' before
+      // it (query/fragment content, blanked whole as
+      // before). A username-only prefix (user@rtmp://
+      // pass@host) splits safely: both sides redact.
+      const prefix = m ? text.slice(schemeEnd, m.index) : '';
+      const atInPrefix = prefix.indexOf('@');
+      const passwordPrefix = atInPrefix !== -1
+        && prefix.slice(0, atInPrefix).includes(':');
+      const inAuthority = m && m.index < firstSlash
+        && !/[?#]/.test(prefix) && !passwordPrefix;
+      if (m && m.index >= schemeEnd
+        && (firstSlash < m.index || inAuthority)) {
         let glued = true;
         for (let k = schemeEnd; k < m.index; k++) {
           if (isRtmpDelim(text[k])) { glued = false; break; }
@@ -397,7 +538,32 @@ function redactRtmpCredentials(text) {
     i = scan.end;
     RTMP_SCHEME_RE.lastIndex = i;
   }
-  return out + s.slice(i);
+  out += s.slice(i);
+  // Round 32: scheme-like forms the syntactic pass cannot
+  // see (rtmp%3A%2F%2Fuser:pass@host, rtmp：／／...,
+  // rtmp:\\..., rtmp\t://..., rtmp:/, rtmp//, rtmp///,
+  // rtmp:) still display the credential as path/prose
+  // text. Redact a credential/query-bearing token after
+  // such a form; a healthy token (host rtmp, rtmp:1935,
+  // prose rtmp: guide) is preserved byte-exact. Exact
+  // schemes were handled above and are skipped here.
+  const re = rtmpSchemeLikeRe();
+  let result = '';
+  let cursor = 0;
+  const ctx2 = {
+    failFrom: [Infinity, Infinity], failUntil: [0, 0],
+  };
+  while ((m = re.exec(out)) !== null) {
+    if (m.index < cursor || isExactRtmpScheme(m[0])) continue;
+    const schemeEnd = m.index + m[0].length;
+    if (!schemeLikeTokenBearing(out, schemeEnd, m[0])) continue;
+    const scan = scanRtmpToken(out, m.index, schemeEnd, ctx2);
+    result += out.slice(cursor, m.index)
+      + redactRtmpToken(m[0], scan.token, scan.extendedDelim);
+    cursor = scan.end;
+    re.lastIndex = cursor;
+  }
+  return result + out.slice(cursor);
 }
 
 // Redact credentials of a scheme embedded after the first
@@ -408,14 +574,15 @@ function redactRtmpCredentials(text) {
 // healthy embedded URL survives and differing embedded
 // passwords merely equate (over-block, never leak).
 function redactEmbeddedRtmpSchemes(s) {
-  const re = /rtmps?:\/\//gi;
-  let m;
-  while ((m = re.exec(s)) !== null) {
-    if (m.index === 0) continue;
-    return s.slice(0, m.index)
-      + redactRtmpCredentials(s.slice(m.index));
-  }
-  return s;
+  // Round 32: scheme-like embedded forms count too
+  // (percent/fullwidth/backslash/tab/slash variants in a
+  // canonical/sanitized path displayed user:pass as path
+  // text); healthy host-like matches (rtmp/live) and a
+  // healthy pseudo form in the main query stay exact.
+  const m = embeddedSchemeLike(s, 1, false);
+  if (!m) return s;
+  return s.slice(0, m.index)
+    + redactRtmpCredentials(s.slice(m.index));
 }
 
 // Length of the suffix of `text` a streaming log writer must
@@ -445,54 +612,104 @@ function redactEmbeddedRtmpSchemes(s) {
 // hold exceeds the cap: emitting an over-cap token redacted
 // as-is must not also emit the partial scheme that would
 // let the next chunk's credential through unrecognised.
+function rtmpTokenHoldLength(s, schemeStart, schemeEnd, limit) {
+  const scan = scanRtmpToken(s, schemeStart, schemeEnd, {
+    failFrom: [Infinity, Infinity], failUntil: [0, 0],
+  });
+  let holdFrom = -1;
+  if (scan.end >= s.length) {
+    holdFrom = schemeStart;
+  } else if (rtmpShouldExtend(scan.token, scan.extendedDelim)) {
+    // Delimiter run to the end, or delimiter+fragment
+    // chunks reaching the end however many fragments
+    // there are (round 30: no 4-chunk cap, a many-word
+    // passphrase split across chunks must be held whole):
+    // the next chunk may still supply the '@'.
+    if (rtmpDelimEnd(s, scan.end) >= s.length) {
+      holdFrom = schemeStart;
+    } else {
+      let p = scan.end;
+      let chunks = 0;
+      let incomplete = true;
+      while (p < s.length) {
+        const dEnd = rtmpDelimEnd(s, p);
+        if (dEnd === p) { incomplete = false; break; }
+        if (dEnd >= s.length) break;
+        const cEnd = rtmpChunkEnd(s, dEnd);
+        const chunk = s.slice(dEnd, cEnd);
+        if (!chunk || chunk.includes('@')
+          || /^rtmps?:\/\//i.test(chunk)) {
+          incomplete = false; break;
+        }
+        chunks++;
+        p = cEnd;
+      }
+      if (incomplete && chunks > 0) holdFrom = schemeStart;
+    }
+  }
+  return holdFrom !== -1 && s.length - holdFrom <= limit
+    ? s.length - holdFrom : 0;
+}
+
 function rtmpHoldbackLength(text, cap) {
   const limit = cap || 16384;
   const s = String(text || '');
   const partial = /(rtmps:\/|rtmp:\/|rtmps:|rtmp:|rtmps|rtmp|rtm|rt|r)$/i
     .exec(s.slice(-7));
   let hold = partial ? partial[1].length : 0;
+  // Round 32: a partial scheme-LIKE suffix is held too
+  // (rtmp%, rtmp%3, rtmp%3a%2, rtmp:, rtmp/, rtmp：／,
+  // rtmp%ef%bc%9, tab/fullwidth-letter prefixes), bounded
+  // to the last 64 chars, and even past the token cap, so
+  // a split pseudo scheme cannot emit its first half and
+  // leak the credential in the next chunk.
+  const encPartial = (last) => '%(?:e(?:f(?:%(?:b(?:c(?:%(?:'
+    + last + ')?)?)?)?)?)?)?';
+  const colonPartial = '(?:[:\uFF1A]|%3[aA]?|' + encPartial('9[aA]?')
+    + '|%)';
+  const slashPartial = '(?:[/\\\\\uFF0F]|%2[fF]?|'
+    + encPartial('8[fF]?') + '|%)';
+  const encLetterPartial = '%(?:e(?:f(?:%(?:b(?:[cd]'
+    + '(?:%(?:[0-9a-f][0-9a-f]?)?)?)?)?)?)?)?';
+  const letterPartial = (cls) => '(?:[' + cls + ']|'
+    + encLetterPartial + ')';
+  const partialLike = new RegExp(
+    '(?:' + letterPartial('rR\uFF52\uFF32')
+    + '(?:[\\t\\r\\n]*' + letterPartial('tT\uFF54\uFF34')
+    + '(?:[\\t\\r\\n]*' + letterPartial('mM\uFF4D\uFF2D')
+    + '(?:[\\t\\r\\n]*' + letterPartial('pP\uFF50\uFF30')
+    + '(?:[\\t\\r\\n]*' + letterPartial('sS\uFF53\uFF33')
+    + ')?)?)?)?)[\\t\\r\\n]*'
+    + '(?:[\\t\\r\\n]*' + colonPartial
+    + '(?:[\\t\\r\\n]*' + slashPartial + ')*[\\t\\r\\n]*'
+    + '|(?:[\\t\\r\\n]*' + slashPartial + ')+[\\t\\r\\n]*)?$',
+    'i').exec(s.slice(-64));
+  if (partialLike) hold = Math.max(hold, partialLike[0].length);
   RTMP_SCHEME_RE.lastIndex = 0;
   let m;
   let last = null;
   while ((m = RTMP_SCHEME_RE.exec(s)) !== null) last = m;
   if (last) {
-    const schemeEnd = last.index + last[0].length;
-    const scan = scanRtmpToken(s, last.index, schemeEnd, {
-      failFrom: [Infinity, Infinity], failUntil: [0, 0],
-    });
-    let holdFrom = -1;
-    if (scan.end >= s.length) {
-      holdFrom = last.index;
-    } else if (rtmpShouldExtend(scan.token, scan.extendedDelim)) {
-      // Delimiter run to the end, or delimiter+fragment
-      // chunks reaching the end however many fragments
-      // there are (round 30: no 4-chunk cap, a many-word
-      // passphrase split across chunks must be held whole):
-      // the next chunk may still supply the '@'.
-      if (rtmpDelimEnd(s, scan.end) >= s.length) {
-        holdFrom = last.index;
-      } else {
-        let p = scan.end;
-        let chunks = 0;
-        let incomplete = true;
-        while (p < s.length) {
-          const dEnd = rtmpDelimEnd(s, p);
-          if (dEnd === p) { incomplete = false; break; }
-          if (dEnd >= s.length) break;
-          const cEnd = rtmpChunkEnd(s, dEnd);
-          const chunk = s.slice(dEnd, cEnd);
-          if (!chunk || chunk.includes('@')
-            || /^rtmps?:\/\//i.test(chunk)) {
-            incomplete = false; break;
-          }
-          chunks++;
-          p = cEnd;
-        }
-        if (incomplete && chunks > 0) holdFrom = last.index;
-      }
-    }
-    if (holdFrom !== -1 && s.length - holdFrom <= limit) {
-      hold = Math.max(hold, s.length - holdFrom);
+    hold = Math.max(hold, rtmpTokenHoldLength(
+      s, last.index, last.index + last[0].length, limit));
+  }
+  // Round 32: an unterminated scheme-like token is held
+  // on the same terms as a real one. A syntactic form
+  // right after a path slash (host/rtmp/live done) is a
+  // path segment, not a target, unless its token already
+  // bears a credential/query.
+  const likeRe = rtmpSchemeLikeRe();
+  let lastLike = null;
+  while ((m = likeRe.exec(s)) !== null) {
+    if (!isExactRtmpScheme(m[0])) lastLike = m;
+  }
+  if (lastLike) {
+    const schemeEnd = lastLike.index + lastLike[0].length;
+    if (isNonSyntacticSchemeLike(lastLike[0])
+      || schemeLikeTokenBearing(s, schemeEnd, lastLike[0])
+      || s[lastLike.index - 1] !== '/') {
+      hold = Math.max(hold, rtmpTokenHoldLength(
+        s, lastLike.index, schemeEnd, limit));
     }
   }
   return hold;
@@ -639,6 +856,28 @@ function canonicalRtmpUrl(rtmpUrl) {
   if ((scheme !== 'rtmp' && scheme !== 'rtmps') || !url.hostname) {
     return redactRtmpCredentials(raw.replace(/\/+$/, ''));
   }
+  // Round 32: nested authority scheme — assembly below
+  // drops the embedded colon (rtmp//user:pass@...) and
+  // leaks. Redact the raw value instead; only the outer
+  // scheme/authority prefix is lowercased (as assembly
+  // would), the embedded part stays exact, differing
+  // embedded passwords equate (over-block, never leak),
+  // and canonicalising the result is a no-op.
+  if (nestedAuthorityScheme(raw)) {
+    const redacted = redactRtmpCredentials(
+      raw.replace(/\/+$/, ''));
+    const outer = /^rtmps?:\/\//i.exec(redacted);
+    const embedded = outer
+      ? embeddedSchemeLike(redacted, outer[0].length, false)
+      : null;
+    if (!embedded) {
+      return outer
+        ? outer[0].toLowerCase() + redacted.slice(outer[0].length)
+        : redacted;
+    }
+    return redacted.slice(0, embedded.index).toLowerCase()
+      + redacted.slice(embedded.index);
+  }
   const host = canonicalHost(url.hostname);
   const defaultPort = scheme === 'rtmp' ? '1935' : '443';
   const port = url.port && url.port !== defaultPort
@@ -686,4 +925,6 @@ function sameRtmpTarget(a, b) {
 module.exports = {
   assertValidRtmpUrl, sanitizeRtmpUrl, redactRtmpCredentials,
   canonicalRtmpUrl, sameRtmpTarget, rtmpHoldbackLength,
+  rtmpSchemeLikeRe, RTMP_SCHEME_LIKE_SOURCE, isExactRtmpScheme,
+  isNonSyntacticSchemeLike, schemeLikeTokenBearing,
 };

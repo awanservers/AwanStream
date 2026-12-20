@@ -2,8 +2,11 @@ const fs = require('fs');
 const path = require('path');
 const { StringDecoder } = require('string_decoder');
 const { decryptSecret } = require('../secretBox');
-const { redactRtmpCredentials, rtmpHoldbackLength } =
-  require('../rtmpUrl');
+const {
+  redactRtmpCredentials, rtmpHoldbackLength, rtmpSchemeLikeRe,
+  RTMP_SCHEME_LIKE_SOURCE, isExactRtmpScheme,
+  isNonSyntacticSchemeLike, schemeLikeTokenBearing,
+} = require('../rtmpUrl');
 
 function redact(text, secret) {
   // Always strip RTMP URL credentials (user:pass@host, ?token=) that
@@ -45,9 +48,26 @@ function redact(text, secret) {
 // punctuation/quote tail.
 const TARGET_BOUNDARY_RE = /[,;|()[\]{}:=&+~*!\\\u0000-\u001f\u007f-\u009f]/;
 const TARGET_SUFFIX_RE = /[,.;:!?\])}"'<>`\u0000-\u001f\u007f-\u009f]/;
+// Round 32: scheme-like targets (rtmp%3A%2F%2Fhost/live/key,
+// rtmp：／／..., rtmp:\\host\\live\\key, nested authority
+// rtmp://rtmp://***@host2/live/key) blank their key too;
+// path separators may be /, \\, ／, %2F or its encoded
+// fullwidth form. A healthy host named rtmp is not split
+// into a pseudo target (see redactRtmpTargets).
+const TARGET_SEP_RE = /(\/|\\|\uFF0F|%2[fF]|%ef%bc%8f)/i;
+function targetSchemeEnd(piece) {
+  const m = new RegExp('^(?:' + RTMP_SCHEME_LIKE_SOURCE + ')', 'i')
+    .exec(piece);
+  return m ? m[0].length : piece.indexOf('://') + 3;
+}
+function targetSepLength(piece, i) {
+  const rest = piece.slice(i, i + 9);
+  const m = /^(?:\/|\\|\uFF0F|%2[fF]|%ef%bc%8f)/i.exec(rest);
+  return m ? m[0].length : 0;
+}
 
 function blankTargetPiece(piece) {
-  const schemeEnd = piece.indexOf('://') + 3;
+  const schemeEnd = targetSchemeEnd(piece);
   // Suffix: markup delimiter run (>= 2 quote/angle/backtick)
   // in the tail after the last slash (href="...oldkey">click),
   // then trailing sentence punctuation / delimiters. A single
@@ -72,7 +92,9 @@ function blankTargetPiece(piece) {
   const q = core.search(/[?#]/);
   const main = q === -1 ? core : core.slice(0, q);
   const query = q === -1 ? '' : core.slice(q);
-  const segments = main.slice(schemeEnd).split('/');
+  const parts = main.slice(schemeEnd).split(
+    new RegExp(TARGET_SEP_RE.source, 'gi'));
+  const segments = parts.filter((_, idx) => idx % 2 === 0);
   // authority/app only (or authority alone): no key segment.
   let last = segments.length - 1;
   while (last > 0 && segments[last] === '') last--;
@@ -86,19 +108,19 @@ function blankTargetPiece(piece) {
     // app name is safe, leaking the key is not.
     if (last === 1 && segments[0].startsWith('***@')
       && !/^(live2?|app|stream|ingest)$/i.test(segments[1])) {
-      segments[1] = '***REDACTED***';
-      return piece.slice(0, schemeEnd) + segments.join('/')
+      parts[2] = '***REDACTED***';
+      return piece.slice(0, schemeEnd) + parts.join('')
         + query + suffix;
     }
     return piece;
   }
-  segments[last] = '***REDACTED***';
-  return piece.slice(0, schemeEnd) + segments.join('/')
+  parts[last * 2] = '***REDACTED***';
+  return piece.slice(0, schemeEnd) + parts.join('')
     + query + suffix;
 }
 
 function redactTargetPiece(piece) {
-  const schemeEnd = piece.indexOf('://') + 3;
+  const schemeEnd = targetSchemeEnd(piece);
   const q = piece.search(/[?#]/);
   const mainEnd = q === -1 ? piece.length : q;
   // First log-delimiter boundary at or after the key segment:
@@ -112,10 +134,12 @@ function redactTargetPiece(piece) {
   let completedKey = false;
   for (let i = schemeEnd; i < mainEnd; i++) {
     const ch = piece[i];
-    if (ch === '/') {
+    const sepLen = targetSepLength(piece, i);
+    if (sepLen) {
       if (segment >= 2 && segmentLen > 0) completedKey = true;
       segment++;
       segmentLen = 0;
+      i += sepLen - 1;
       continue;
     }
     if (TARGET_BOUNDARY_RE.test(ch)
@@ -129,15 +153,33 @@ function redactTargetPiece(piece) {
 
 function redactRtmpTargets(text) {
   const cleaned = redactRtmpCredentials(text);
-  return cleaned.replace(/rtmps?:\/\/[^\s]+/gi, (whole) => {
+  const targetRe = new RegExp(
+    '(?:' + RTMP_SCHEME_LIKE_SOURCE + ')[^\\s]+', 'gi');
+  return cleaned.replace(targetRe, (whole) => {
     // Split at every embedded scheme: glued URLs each blank
     // their own key, delimiters between them are preserved
     // as the suffix/boundary of the preceding piece.
+    // Round 32: scheme-like embedded forms split too,
+    // except a syntactic form right after the outer scheme
+    // with a healthy token — that is a host named rtmp
+    // (rtmp://rtmp/live/key), whose key the whole piece
+    // already blanks.
     const starts = [0];
-    const embedded = /rtmps?:\/\//gi;
+    const embedded = rtmpSchemeLikeRe();
     let m;
     while ((m = embedded.exec(whole)) !== null) {
-      if (m.index > 0) starts.push(m.index);
+      if (m.index === 0) continue;
+      const pieceSoFar = whole.slice(starts[starts.length - 1],
+        m.index);
+      const hasPath = TARGET_SEP_RE.test(
+        pieceSoFar.slice(targetSchemeEnd(pieceSoFar)));
+      if (isExactRtmpScheme(m[0])
+        || isNonSyntacticSchemeLike(m[0])
+        || schemeLikeTokenBearing(
+          whole, m.index + m[0].length, m[0])
+        || hasPath) {
+        starts.push(m.index);
+      }
     }
     let out = '';
     for (let k = 0; k < starts.length; k++) {
