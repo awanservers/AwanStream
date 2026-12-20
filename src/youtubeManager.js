@@ -15,6 +15,7 @@ const {
 } = require('./exactId');
 const { resolveRowIdentity } = require('./rowIdentity');
 const youtubeCredentials = require('./youtubeCredentials');
+const { invalidateNotifications } = require('./notifications');
 
 // OAuth2 scopes — minimum needed for upload & live streaming.
 // youtube.force-ssl is required by the Live Streaming API
@@ -116,6 +117,44 @@ function isTokenDeadError(err) {
   const status = err && (err.code || (err.response && err.response.status));
   return /invalid_grant|invalid_token|token.*(revoked|expired)|unauthorized/.test(label)
     || status === 401;
+}
+
+// Penjaga koneksi: bedakan mati beneran dari gangguan sesaat.
+// Mati = token dicabut/kedaluwarsa (invalid_grant/invalid_token),
+// kredensial OAuth berubah sehingga token tidak lagi diterima
+// (invalid_client/unauthorized_client — koneksi tidak akan jalan
+// sampai kredensial diperbaiki / channel ditautkan ulang), atau
+// 401. Sesaat = jaringan/timeout, 429, 5xx, kuota/rate-limit:
+// TIDAK menandai mati dan tidak alarm; siklus berikut coba lagi.
+// Default-nya sesaat: error tak dikenal tidak boleh jadi alarm palsu.
+//
+// Sengaja terpisah dari isTokenDeadError: untuk revoke/disconnect,
+// invalid_client BUKAN bukti token mati (secret salah bisa gagal
+// revoke padahal token masih hidup), jadi baris harus dipertahankan.
+function classifyConnectionError(err) {
+  const label = apiErrorLabel(err).toLowerCase();
+  const status = Number(err && (err.code || (err.response && err.response.status))) || 0;
+  if (/quota|rate_?limit|dailylimit|userratelimit/.test(label)) return 'transient';
+  if (status === 429 || status >= 500) return 'transient';
+  if (/invalid_grant|invalid_token|invalid_client|unauthorized_client|token.*(revoked|expired)/.test(label)) {
+    return 'dead';
+  }
+  if (status === 401 || /unauthorized/.test(label)) return 'dead';
+  return 'transient';
+}
+
+// Alasan ringkas persisten untuk UI/lonceng: kalimat buatan aplikasi,
+// tidak pernah label mentah API (yang bisa menggemakan detail
+// kredensial) dan tidak pernah secret.
+function connectionDeadReason(err) {
+  const label = apiErrorLabel(err).toLowerCase();
+  if (/invalid_client|unauthorized_client/.test(label)) {
+    return 'Kredensial OAuth berubah/tidak cocok — periksa kredensial, lalu tautkan ulang';
+  }
+  if (/invalid_grant/.test(label)) {
+    return 'Token dicabut atau kedaluwarsa — tautkan ulang channel ini';
+  }
+  return 'Token ditolak Google — tautkan ulang channel ini';
 }
 
 // Every googleapis call outside the upload path gets a bounded
@@ -391,6 +430,9 @@ async function exchangeCodeAndStore(code) {
         ? existingIdentity.values(existing)
         : [parseExactId(existing.id)])
     );
+    // Tautan ulang yang berhasil membersihkan status mati penjaga
+    // (lonceng hilang) — channel baru saja terbukti hidup.
+    markConnection(existing, 'ok', null);
     return { accountId: displayId(existing.id), channelId: f.channelId, channelTitle: f.channelTitle };
   }
 
@@ -414,6 +456,7 @@ async function exchangeCodeAndStore(code) {
     f.customUrl,
     f.hiddenSubscriberCount ? 1 : 0
   );
+  markConnection(info.lastInsertRowid, 'ok', null);
   return { accountId: displayId(info.lastInsertRowid), channelId: f.channelId, channelTitle: f.channelTitle };
   } catch (err) {
     // The just-issued token must not live on outside the panel's
@@ -430,7 +473,9 @@ function getAccounts() {
     const rows = db.prepare(`SELECT id, channel_id, channel_title, token_type, scope, expiry_date,
       thumbnail_url, subscriber_count, video_count, view_count, custom_url,
       hidden_subscriber_count,
-      validation_state, last_validated_at, validation_error, created_at, updated_at,
+      validation_state, last_validated_at, validation_error,
+      connection_state, connection_checked_at, connection_error,
+      created_at, updated_at,
       refresh_token
       FROM youtube_accounts ORDER BY id DESC`).safeIntegers(true).all();
     // `verified` is the single label/choice criterion everywhere
@@ -566,7 +611,11 @@ function isValidated(acc, configured) {
   // youtubeCredentials.invalidateChannelValidation) — is not
   // current proof of a live connection.
   const cfg = configured === undefined ? isConfigured() : configured;
-  return cfg && isRowUsable(acc) && acc.validation_state === 'valid' && !validationIsStale(acc);
+  // connection_state='dead' (penjaga koneksi) mengalahkan label
+  // valid segar mana pun: satu sumber kebenaran untuk badge
+  // halaman YouTube, lonceng, dropdown upload, dan analytics.
+  return cfg && isRowUsable(acc) && acc.connection_state !== 'dead'
+    && acc.validation_state === 'valid' && !validationIsStale(acc);
 }
 
 function validationIsStale(acc) {
@@ -707,6 +756,29 @@ function markValidation(id, state, errorLabel) {
   } catch (_) {}
 }
 
+// Status koneksi persisten penjaga: hanya hasil DEFINITIF yang
+// mengubahnya ('ok' terbukti hidup, 'dead' terbukti mati).
+// Gangguan sesaat hanya memperbarui waktu cek terakhir — status
+// dan alasan mati sebelumnya dipertahankan, channel sehat tidak
+// jadi alarm. Cache lonceng dibatalkan supaya item mati
+// muncul/hilang seketika, bukan sesudah cache 15 detik.
+function markConnection(accOrId, state, reason) {
+  try {
+    updateAccountRow(accOrId,
+      'connection_state=?, connection_error=?, '
+      + 'connection_checked_at=CURRENT_TIMESTAMP',
+      [state, reason || null]);
+  } catch (_) {}
+  invalidateNotifications();
+}
+
+function markConnectionCheckedTransient(accOrId) {
+  try {
+    updateAccountRow(accOrId,
+      'connection_checked_at=CURRENT_TIMESTAMP', []);
+  } catch (_) {}
+}
+
 /**
  * Validate one account against the real API: the token must resolve to
  * exactly the stored channel_id. Refreshes the stored channel
@@ -721,31 +793,48 @@ async function validateAccount(id, { ifStale = false } = {}) {
   if (ifStale && !validationIsStale(acc)) {
     // Fresh cached result (any state) — no API call. Only a fresh
     // 'valid' counts as ok.
-    const ok = isConfigured() && acc.validation_state === 'valid' && isRowUsable(acc);
+    const ok = isConfigured() && acc.connection_state !== 'dead'
+      && acc.validation_state === 'valid' && isRowUsable(acc);
     return { ok, state: acc.validation_state || 'unknown', error: ok ? null : (acc.validation_error || null), account: acc, cached: true };
+  }
+  if (!isConfigured()) {
+    // Kredensial belum diset: diam — jangan tandai apa pun, jangan
+    // alarm. Status persisten lama dibiarkan apa adanya.
+    return { ok: false, state: acc.validation_state || 'unknown', error: 'OAuth belum dikonfigurasi' };
   }
   if (!isRowUsable(acc)) {
     markValidation(acc, 'invalid', 'Koneksi tidak lengkap (channel/token hilang)');
+    markConnection(acc, 'dead',
+      'Koneksi tidak lengkap (channel/token hilang) — tautkan ulang channel ini');
     return { ok: false, state: 'invalid', error: 'Koneksi tidak lengkap' };
-  }
-  if (!isConfigured()) {
-    return { ok: false, state: acc.validation_state || 'unknown', error: 'OAuth belum dikonfigurasi' };
   }
   let channel;
   try {
     const auth = getAuthedClient(acc.id);
     channel = await fetchOwnChannel(auth);
   } catch (err) {
-    const state = isTokenDeadError(err) ? 'invalid' : 'unknown';
-    markValidation(acc, state, apiErrorLabel(err));
-    return { ok: false, state, error: apiErrorLabel(err) };
+    // Mati beneran vs gangguan sesaat (classifyConnectionError):
+    // sesaat = validation 'unknown' + waktu cek diperbarui, tapi
+    // status koneksi persisten tidak berubah dan tidak ada alarm.
+    if (classifyConnectionError(err) === 'dead') {
+      markValidation(acc, 'invalid', apiErrorLabel(err));
+      markConnection(acc, 'dead', connectionDeadReason(err));
+      return { ok: false, state: 'invalid', error: apiErrorLabel(err) };
+    }
+    markValidation(acc, 'unknown', apiErrorLabel(err));
+    markConnectionCheckedTransient(acc);
+    return { ok: false, state: 'unknown', error: apiErrorLabel(err) };
   }
   if (!channel || !channel.id) {
     markValidation(acc, 'invalid', 'Channel tidak ditemukan untuk token ini');
+    markConnection(acc, 'dead',
+      'Channel tidak ditemukan untuk token ini — tautkan ulang channel ini');
     return { ok: false, state: 'invalid', error: 'Channel tidak ditemukan untuk token ini' };
   }
   if (channel.id !== acc.channel_id) {
     markValidation(acc, 'invalid', 'Token milik channel lain');
+    markConnection(acc, 'dead',
+      'Token milik channel lain — tautkan ulang channel ini');
     return { ok: false, state: 'invalid', error: 'Token milik channel lain' };
   }
   const f = channelFields(channel);
@@ -761,6 +850,8 @@ async function validateAccount(id, { ifStale = false } = {}) {
         f.videoCount, f.viewCount, f.customUrl,
         f.hiddenSubscriberCount ? 1 : 0]);
   } catch (_) {}
+  // Terbukti hidup: status mati penjaga bersih, lonceng hilang.
+  markConnection(acc, 'ok', null);
   return { ok: true, state: 'valid', account: getAccount(acc.id) };
 }
 
@@ -777,6 +868,113 @@ async function refreshValidationIfStale({ force = false } = {}) {
     .safeIntegers(true).all().map(normalizeRow);
   const targets = rows.filter((acc) => force || validationIsStale(acc));
   await Promise.allSettled(targets.map((acc) => validateAccount(acc.id)));
+}
+
+// ---- Penjaga koneksi YouTube ----
+// Celah yang ditutup: koneksi channel hanya divalidasi saat halaman
+// YouTube dibuka / upload / jadwal live mulai, jadi token yang mati
+// di tengah jalan tidak ketahuan sampai fitur berikutnya gagal.
+// Penjaga mengecek semua channel tertaut di latar tiap 6 jam memakai
+// validateAccount yang sama (satu panggilan channels.list per
+// channel per siklus — seminimal mungkin, tanpa retry dalam siklus;
+// gangguan sesaat dicoba lagi siklus berikut). Hasil definitif
+// persisten di connection_state/checked_at/error; lonceng topbar dan
+// halaman YouTube membaca sumber yang sama.
+const CONNECTION_GUARD_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const CONNECTION_GUARD_BOOT_DELAY_MS = 60 * 1000;
+let connectionGuardRunning = false;
+let connectionGuardTimers = null;
+
+/**
+ * Satu siklus cek. Diam total (tanpa API call, tanpa log) bila
+ * kredensial OAuth belum diset atau tidak ada channel tertaut.
+ * Berurutan per channel (bukan paralel) supaya beban API/kuota
+ * seminimal mungkin; tumpang tindih siklus dilewati.
+ */
+async function checkConnectionsNow() {
+  if (connectionGuardRunning) return { skipped: true, checked: 0 };
+  if (!isConfigured()) return { skipped: false, checked: 0, reason: 'not-configured' };
+  let rows;
+  try {
+    rows = db.prepare(
+      'SELECT id, channel_title, channel_id, connection_state '
+      + 'FROM youtube_accounts ORDER BY id ASC')
+      .safeIntegers(true).all().map(normalizeRow);
+  } catch (err) {
+    console.error('[youtube] Penjaga koneksi gagal membaca daftar channel: '
+      + (err && err.message ? err.message : String(err)));
+    return { skipped: false, checked: 0, reason: 'db-error' };
+  }
+  if (!rows.length) return { skipped: false, checked: 0, reason: 'no-channels' };
+  connectionGuardRunning = true;
+  let checked = 0;
+  try {
+    for (const row of rows) {
+      const before = row.connection_state || null;
+      try {
+        await validateAccount(row.id);
+      } catch (_) {
+        // validateAccount sudah memetakan error API; kegagalan tak
+        // terduga satu channel tidak menghentikan channel lain dan
+        // tidak menandai apa pun (dianggap sesaat).
+        continue;
+      }
+      checked++;
+      const after = getAccount(row.id);
+      const state = after ? (after.connection_state || null) : before;
+      const name = row.channel_title || row.channel_id || 'YouTube';
+      // Log hanya transisi, bukan tiap siklus: mati yang sama tidak
+      // men-spam log tiap 6 jam, lonceng yang jadi pengingatnya.
+      if (state === 'dead' && before !== 'dead') {
+        console.error('[youtube] Koneksi channel "' + name + '" mati: '
+          + ((after && after.connection_error) || 'perlu tautkan ulang')
+          + ' (cek berkala; lihat lonceng notifikasi / halaman YouTube).');
+      } else if (state === 'ok' && before === 'dead') {
+        console.log('[youtube] Koneksi channel "' + name
+          + '" hidup lagi (cek berkala).');
+      }
+    }
+  } finally {
+    connectionGuardRunning = false;
+  }
+  return { skipped: false, checked };
+}
+
+/**
+ * Mulai penjaga: cek pertama sesudah jeda boot (tidak menghalangi
+ * startup), lalu tiap interval. Kedua timer unref — penjaga tidak
+ * pernah menahan proses keluar. Idempotent: start kedua mengembalikan
+ * handle yang sama.
+ */
+function startConnectionGuard({
+  initialDelayMs = CONNECTION_GUARD_BOOT_DELAY_MS,
+  intervalMs = CONNECTION_GUARD_INTERVAL_MS,
+} = {}) {
+  if (connectionGuardTimers) return connectionGuardTimers;
+  const run = () => {
+    checkConnectionsNow().catch((err) => {
+      console.error('[youtube] Penjaga koneksi gagal: '
+        + (err && err.message ? err.message : String(err)));
+    });
+  };
+  const initialTimer = setTimeout(run, initialDelayMs);
+  const intervalTimer = setInterval(run, intervalMs);
+  if (typeof initialTimer.unref === 'function') initialTimer.unref();
+  if (typeof intervalTimer.unref === 'function') intervalTimer.unref();
+  connectionGuardTimers = {
+    initialTimer,
+    intervalTimer,
+    stop() {
+      clearTimeout(initialTimer);
+      clearInterval(intervalTimer);
+      if (connectionGuardTimers === this) connectionGuardTimers = null;
+    },
+  };
+  return connectionGuardTimers;
+}
+
+function stopConnectionGuard() {
+  if (connectionGuardTimers) connectionGuardTimers.stop();
 }
 
 /**
@@ -842,6 +1040,8 @@ async function disconnectOne(acc, identity = null) {
       db.prepare('DELETE FROM youtube_accounts WHERE id IS ?')
         .run(parseExactId(acc.id) ?? acc.id);
     }
+    // Baris mati yang terputus tidak boleh menggantung di lonceng.
+    invalidateNotifications();
   };
   const storedRefresh = acc.refresh_token || null;
   const storedAccess = acc.access_token || null;
@@ -1024,6 +1224,11 @@ module.exports = {
   getAccessToken,
   validateAccount,
   refreshValidationIfStale,
+  checkConnectionsNow,
+  startConnectionGuard,
+  stopConnectionGuard,
+  CONNECTION_GUARD_INTERVAL_MS,
+  CONNECTION_GUARD_BOOT_DELAY_MS,
   isValidated,
   validationIsStale,
   getStatus,
@@ -1033,4 +1238,5 @@ module.exports = {
   _setAccessTokenTimeoutForTest,
   _setGoogleCallTimeoutForTest,
   _apiErrorLabel: apiErrorLabel,
+  _classifyConnectionError: classifyConnectionError,
 };

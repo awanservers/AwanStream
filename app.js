@@ -64,6 +64,11 @@ if (imageRoutes.reconcileOnBoot) {
   bootStep('imageRoutes.reconcileOnBoot', () => imageRoutes.reconcileOnBoot());
 }
 scheduler.start();
+// Penjaga koneksi YouTube: cek channel tertaut di latar (pertama
+// sesudah jeda boot 60 detik, lalu tiap 6 jam; timer unref, tidak
+// menghalangi startup/keluar). Channel mati muncul di lonceng.
+bootStep('youtubeManager.startConnectionGuard',
+  () => youtubeManager.startConnectionGuard());
 
 const app = express();
 const PORT = Number(process.env.PORT) || 8080;
