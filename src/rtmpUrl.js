@@ -11,6 +11,8 @@
 
 // Round 32 minor: a second scheme nested in the AUTHORITY
 // position (rtmp://rtmp://user:pass@host2/live, and the
+// Round 32/33: a second scheme nested in the AUTHORITY
+// position (rtmp://rtmp://user:pass@host2/live, and the
 // rtmps/xrtmp/)rtmp glue variants) parsed as host "rtmp"
 // with path "//user:pass@host2/live", so assertValid
 // accepted it, canonical/sanitize assembly dropped the
@@ -19,27 +21,118 @@
 // authority "rtmp:" as host:port and left the token
 // intact. A scheme-LIKE form is therefore recognised
 // everywhere, not only the syntactic rtmps?:// :
-// percent-encoded (rtmp%3A%2F%2F), fullwidth
-// (rtmp：／／, incl. its percent-encoded UTF-8), backslash
-// (rtmp:\\), tab/newline-interleaved (WHATWG strips those,
-// turning rtmp\t:// into a real nested scheme), and
-// slash-count variants (rtmp:/, rtmp//, rtmp///, rtmp:).
-// Only a credential/query-bearing scheme-like token is
-// redacted/rejected when the form is syntactic-looking, so
-// a healthy host literally named "rtmp" (rtmp://rtmp/live,
-// rtmp://rtmp:1935/live) and healthy embedded URLs stay
+// percent-encoded letters/colon/separators (%72tmp,
+// r%74mp, rtmp%3A%2F%2F, rtmp%5c%5c without a colon),
+// double-percent forms (rtmp%253A%252F%252F), HTML
+// entities (rtmp&#58;//, &#114;tmp://, &colon;/&sol;),
+// fullwidth letters/colon/slash/backslash (rtmp：／／,
+// rtmp＼＼, incl. percent-encoded UTF-8), small/modifier
+// colon and slash lookalikes (﹕ ꞉ ∶ ∕ ⁄ ⧵, incl.
+// encoded), backslash (rtmp:\\), whitespace/control/ZWSP
+// interleaving of any length (tab, space, vtab, formfeed,
+// ZWSP, and their percent/entity encodings — WHATWG
+// strips tab/newline, other decoders strip the rest),
+// and slash-count variants (rtmp:/, rtmp//, rtmp///,
+// rtmp:). One table-driven grammar feeds assert,
+// canonical, sanitize, redact, targets and the writer
+// holdback, so the definition cannot drift between
+// surfaces. Only a credential/query-bearing scheme-like
+// token is redacted/rejected when the form is
+// syntactic-looking, so a healthy host literally named
+// "rtmp" (rtmp://rtmp/live, rtmp://rtmp:1935/live),
+// healthy embedded URLs and healthy prose stay
 // byte-exact; a non-syntactic separator in authority
 // position is never a legitimate host, so nested forms
 // are rejected on save and redacted in legacy values.
+// Round 33: assert iterates EVERY embedded match (a
+// healthy first embedded URL no longer covers a second
+// credential-bearing one, exact or pseudo, any glue or
+// case). Still ambiguous / out of scope: entities
+// without the trailing semicolon, triple-percent
+// encodings, and unicode lookalikes beyond the table
+// below — no decoder in this stack resolves those, and
+// widening further would start eating prose.
+function pctUtf8(ch) {
+  return [...Buffer.from(ch, 'utf8')]
+    .map((b) => '%' + b.toString(16).padStart(2, '0')).join('');
+}
+function letterAlts(letter, fullLower, fullUpper) {
+  const lo = letter.charCodeAt(0);
+  const hi = letter.toUpperCase().charCodeAt(0);
+  const hex = (n) => n.toString(16);
+  return [
+    letter, fullLower, fullUpper,
+    '%' + hex(lo), '%' + hex(hi),
+    pctUtf8(fullLower), pctUtf8(fullUpper),
+    '&#' + lo + ';', '&#x' + hex(lo) + ';',
+    '&#' + hi + ';', '&#x' + hex(hi) + ';',
+    '%25' + hex(lo), '%25' + hex(hi),
+  ];
+}
+const RTMP_LETTER_ALTS = {
+  r: letterAlts('r', '\uFF52', '\uFF32'),
+  t: letterAlts('t', '\uFF54', '\uFF34'),
+  m: letterAlts('m', '\uFF4D', '\uFF2D'),
+  p: letterAlts('p', '\uFF50', '\uFF30'),
+  s: letterAlts('s', '\uFF53', '\uFF33'),
+};
+const RTMP_COLON_ALTS = [
+  ':', '\uFF1A', pctUtf8('\uFF1A'), '%3a',
+  '\uFE55', pctUtf8('\uFE55'),
+  '\uA789', pctUtf8('\uA789'),
+  '\u2236', pctUtf8('\u2236'),
+  '&#58;', '&#x3a;', '&colon;', '%253a',
+];
+const RTMP_SLASH_ALTS = [
+  '/', '\uFF0F', pctUtf8('\uFF0F'), '%2f',
+  '\u2215', pctUtf8('\u2215'),
+  '\u2044', pctUtf8('\u2044'),
+  '&#47;', '&#x2f;', '&sol;', '%252f',
+];
+const RTMP_BACKSLASH_ALTS = [
+  '\\', '\uFF3C', pctUtf8('\uFF3C'), '%5c',
+  '\u29F5', pctUtf8('\u29F5'),
+  '&#92;', '&#x5c;', '&bsol;', '%255c',
+];
+const RTMP_SEPARATOR_ALTS = [
+  ...RTMP_SLASH_ALTS, ...RTMP_BACKSLASH_ALTS,
+];
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+function altsSource(alts) {
+  return '(?:' + alts.map(escapeRegExp).join('|') + ')';
+}
+// Interleave unit: one literal whitespace/control/ZWSP
+// character, or its percent / double-percent / HTML
+// entity encoding. Runs of units may be any length
+// (round 33: a >64-char tab run inside a partial scheme
+// is held whole, up to the writer cap).
+const RTMP_INTERLEAVE_UNIT_SOURCE =
+  '(?:[\\s\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200d\\u2060]'
+  + '|%(?:0[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f]'
+  + '|e2%80%8[bcd]|e2%81%a0|ef%bb%bf|c2%a0|e1%9a%80'
+  + '|e2%80%8[0-9a]|e2%80%a[89f]|e2%81%9f|e3%80%80)'
+  + '|%25(?:0[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f])'
+  + '|&#(?:[0-9]|[12][0-9]|3[0-2]|12[7-9]|1[3-5][0-9]);'
+  + '|&#x(?:[0-9a-f]|1[0-9a-f]|20|7f|8[0-9a-f]|9[0-9a-f]);'
+  + '|&(?:Tab|NewLine|nbsp|ensp|emsp|thinsp|zwnj|zwj);)';
+const RTMP_INTERLEAVE_SOURCE =
+  '(?:' + RTMP_INTERLEAVE_UNIT_SOURCE + '*)';
+const RTMP_SEPARATOR_SOURCE = altsSource(RTMP_SEPARATOR_ALTS);
 const RTMP_SCHEME_LIKE_SOURCE =
-  '(?:[rR\\uFF52\\uFF32]|%ef%bd%92|%ef%bc%b2)[\\t\\r\\n]*'
-  + '(?:[tT\\uFF54\\uFF34]|%ef%bd%94|%ef%bc%b4)[\\t\\r\\n]*'
-  + '(?:[mM\\uFF4D\\uFF2D]|%ef%bd%8d|%ef%bc%ad)[\\t\\r\\n]*'
-  + '(?:[pP\\uFF50\\uFF30]|%ef%bd%90|%ef%bc%b0)'
-  + '(?:[\\t\\r\\n]*(?:[sS\\uFF53\\uFF33]|%ef%bd%93|%ef%bc%b3))?'
-  + '(?:[\\t\\r\\n]*(?:[:\\uFF1A]|%3[aA]|%ef%bc%9a)'
-  + '(?:[\\t\\r\\n]*(?:[/\\\\\\uFF0F]|%2[fF]|%ef%bc%8f))*'
-  + '|(?:[\\t\\r\\n]*(?:[/\\\\\\uFF0F]|%2[fF]|%ef%bc%8f))+)';
+  altsSource(RTMP_LETTER_ALTS.r) + RTMP_INTERLEAVE_SOURCE
+  + altsSource(RTMP_LETTER_ALTS.t) + RTMP_INTERLEAVE_SOURCE
+  + altsSource(RTMP_LETTER_ALTS.m) + RTMP_INTERLEAVE_SOURCE
+  + altsSource(RTMP_LETTER_ALTS.p)
+  + '(?:' + RTMP_INTERLEAVE_SOURCE
+  + altsSource(RTMP_LETTER_ALTS.s) + ')?'
+  + RTMP_INTERLEAVE_SOURCE
+  + '(?:' + altsSource(RTMP_COLON_ALTS)
+  + '(?:' + RTMP_INTERLEAVE_SOURCE + RTMP_SEPARATOR_SOURCE + ')*'
+  + '|' + RTMP_SEPARATOR_SOURCE
+  + '(?:' + RTMP_INTERLEAVE_SOURCE + RTMP_SEPARATOR_SOURCE + ')*)'
+  + RTMP_INTERLEAVE_SOURCE;
 function rtmpSchemeLikeRe() {
   return new RegExp(RTMP_SCHEME_LIKE_SOURCE, 'gi');
 }
@@ -47,30 +140,183 @@ function isExactRtmpScheme(text) {
   return /^rtmps?:\/\/$/i.test(text);
 }
 function isNonSyntacticSchemeLike(text) {
-  return /[%\\\t\r\n\uFF21-\uFF5A]/.test(text);
+  // Syntactic = ASCII letters + optional ASCII colon +
+  // ASCII slashes only (rtmp:/, rtmp//, rtmp:). Anything
+  // else (backslash, percent, entity, fullwidth,
+  // interleave, lookalike) is a decoder form.
+  return !/^rtmps?:?\/*$/i.test(text);
+}
+
+// Position index over one text so bearing/analysis
+// queries for many scheme-like matches in one chunk stay
+// O(log n) each instead of rescanning the chunk tail per
+// match (glued healthy pseudo URLs were quadratic).
+const RTMP_SPECIAL_RE =
+  /[\/@:?#\]\\\s\u0000-\u001f\u007f-\u009f"'<>`]/g;
+const RTMP_EXACT_SCHEME_RE = /rtmps?:\/\//gi;
+function buildRtmpIndex(s) {
+  const index = {
+    slash: [], at: [], colon: [], query: [], close: [],
+    delim: [], backslash: [], exactStarts: [],
+    nextNonDigit: null,
+  };
+  RTMP_SPECIAL_RE.lastIndex = 0;
+  let m;
+  while ((m = RTMP_SPECIAL_RE.exec(s)) !== null) {
+    const ch = m[0];
+    if (ch === '/') index.slash.push(m.index);
+    else if (ch === '@') index.at.push(m.index);
+    else if (ch === ':') index.colon.push(m.index);
+    else if (ch === '?' || ch === '#') {
+      // '#' inside an HTML entity is not a fragment start.
+      const entityHash = ch === '#' && s[m.index - 1] === '&'
+        && /^&#x?[0-9a-f]+;/i.test(s.slice(m.index - 1, m.index + 12));
+      if (!entityHash) index.query.push(m.index);
+    }
+    else if (ch === ']') index.close.push(m.index);
+    else if (ch === '\\') index.backslash.push(m.index);
+    else index.delim.push(m.index);
+  }
+  RTMP_EXACT_SCHEME_RE.lastIndex = 0;
+  while ((m = RTMP_EXACT_SCHEME_RE.exec(s)) !== null) {
+    index.exactStarts.push(m.index);
+  }
+  return index;
+}
+// First '?'/'#' that is really query/fragment, not the '#'
+// inside an HTML entity (&#47; &#114; &colon; has no '#').
+function findRtmpQueryStart(s, from) {
+  let i = from || 0;
+  for (;;) {
+    const q = s.slice(i).search(/[?#]/);
+    if (q === -1) return -1;
+    const at = i + q;
+    if (s[at] === '#' && at > 0 && s[at - 1] === '&') {
+      const ent = /^&#x?[0-9a-f]+;/i.exec(s.slice(at - 1, at + 12));
+      if (ent) { i = at - 1 + ent[0].length; continue; }
+    }
+    return at;
+  }
+}
+function firstPosAtLeast(arr, x) {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid] < x) lo = mid + 1; else hi = mid;
+  }
+  return lo < arr.length ? arr[lo] : Infinity;
+}
+function lastPosBefore(arr, x) {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid] < x) lo = mid + 1; else hi = mid;
+  }
+  return lo > 0 ? arr[lo - 1] : -Infinity;
+}
+function digitsRange(s, start, end, index) {
+  if (end - start > 64 && index) {
+    if (!index.nextNonDigit) {
+      const arr = new Int32Array(s.length + 1);
+      arr[s.length] = s.length;
+      for (let i = s.length - 1; i >= 0; i--) {
+        arr[i] = s[i] >= '0' && s[i] <= '9' ? arr[i + 1] : i;
+      }
+      index.nextNonDigit = arr;
+    }
+    return index.nextNonDigit[start] >= end;
+  }
+  for (let i = start; i < end; i++) {
+    if (s[i] < '0' || s[i] > '9') return false;
+  }
+  return true;
+}
+// Authority s[e..authEnd) is a healthy host:port /
+// [v6]:port form (colon is a port colon, not userinfo)?
+function hostPortRange(s, e, authEnd, colon, index) {
+  if (s[e] === '[') {
+    const close = index
+      ? firstPosAtLeast(index.close, e)
+      : s.indexOf(']', e);
+    if (close >= authEnd) return false;
+    const after = close + 1;
+    if (after === authEnd) return true;
+    return s[after] === ':'
+      && digitsRange(s, after + 1, authEnd, index);
+  }
+  if (colon <= e || colon >= authEnd) return false;
+  const second = index
+    ? firstPosAtLeast(index.colon, colon + 1)
+    : s.indexOf(':', colon + 1);
+  if (second < authEnd) return false;
+  return digitsRange(s, colon + 1, authEnd, index);
+}
+const SEPARATOR_BY_END_CHAR = new Map();
+for (const alt of RTMP_SEPARATOR_ALTS) {
+  const key = alt[alt.length - 1].toLowerCase();
+  if (!SEPARATOR_BY_END_CHAR.has(key)) {
+    SEPARATOR_BY_END_CHAR.set(key, []);
+  }
+  SEPARATOR_BY_END_CHAR.get(key).push(alt.toLowerCase());
+}
+// Does a path separator (any encoding) end right before
+// `start`? A syntactic scheme-like form there is a path
+// segment (host/rtmp/live/key@foo), not a target.
+function prevIsSeparator(s, start) {
+  if (start <= 0) return false;
+  const prev = s[start - 1];
+  if ('/\\\uFF0F\uFF3C\u2215\u2044\u29F5'.includes(prev)) {
+    return true;
+  }
+  const alts = SEPARATOR_BY_END_CHAR.get(prev.toLowerCase());
+  if (!alts) return false;
+  for (const alt of alts) {
+    if (alt.length > 1 && start >= alt.length
+      && s.slice(start - alt.length, start).toLowerCase() === alt) {
+      return true;
+    }
+  }
+  return false;
 }
 // Token right after a scheme-like match carries a
 // credential or query (user:pass@host, host?token=...)?
-function schemeLikeTokenBearing(s, matchEnd, matchText, queryCounts) {
-  const token = s.slice(matchEnd, rtmpChunkEnd(s, matchEnd));
-  const a = analyzeRtmpToken(token, -1);
-  if (queryCounts !== false && a.queryIdx !== -1) return true;
-  if (isExactRtmpScheme(matchText)
-    || isNonSyntacticSchemeLike(matchText)) {
-    return a.credential;
+function schemeLikeTokenBearing(s, matchEnd, matchText, queryCounts, index) {
+  const idx = index || buildRtmpIndex(s);
+  const e = matchEnd;
+  const chunkEnd = Math.min(
+    firstPosAtLeast(idx.delim, e), s.length);
+  const firstSlash = firstPosAtLeast(idx.slash, e);
+  const authEnd = firstSlash < chunkEnd ? firstSlash : chunkEnd;
+  if (queryCounts !== false
+    && firstPosAtLeast(idx.query, e) < chunkEnd) return true;
+  const at = firstPosAtLeast(idx.at, e);
+  const hasAt = at < authEnd;
+  const colon = firstPosAtLeast(idx.colon, e);
+  const hasColon = colon < authEnd;
+  const exact = isExactRtmpScheme(matchText);
+  const syntactic = !exact && !isNonSyntacticSchemeLike(matchText);
+  if (syntactic && prevIsSeparator(s, e - matchText.length)) {
+    // Path segment: only a user:pass@ pair counts, so a
+    // segment named rtmp with a key@foo after it, or a
+    // username-only segment, stays exact.
+    return hasAt && hasColon && colon < at;
   }
-  // Syntactic slash/colon variant (rtmp/, rtmp//, rtmp:):
-  // only a user:pass@ pair counts, so a path segment
-  // named rtmp with a key@foo after it stays exact.
-  const at = a.authority.indexOf('@');
-  return at !== -1 && a.authority.slice(0, at).includes(':');
+  // Exact / decoder form, or a syntactic form standing as
+  // its own target (start, glue, prose): any credential
+  // counts, including user@host and an incomplete
+  // user:pass with no '@' yet (writer composite).
+  return hasAt
+    || (hasColon && !hostPortRange(s, e, authEnd, colon, idx));
 }
 // First scheme-like match in `s` at/after `from` that must
 // be treated as an embedded scheme: an exact scheme, a
 // non-syntactic form, or a syntactic form whose token
 // bears a credential/query. Healthy host-like matches
 // (rtmp/live, rtmp:1935/live) are skipped.
-function embeddedSchemeLike(s, from, queryCounts) {
+function embeddedSchemeLike(s, from, queryCounts, index) {
+  const idx = index || buildRtmpIndex(s);
   const re = rtmpSchemeLikeRe();
   re.lastIndex = from || 0;
   let m;
@@ -78,7 +324,7 @@ function embeddedSchemeLike(s, from, queryCounts) {
     if (isExactRtmpScheme(m[0])
       || isNonSyntacticSchemeLike(m[0])
       || schemeLikeTokenBearing(
-        s, m.index + m[0].length, m[0], queryCounts)) {
+        s, m.index + m[0].length, m[0], queryCounts, idx)) {
       return m;
     }
   }
@@ -100,7 +346,6 @@ function nestedAuthorityScheme(raw) {
   if (boundary !== -1 && m.index >= boundary) return null;
   return m;
 }
-
 function assertValidRtmpUrl(rtmpUrl) {
   const raw = String(rtmpUrl || '').trim();
   let url;
@@ -118,18 +363,35 @@ function assertValidRtmpUrl(rtmpUrl) {
   if (url.search || url.hash) {
     throw new Error('RTMP URL tidak boleh berisi query/fragment (?token=...). Masukkan stream key di kolom Stream key.');
   }
-  // Round 32: a nested scheme in authority position, or an
-  // embedded scheme-like form carrying a credential/query
-  // anywhere (path included), smuggles a second endpoint's
-  // credential past the userinfo check above. A healthy
-  // embedded URL in the path stays accepted.
+  // Round 32/33: a nested scheme in authority position, or
+  // an embedded scheme-like form carrying a credential/
+  // query anywhere (path included), smuggles a second
+  // endpoint's credential past the userinfo check above.
+  // EVERY embedded match is checked: a healthy first
+  // embedded URL (exact or pseudo) must not cover a second
+  // credential-bearing one, whatever glue or case joins
+  // them. Healthy embedded URLs in the path stay accepted.
+  // The error never echoes the value.
   const outer = /^rtmps?:\/\//i.exec(raw);
-  const embedded = outer
-    ? embeddedSchemeLike(raw, outer[0].length) : null;
-  if (embedded && (nestedAuthorityScheme(raw)
-    || schemeLikeTokenBearing(
-      raw, embedded.index + embedded[0].length, embedded[0]))) {
-    throw new Error('RTMP URL tidak boleh berisi URL RTMP bersarang atau kredensial di dalam URL. Masukkan stream key di kolom Stream key.');
+  if (outer) {
+    const restBoundary = raw.slice(outer[0].length).search(/[/?#]/);
+    const boundary = restBoundary === -1
+      ? Infinity : outer[0].length + restBoundary;
+    const index = buildRtmpIndex(raw);
+    const re = rtmpSchemeLikeRe();
+    re.lastIndex = outer[0].length;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const end = m.index + m[0].length;
+      const nested = m.index < boundary
+        && (isExactRtmpScheme(m[0])
+          || isNonSyntacticSchemeLike(m[0])
+          || schemeLikeTokenBearing(raw, end, m[0], false, index));
+      if (nested
+        || schemeLikeTokenBearing(raw, end, m[0], true, index)) {
+        throw new Error('RTMP URL tidak boleh berisi URL RTMP bersarang atau kredensial di dalam URL. Masukkan stream key di kolom Stream key.');
+      }
+    }
   }
   return url;
 }
@@ -147,12 +409,20 @@ function sanitizeRtmpUrl(rtmpUrl) {
   if (nestedAuthorityScheme(raw)) {
     const redacted = redactRtmpCredentials(raw)
       .replace(/[\t\r\n]/g, '');
-    const cut = redacted.search(/[?#]/);
+    const cut = findRtmpQueryStart(redacted, 0);
     return cut === -1 ? redacted : redacted.slice(0, cut);
   }
+  // Round 33: redact an embedded credential in the RAW
+  // value before WHATWG assembly re-encodes it (space /
+  // vtab / ZWSP interleaving becomes %20 / %0B / %e2%80%8b
+  // in href, entity colon becomes a fragment) — assembly
+  // must never be the step that hides a credential from
+  // the redactor. Healthy embedded forms stay exact here
+  // and are normalised by assembly as before.
+  const preRedacted = redactEmbeddedRtmpSchemes(raw);
   let url;
   try {
-    url = new URL(raw);
+    url = new URL(preRedacted);
   } catch (_) {
     return '';
   }
@@ -240,39 +510,57 @@ function rtmpDelimEnd(text, i) {
   return i;
 }
 
-// Analyse the part after "rtmp://" (token may already include
-// extension delimiters/chunks). extendedDelim is the offset of
-// the first extension delimiter inside the token, or -1.
-function analyzeRtmpToken(token, extendedDelim) {
-  const firstSlash = token.indexOf('/');
-  const firstAt = token.indexOf('@');
-  const authority = firstSlash === -1 ? token : token.slice(0, firstSlash);
-  const hostPort = /^\[[^\]]*\](:\d*)?$/.test(authority)
-    || /^[^:@]+:\d*$/.test(authority);
-  const credential = authority.includes('@')
-    || (authority.includes(':') && !hostPort);
-  const queryIdx = token.search(/[?#]/);
-  const lastSlash = token.lastIndexOf('/');
-  const invalid = firstAt !== -1 && (credential || extendedDelim !== -1)
+// Analyse the part after the scheme, s[e..ce) (token may
+// already include extension delimiters/chunks).
+// extendedDelim is the offset of the first extension
+// delimiter inside the token, or -1. Position-index
+// lookups only: analysing many glued tokens in one chunk
+// must not rescan the chunk tail per token.
+function analyzeRtmpRange(s, e, ce, extendedDelim, index) {
+  const idx = index || buildRtmpIndex(s);
+  const bounded = (pos) => (pos < ce ? pos : -1);
+  const firstSlashAbs = bounded(firstPosAtLeast(idx.slash, e));
+  const firstAtAbs = bounded(firstPosAtLeast(idx.at, e));
+  const queryAbs = bounded(firstPosAtLeast(idx.query, e));
+  const lastSlashAbs = lastPosBefore(idx.slash, ce) >= e
+    ? lastPosBefore(idx.slash, ce) : -1;
+  const authEnd = firstSlashAbs === -1 ? ce : firstSlashAbs;
+  const colonAbs = firstPosAtLeast(idx.colon, e);
+  const hostPort = hostPortRange(s, e, authEnd, colonAbs, idx);
+  const credential = (firstAtAbs !== -1 && firstAtAbs < authEnd)
+    || (colonAbs < authEnd && !hostPort);
+  const rel = (pos) => (pos === -1 ? -1 : pos - e);
+  const firstSlash = rel(firstSlashAbs);
+  const firstAt = rel(firstAtAbs);
+  const queryIdx = rel(queryAbs);
+  const invalid = firstAt !== -1
+    && (credential || extendedDelim !== -1)
     && ((firstSlash !== -1 && firstSlash < firstAt)
       || (queryIdx !== -1 && queryIdx < firstAt)
       || (extendedDelim !== -1 && extendedDelim < firstAt)
-      || token.slice(0, firstAt).includes('\\')
+      || firstPosAtLeast(idx.backslash, e) < firstAtAbs
       // '@' between slashes (pa@ss/tt@host/live) or after an
       // extension delimiter (pa@ss'tt@x/y@host/live): the
       // earlier host/app-looking fragments may be password,
       // so the real delimiter may be the later '@'. A query
       // extension (?token=se'frag@x) does not invalidate the
       // credential delimiter already established.
-      || (firstSlash !== -1 && lastSlash > firstSlash
-        && token.slice(firstSlash + 1, lastSlash).includes('@'))
+      || (firstSlashAbs !== -1 && lastSlashAbs > firstSlashAbs
+        && firstPosAtLeast(idx.at, firstSlashAbs + 1) < lastSlashAbs)
       || (extendedDelim !== -1 && extendedDelim > firstAt
         && !(queryIdx !== -1 && queryIdx < extendedDelim)
-        && token.slice(extendedDelim + 1).includes('@')));
+        && firstPosAtLeast(idx.at, e + extendedDelim + 1) < ce));
   return {
-    firstSlash, firstAt, authority, hostPort, credential,
+    firstSlash, firstAt, hostPort, credential,
     queryIdx, invalid,
   };
+}
+function analyzeRtmpToken(token, extendedDelim) {
+  const a = analyzeRtmpRange(
+    token, 0, token.length, extendedDelim, null);
+  a.authority = a.firstSlash === -1
+    ? token : token.slice(0, a.firstSlash);
+  return a;
 }
 
 // Could a following delimiter+chunk still be password/query
@@ -291,9 +579,11 @@ function rtmpShouldExtendAnalysis(a) {
   if (a.firstSlash === -1) return true;
   return a.queryIdx !== -1;
 }
-function rtmpShouldExtend(token, extendedDelim) {
-  return rtmpShouldExtendAnalysis(
-    analyzeRtmpToken(token, extendedDelim));
+function makeScanCtx() {
+  return {
+    failFrom: [Infinity, Infinity], failUntil: [0, 0],
+    extMemo: new Map(),
+  };
 }
 
 // Look ahead from a delimiter run for a chunk carrying '@'.
@@ -304,18 +594,30 @@ function rtmpShouldExtend(token, extendedDelim) {
 // carrying the '@' delimiter is proven, a new scheme chunk
 // starts, or the text ends. Returns the end offset to
 // consume, or -1. Linear: each chunk is examined once per
-// scan, successful extensions partition the text, and a
-// failed scan records its horizon in ctx (keyed by whether
-// an '@'-starting chunk would have counted) so a later
-// token starting inside the proven no-'@' region fails
-// fast instead of rescanning the tail — many glued
-// incomplete tokens over a long prose tail stay linear,
-// not quadratic.
-function rtmpExtensionEnd(text, pos, allowAtStart, ctx) {
+// scan, successful extensions partition the text, a failed
+// scan records its horizon in ctx (keyed by whether an
+// '@'-starting chunk would have counted), and every
+// visited fragment position is memoised in ctx so a later
+// composite token whose extension crosses the same
+// fragments (round 33 writer holdback evaluates every
+// candidate) reuses the result instead of rescanning.
+function rtmpExtensionEnd(text, pos, allowAtStart, ctx, index) {
   const slot = allowAtStart ? 1 : 0;
+  const memoKey = (p) => p * 2 + slot;
+  if (ctx && ctx.extMemo.has(memoKey(pos))) {
+    return ctx.extMemo.get(memoKey(pos));
+  }
   if (ctx && pos >= ctx.failFrom[slot] && pos < ctx.failUntil[slot]) {
     return -1;
   }
+  const visited = [];
+  const finish = (result) => {
+    if (ctx) {
+      for (const p of visited) ctx.extMemo.set(memoKey(p), result);
+      ctx.extMemo.set(memoKey(pos), result);
+    }
+    return result;
+  };
   const fail = (horizon, atStartOnly) => {
     if (ctx) {
       const slots = atStartOnly ? [slot] : [0, 1];
@@ -326,14 +628,20 @@ function rtmpExtensionEnd(text, pos, allowAtStart, ctx) {
         }
       }
     }
-    return -1;
+    return finish(-1);
   };
   let p = pos;
   for (;;) {
+    if (ctx && p !== pos && ctx.extMemo.has(memoKey(p))) {
+      return finish(ctx.extMemo.get(memoKey(p)));
+    }
+    visited.push(p);
     const dEnd = rtmpDelimEnd(text, p);
     if (dEnd === p) return fail(p, false);
     if (dEnd >= text.length) return fail(text.length, false);
-    const cEnd = rtmpChunkEnd(text, dEnd);
+    const cEnd = index
+      ? Math.min(firstPosAtLeast(index.delim, dEnd), text.length)
+      : rtmpChunkEnd(text, dEnd);
     const chunk = text.slice(dEnd, cEnd);
     if (/^rtmps?:\/\//i.test(chunk)) return fail(dEnd, false);
     const at = chunk.indexOf('@');
@@ -344,7 +652,7 @@ function rtmpExtensionEnd(text, pos, allowAtStart, ctx) {
       // already credential/query-bearing (pa'@host); a healthy
       // host followed by '@mention' is not userinfo.
       if (at === 0 && !allowAtStart) return fail(dEnd, true);
-      return cEnd;
+      return finish(cEnd);
     }
     p = cEnd;
     if (p >= text.length) return fail(text.length, false);
@@ -353,9 +661,10 @@ function rtmpExtensionEnd(text, pos, allowAtStart, ctx) {
 
 // Scan one RTMP token starting at schemeStart. Returns the
 // consumed end (including extensions / a blanked fragment
-// chunk), the token text after the scheme, and where the
+// chunk), the token range after the scheme, and where the
 // first extension delimiter sits inside it.
-function scanRtmpToken(text, schemeStart, schemeEnd, ctx) {
+function scanRtmpToken(text, schemeStart, schemeEnd, ctx, index) {
+  const idx = index || buildRtmpIndex(text);
   // A second scheme glued on after a complete first URL
   // (host/live/key,rtmp://user:pass@host2/live, and equally
   // with ; | ) ] } ( [ { = : . / or no separator at all) is
@@ -365,22 +674,18 @@ function scanRtmpToken(text, schemeStart, schemeEnd, ctx) {
   // and the authority is healthy or its '@' delimiter sits
   // inside the authority.
   // Linear even with many URLs glued into one non-space run:
-  // the chunk end is only scanned when no embedded scheme
-  // splits the token first (scanning the whole run per glued
-  // token would be quadratic), the authority slice is bounded
-  // by the first slash, and the delimiter check over the
-  // prefix partitions the run between successive tokens.
-  const firstSlash = text.indexOf('/', schemeEnd);
-  if (firstSlash !== -1) {
-    const authority = text.slice(schemeEnd, firstSlash);
-    const hostPort = /^\[[^\]]*\](:\d*)?$/.test(authority)
-      || /^[^:@]+:\d*$/.test(authority);
-    const credential = authority.includes('@')
-      || (authority.includes(':') && !hostPort);
-    if (!credential || authority.includes('@')) {
-      const embedded = /rtmps?:\/\//gi;
-      embedded.lastIndex = schemeEnd;
-      const m = embedded.exec(text);
+  // every lookup is a position-index binary search, never a
+  // rescan of the run per glued token.
+  const firstSlash = firstPosAtLeast(idx.slash, schemeEnd);
+  if (firstSlash < text.length) {
+    const at = firstPosAtLeast(idx.at, schemeEnd);
+    const colon = firstPosAtLeast(idx.colon, schemeEnd);
+    const hostPort = hostPortRange(
+      text, schemeEnd, firstSlash, colon, idx);
+    const credential = at < firstSlash
+      || (colon < firstSlash && !hostPort);
+    if (!credential || at < firstSlash) {
+      const mIndex = firstPosAtLeast(idx.exactStarts, schemeEnd);
       // Round 32: the embedded scheme may also sit in
       // authority position, before the first path slash
       // (rtmp://rtmp://user:pass@host2/live, xrtmp/)rtmp
@@ -394,32 +699,30 @@ function scanRtmpToken(text, schemeStart, schemeEnd, ctx) {
       // it (query/fragment content, blanked whole as
       // before). A username-only prefix (user@rtmp://
       // pass@host) splits safely: both sides redact.
-      const prefix = m ? text.slice(schemeEnd, m.index) : '';
-      const atInPrefix = prefix.indexOf('@');
-      const passwordPrefix = atInPrefix !== -1
-        && prefix.slice(0, atInPrefix).includes(':');
-      const inAuthority = m && m.index < firstSlash
-        && !/[?#]/.test(prefix) && !passwordPrefix;
-      if (m && m.index >= schemeEnd
-        && (firstSlash < m.index || inAuthority)) {
-        let glued = true;
-        for (let k = schemeEnd; k < m.index; k++) {
-          if (isRtmpDelim(text[k])) { glued = false; break; }
-        }
+      const atInPrefix = firstPosAtLeast(idx.at, schemeEnd);
+      const passwordPrefix = atInPrefix < mIndex
+        && firstPosAtLeast(idx.colon, schemeEnd) < atInPrefix;
+      const inAuthority = mIndex < firstSlash
+        && firstPosAtLeast(idx.query, schemeEnd) >= mIndex
+        && !passwordPrefix;
+      if (mIndex < text.length
+        && (firstSlash < mIndex || inAuthority)) {
+        const glued = firstPosAtLeast(idx.delim, schemeEnd)
+          >= mIndex;
         if (glued) {
           return {
-            end: m.index,
-            token: text.slice(schemeEnd, m.index),
-            extendedDelim: -1,
+            end: mIndex, tokenStart: schemeEnd,
+            tokenEnd: mIndex, extendedDelim: -1,
           };
         }
       }
     }
   }
-  let pos = rtmpChunkEnd(text, schemeEnd);
+  let pos = Math.min(
+    firstPosAtLeast(idx.delim, schemeEnd), text.length);
   let extendedDelim = -1;
   if (pos < text.length && isRtmpDelim(text[pos])) {
-    const a0 = analyzeRtmpToken(text.slice(schemeEnd, pos), -1);
+    const a0 = analyzeRtmpRange(text, schemeEnd, pos, -1, idx);
     if (rtmpShouldExtendAnalysis(a0)) {
       // '@' starting a fragment chunk counts only for an
       // already credential/query-bearing token. After the
@@ -430,7 +733,8 @@ function scanRtmpToken(text, schemeStart, schemeEnd, ctx) {
       let allowAtStart = a0.credential || a0.queryIdx !== -1
         || a0.invalid;
       while (pos < text.length && isRtmpDelim(text[pos])) {
-        const extEnd = rtmpExtensionEnd(text, pos, allowAtStart, ctx);
+        const extEnd = rtmpExtensionEnd(
+          text, pos, allowAtStart, ctx, idx);
         if (extEnd === -1) break;
         if (extendedDelim === -1) extendedDelim = pos - schemeEnd;
         pos = extEnd;
@@ -448,25 +752,25 @@ function scanRtmpToken(text, schemeStart, schemeEnd, ctx) {
   if (pos < text.length && isRtmpDelim(text[pos])
     && rtmpDelimEnd(text, pos) === pos + 1
     && !/\s/.test(text[pos])) {
-    const token = text.slice(schemeEnd, pos);
-    const a = analyzeRtmpToken(token, extendedDelim);
+    const a = analyzeRtmpRange(
+      text, schemeEnd, pos, extendedDelim, idx);
     const fragmentBearing = (a.credential && a.firstAt === -1)
       || a.queryIdx !== -1;
     if (fragmentBearing) {
-      const cEnd = rtmpChunkEnd(text, pos + 1);
-      const chunk = text.slice(pos + 1, cEnd);
-      if (chunk && !/^rtmps?:\/\//i.test(chunk)) pos = cEnd;
+      const cEnd = Math.min(
+        firstPosAtLeast(idx.delim, pos + 1), text.length);
+      if (cEnd > pos + 1
+        && !/^rtmps?:\/\//i.test(text.slice(pos + 1, pos + 9))) {
+        pos = cEnd;
+      }
     }
   }
   return {
-    end: pos,
-    token: text.slice(schemeEnd, tokenEnd),
-    extendedDelim,
+    end: pos, tokenStart: schemeEnd, tokenEnd, extendedDelim,
   };
 }
-
 function blankRtmpQuery(s) {
-  const q = s.search(/[?#]/);
+  const q = findRtmpQueryStart(s, 0);
   if (q === -1) return s;
   // Trailing sentence punctuation is prose, not query value.
   // Manual backward scan: a $-anchored regex over a long
@@ -524,25 +828,27 @@ function redactRtmpCredentials(text) {
   const s = String(text === undefined || text === null ? '' : text);
   let out = '';
   let i = 0;
-  const ctx = {
-    failFrom: [Infinity, Infinity], failUntil: [0, 0],
-  };
+  const ctx = makeScanCtx();
+  const index = buildRtmpIndex(s);
   RTMP_SCHEME_RE.lastIndex = 0;
   let m;
   while ((m = RTMP_SCHEME_RE.exec(s)) !== null) {
     if (m.index < i) continue;
     const schemeEnd = m.index + m[0].length;
-    const scan = scanRtmpToken(s, m.index, schemeEnd, ctx);
+    const scan = scanRtmpToken(s, m.index, schemeEnd, ctx, index);
     out += s.slice(i, m.index)
-      + redactRtmpToken(m[0], scan.token, scan.extendedDelim);
+      + redactRtmpToken(m[0],
+        s.slice(scan.tokenStart, scan.tokenEnd),
+        scan.extendedDelim);
     i = scan.end;
     RTMP_SCHEME_RE.lastIndex = i;
   }
   out += s.slice(i);
-  // Round 32: scheme-like forms the syntactic pass cannot
-  // see (rtmp%3A%2F%2Fuser:pass@host, rtmp：／／...,
-  // rtmp:\\..., rtmp\t://..., rtmp:/, rtmp//, rtmp///,
-  // rtmp:) still display the credential as path/prose
+  // Round 32/33: scheme-like forms the syntactic pass
+  // cannot see (percent/entity/double-percent/fullwidth/
+  // backslash/interleaved/slash variants, see the grammar
+  // table at the top) still display the credential as
+  // path/prose
   // text. Redact a credential/query-bearing token after
   // such a form; a healthy token (host rtmp, rtmp:1935,
   // prose rtmp: guide) is preserved byte-exact. Exact
@@ -550,16 +856,17 @@ function redactRtmpCredentials(text) {
   const re = rtmpSchemeLikeRe();
   let result = '';
   let cursor = 0;
-  const ctx2 = {
-    failFrom: [Infinity, Infinity], failUntil: [0, 0],
-  };
+  const ctx2 = makeScanCtx();
+  const index2 = buildRtmpIndex(out);
   while ((m = re.exec(out)) !== null) {
     if (m.index < cursor || isExactRtmpScheme(m[0])) continue;
     const schemeEnd = m.index + m[0].length;
-    if (!schemeLikeTokenBearing(out, schemeEnd, m[0])) continue;
-    const scan = scanRtmpToken(out, m.index, schemeEnd, ctx2);
+    if (!schemeLikeTokenBearing(out, schemeEnd, m[0], true, index2)) continue;
+    const scan = scanRtmpToken(out, m.index, schemeEnd, ctx2, index2);
     result += out.slice(cursor, m.index)
-      + redactRtmpToken(m[0], scan.token, scan.extendedDelim);
+      + redactRtmpToken(m[0],
+        out.slice(scan.tokenStart, scan.tokenEnd),
+        scan.extendedDelim);
     cursor = scan.end;
     re.lastIndex = cursor;
   }
@@ -591,35 +898,162 @@ function redactEmbeddedRtmpSchemes(s) {
 // continuation in the next chunk, whatever delimiter the
 // split falls on (quote, space, control, backslash, query,
 // fragment, slash, '@'). A complete healthy/valid token
-// followed by a delimiter is safe to emit. Bounded by cap:
-// a longer token is emitted redacted as-is rather than
-// buffering unboundedly.
+// followed by a delimiter is safe to emit. Bounded by cap
+// (16K in the writer): a longer token/partial is emitted
+// redacted as-is rather than buffering unboundedly — the
+// accepted cap sisa, snapshot included.
 // Round 31 minor: a partial scheme at the end of a chunk
 // was only held when the character before it was in a narrow
-// set (start, whitespace, quote, <>, `, ([{, ,;|=), so a
-// second scheme glued on with ) ] } & + ~ * ! \ : . / a
-// control character, or a plain letter (xRTM) was emitted
-// and the next chunk (P://user:pass@host) leaked the
-// password intact through the writer. Now the partial
-// scheme suffix is held whatever precedes it: the longest
-// proper prefix of rtmp:// / rtmps:// (any case, incl. the
-// colon and first slash) ending the text is held, at most
-// 7 chars, so prose is never held beyond that ('for' holds
-// its 'r', a trailing 'rtm' word is over-held until the
-// next chunk or end-of-stream flush — safe). Only the last
-// 7 chars are examined, so the check is O(1) on any prose
-// length. The partial suffix is held even when the token
-// hold exceeds the cap: emitting an over-cap token redacted
-// as-is must not also emit the partial scheme that would
-// let the next chunk's credential through unrecognised.
-function rtmpTokenHoldLength(s, schemeStart, schemeEnd, limit) {
-  const scan = scanRtmpToken(s, schemeStart, schemeEnd, {
-    failFrom: [Infinity, Infinity], failUntil: [0, 0],
-  });
+// set, so a second scheme glued on with ) ] } & + ~ * ! \ :
+// . / a control character, or a plain letter (xRTM) was
+// emitted and the next chunk leaked the password. The
+// partial scheme suffix is held whatever precedes it.
+// Round 33: the old partial regex only looked at the last
+// 64 chars, so a long interleave run (r + 100 tabs, rtmp +
+// 100 tabs + %3, tabs between every letter) fell out of the
+// window and the password leaked whole. The partial suffix
+// is now recognised by a table-driven scanner over the
+// last cap chars: the longest suffix that is a prefix of
+// the scheme-like grammar (letters / colon / separators in
+// any encoding, interleave runs of any length, partial
+// percent/entity units at the very end). Linear: candidate
+// starts are r/%/& positions in the window, each parse
+// consumes its interleave/separator runs once and fails
+// fast on a slot mismatch, and runs are not rescanned by
+// earlier candidates (they fail on the slot before the
+// run). The partial suffix is held even when a token hold
+// exceeds the cap, so emitting an over-cap token redacted
+// as-is cannot also emit the partial scheme that would let
+// the next chunk's credential through unrecognised.
+const RTMP_INTERLEAVE_UNIT_RE =
+  new RegExp('^(?:' + RTMP_INTERLEAVE_UNIT_SOURCE + ')', 'i');
+const RTMP_INTERLEAVE_CHAR_RE =
+  /[\s\u0000-\u001f\u007f-\u009f\u200b-\u200d\u2060]/;
+const RTMP_INTERLEAVE_TEMPLATES = (() => {
+  const out = [];
+  const codes = [];
+  for (let c = 0; c <= 32; c++) codes.push(c);
+  for (let c = 127; c <= 159; c++) codes.push(c);
+  for (const c of codes) {
+    const hex = c.toString(16).padStart(2, '0');
+    out.push('%' + hex, '%25' + hex,
+      '&#' + c + ';', '&#x' + c.toString(16) + ';');
+  }
+  out.push(
+    '%e2%80%8b', '%e2%80%8c', '%e2%80%8d', '%e2%81%a0',
+    '%ef%bb%bf', '%c2%a0', '%e1%9a%80', '%e2%80%a8',
+    '%e2%80%a9', '%e2%80%af', '%e2%81%9f', '%e3%80%80',
+    '&Tab;', '&NewLine;', '&nbsp;', '&ensp;', '&emsp;',
+    '&thinsp;', '&zwnj;', '&zwj;');
+  for (let c = 0x80; c <= 0x8a; c++) {
+    out.push('%e2%80%' + c.toString(16));
+  }
+  return out.map((t) => t.toLowerCase());
+})();
+// Remaining text s[pos..] is a proper prefix of an
+// interleave unit (split inside %20 / &#32; / &Tab;)?
+function partialInterleaveToEnd(s, pos) {
+  const rem = s.length - pos;
+  if (rem <= 0 || rem >= 10) return false;
+  const tail = s.slice(pos).toLowerCase();
+  return RTMP_INTERLEAVE_TEMPLATES.some(
+    (t) => t.length > rem && t.startsWith(tail));
+}
+function consumeInterleave(s, pos) {
+  let p = pos;
+  while (p < s.length) {
+    if (RTMP_INTERLEAVE_CHAR_RE.test(s[p])) { p++; continue; }
+    if (s[p] !== '%' && s[p] !== '&') break;
+    const m = RTMP_INTERLEAVE_UNIT_RE.exec(s.slice(p, p + 16));
+    if (!m) break;
+    p += m[0].length;
+  }
+  return p;
+}
+// Match one grammar slot at pos: full alternative length,
+// 'partial' when the text ends inside an alternative, or
+// null on mismatch.
+function matchSchemeSlot(s, pos, alts) {
+  for (const alt of alts) {
+    if (pos + alt.length <= s.length
+      && s.slice(pos, pos + alt.length).toLowerCase()
+        === alt.toLowerCase()) {
+      return alt.length;
+    }
+  }
+  const rem = s.length - pos;
+  if (rem > 0 && rem < 13) {
+    const tail = s.slice(pos).toLowerCase();
+    if (alts.some((alt) => alt.length > rem
+      && alt.toLowerCase().startsWith(tail))) {
+      return 'partial';
+    }
+  }
+  return null;
+}
+function parseSchemeSepLoop(s, pos) {
+  let p = pos;
+  for (;;) {
+    p = consumeInterleave(s, p);
+    if (p >= s.length || partialInterleaveToEnd(s, p)) return true;
+    const sep = matchSchemeSlot(s, p, RTMP_SEPARATOR_ALTS);
+    if (sep === 'partial') return true;
+    if (sep === null) return false;
+    p += sep;
+  }
+}
+function parseSchemeSepPart(s, pos) {
+  const colon = matchSchemeSlot(s, pos, RTMP_COLON_ALTS);
+  if (colon === 'partial') return true;
+  if (colon !== null) return parseSchemeSepLoop(s, pos + colon);
+  const sep = matchSchemeSlot(s, pos, RTMP_SEPARATOR_ALTS);
+  if (sep === 'partial') return true;
+  if (sep !== null) return parseSchemeSepLoop(s, pos + sep);
+  return false;
+}
+// Is s[start..] a prefix of the scheme-like grammar
+// (possibly a complete scheme + trailing interleave)?
+function isSchemeLikePrefix(s, start) {
+  let pos = start;
+  for (const letter of ['r', 't', 'm', 'p']) {
+    const m = matchSchemeSlot(s, pos, RTMP_LETTER_ALTS[letter]);
+    if (m === 'partial') return true;
+    if (m === null) return false;
+    pos = consumeInterleave(s, pos + m);
+    if (pos >= s.length || partialInterleaveToEnd(s, pos)) {
+      return true;
+    }
+  }
+  const sAlt = matchSchemeSlot(s, pos, RTMP_LETTER_ALTS.s);
+  if (sAlt === 'partial') return true;
+  if (sAlt !== null) {
+    pos = consumeInterleave(s, pos + sAlt);
+    if (pos >= s.length || partialInterleaveToEnd(s, pos)) {
+      return true;
+    }
+    return parseSchemeSepPart(s, pos);
+  }
+  return parseSchemeSepPart(s, pos);
+}
+function partialSchemeLikeSuffixLength(s, cap) {
+  const from = Math.max(0, s.length - cap);
+  for (let i = from; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === 'r' || ch === 'R' || ch === '\uFF52'
+      || ch === '\uFF32' || ch === '%' || ch === '&') {
+      if (isSchemeLikePrefix(s, i)) return s.length - i;
+    }
+  }
+  return 0;
+}
+
+function rtmpTokenHoldLength(s, schemeStart, schemeEnd, limit, ctx, index) {
+  const scan = scanRtmpToken(s, schemeStart, schemeEnd, ctx, index);
   let holdFrom = -1;
   if (scan.end >= s.length) {
     holdFrom = schemeStart;
-  } else if (rtmpShouldExtend(scan.token, scan.extendedDelim)) {
+  } else if (rtmpShouldExtendAnalysis(analyzeRtmpRange(
+    s, schemeEnd, scan.tokenEnd, scan.extendedDelim, index))) {
     // Delimiter run to the end, or delimiter+fragment
     // chunks reaching the end however many fragments
     // there are (round 30: no 4-chunk cap, a many-word
@@ -635,7 +1069,8 @@ function rtmpTokenHoldLength(s, schemeStart, schemeEnd, limit) {
         const dEnd = rtmpDelimEnd(s, p);
         if (dEnd === p) { incomplete = false; break; }
         if (dEnd >= s.length) break;
-        const cEnd = rtmpChunkEnd(s, dEnd);
+        const cEnd = Math.min(
+          firstPosAtLeast(index.delim, dEnd), s.length);
         const chunk = s.slice(dEnd, cEnd);
         if (!chunk || chunk.includes('@')
           || /^rtmps?:\/\//i.test(chunk)) {
@@ -654,67 +1089,46 @@ function rtmpTokenHoldLength(s, schemeStart, schemeEnd, limit) {
 function rtmpHoldbackLength(text, cap) {
   const limit = cap || 16384;
   const s = String(text || '');
-  const partial = /(rtmps:\/|rtmp:\/|rtmps:|rtmp:|rtmps|rtmp|rtm|rt|r)$/i
-    .exec(s.slice(-7));
-  let hold = partial ? partial[1].length : 0;
-  // Round 32: a partial scheme-LIKE suffix is held too
-  // (rtmp%, rtmp%3, rtmp%3a%2, rtmp:, rtmp/, rtmp：／,
-  // rtmp%ef%bc%9, tab/fullwidth-letter prefixes), bounded
-  // to the last 64 chars, and even past the token cap, so
-  // a split pseudo scheme cannot emit its first half and
-  // leak the credential in the next chunk.
-  const encPartial = (last) => '%(?:e(?:f(?:%(?:b(?:c(?:%(?:'
-    + last + ')?)?)?)?)?)?)?';
-  const colonPartial = '(?:[:\uFF1A]|%3[aA]?|' + encPartial('9[aA]?')
-    + '|%)';
-  const slashPartial = '(?:[/\\\\\uFF0F]|%2[fF]?|'
-    + encPartial('8[fF]?') + '|%)';
-  const encLetterPartial = '%(?:e(?:f(?:%(?:b(?:[cd]'
-    + '(?:%(?:[0-9a-f][0-9a-f]?)?)?)?)?)?)?)?';
-  const letterPartial = (cls) => '(?:[' + cls + ']|'
-    + encLetterPartial + ')';
-  const partialLike = new RegExp(
-    '(?:' + letterPartial('rR\uFF52\uFF32')
-    + '(?:[\\t\\r\\n]*' + letterPartial('tT\uFF54\uFF34')
-    + '(?:[\\t\\r\\n]*' + letterPartial('mM\uFF4D\uFF2D')
-    + '(?:[\\t\\r\\n]*' + letterPartial('pP\uFF50\uFF30')
-    + '(?:[\\t\\r\\n]*' + letterPartial('sS\uFF53\uFF33')
-    + ')?)?)?)?)[\\t\\r\\n]*'
-    + '(?:[\\t\\r\\n]*' + colonPartial
-    + '(?:[\\t\\r\\n]*' + slashPartial + ')*[\\t\\r\\n]*'
-    + '|(?:[\\t\\r\\n]*' + slashPartial + ')+[\\t\\r\\n]*)?$',
-    'i').exec(s.slice(-64));
-  if (partialLike) hold = Math.max(hold, partialLike[0].length);
-  RTMP_SCHEME_RE.lastIndex = 0;
+  let hold = partialSchemeLikeSuffixLength(s, limit);
+  // Round 33: EVERY scheme-like candidate token in the cap
+  // window is evaluated, earliest first, not only the last
+  // exact / last scheme-like one. A composite token (pseudo
+  // credential + a healthy rtmp/ fragment segment, then a
+  // continuation in the next chunk: user:live rtmp/live +
+  // ss@host) was split by holding only the last segment —
+  // the emitted prefix redacted the first fragment and the
+  // held segment recombined with the continuation into
+  // rtmp/livess@host, leaking the password. The earliest
+  // still-open token holds the whole composite; a complete
+  // healthy token before it is closed and emits exact. A
+  // syntactic form right after a path separator
+  // (host/rtmp/live) is a path segment, not a target,
+  // unless its token already bears a credential/query.
+  // Linear: one position index, one shared extension memo,
+  // candidates before the cap window cannot be held anyway.
+  const index = buildRtmpIndex(s);
+  const ctx = makeScanCtx();
+  const from = Math.max(0, s.length - limit);
+  const re = rtmpSchemeLikeRe();
   let m;
-  let last = null;
-  while ((m = RTMP_SCHEME_RE.exec(s)) !== null) last = m;
-  if (last) {
-    hold = Math.max(hold, rtmpTokenHoldLength(
-      s, last.index, last.index + last[0].length, limit));
-  }
-  // Round 32: an unterminated scheme-like token is held
-  // on the same terms as a real one. A syntactic form
-  // right after a path slash (host/rtmp/live done) is a
-  // path segment, not a target, unless its token already
-  // bears a credential/query.
-  const likeRe = rtmpSchemeLikeRe();
-  let lastLike = null;
-  while ((m = likeRe.exec(s)) !== null) {
-    if (!isExactRtmpScheme(m[0])) lastLike = m;
-  }
-  if (lastLike) {
-    const schemeEnd = lastLike.index + lastLike[0].length;
-    if (isNonSyntacticSchemeLike(lastLike[0])
-      || schemeLikeTokenBearing(s, schemeEnd, lastLike[0])
-      || s[lastLike.index - 1] !== '/') {
-      hold = Math.max(hold, rtmpTokenHoldLength(
-        s, lastLike.index, schemeEnd, limit));
+  while ((m = re.exec(s)) !== null) {
+    if (m.index < from) continue;
+    const schemeEnd = m.index + m[0].length;
+    if (!isExactRtmpScheme(m[0])
+      && !isNonSyntacticSchemeLike(m[0])
+      && prevIsSeparator(s, m.index)
+      && !schemeLikeTokenBearing(s, schemeEnd, m[0], true, index)) {
+      continue;
+    }
+    const tokenHold = rtmpTokenHoldLength(
+      s, m.index, schemeEnd, limit, ctx, index);
+    if (tokenHold > 0) {
+      hold = Math.max(hold, tokenHold);
+      break;
     }
   }
   return hold;
 }
-
 // Round 26/27: ONE canonical form for "same RTMP endpoint"
 // checks (stop-failed mark gate, scheduler busy gate,
 // schedule conflict check). The old norm only trimmed
@@ -888,7 +1302,7 @@ function canonicalRtmpUrl(rtmpUrl) {
   // of the match is only skipped over, never trusted.
   const rest = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*/.exec(raw);
   const tail = rest ? raw.slice(rest[0].length) : '';
-  const cut = tail.search(/[?#]/);
+  const cut = findRtmpQueryStart(tail, 0);
   const rawPath = cut === -1 ? tail : tail.slice(0, cut);
   const rawSuffix = cut === -1 ? '' : tail.slice(cut);
   const path = rawPath.replace(/\/+$/, '');
@@ -927,4 +1341,7 @@ module.exports = {
   canonicalRtmpUrl, sameRtmpTarget, rtmpHoldbackLength,
   rtmpSchemeLikeRe, RTMP_SCHEME_LIKE_SOURCE, isExactRtmpScheme,
   isNonSyntacticSchemeLike, schemeLikeTokenBearing,
+  RTMP_SEPARATOR_SOURCE, RTMP_SEPARATOR_ALTS, buildRtmpIndex,
+  findRtmpQueryStart,
+  partialSchemeLikeSuffixLength,
 };

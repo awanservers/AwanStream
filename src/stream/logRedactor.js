@@ -6,6 +6,8 @@ const {
   redactRtmpCredentials, rtmpHoldbackLength, rtmpSchemeLikeRe,
   RTMP_SCHEME_LIKE_SOURCE, isExactRtmpScheme,
   isNonSyntacticSchemeLike, schemeLikeTokenBearing,
+  RTMP_SEPARATOR_SOURCE, RTMP_SEPARATOR_ALTS, buildRtmpIndex,
+  findRtmpQueryStart,
 } = require('../rtmpUrl');
 
 function redact(text, secret) {
@@ -48,33 +50,53 @@ function redact(text, secret) {
 // punctuation/quote tail.
 const TARGET_BOUNDARY_RE = /[,;|()[\]{}:=&+~*!\\\u0000-\u001f\u007f-\u009f]/;
 const TARGET_SUFFIX_RE = /[,.;:!?\])}"'<>`\u0000-\u001f\u007f-\u009f]/;
-// Round 32: scheme-like targets (rtmp%3A%2F%2Fhost/live/key,
-// rtmp：／／..., rtmp:\\host\\live\\key, nested authority
-// rtmp://rtmp://***@host2/live/key) blank their key too;
-// path separators may be /, \\, ／, %2F or its encoded
-// fullwidth form. A healthy host named rtmp is not split
-// into a pseudo target (see redactRtmpTargets).
-const TARGET_SEP_RE = /(\/|\\|\uFF0F|%2[fF]|%ef%bc%8f)/i;
+// Round 32/33: scheme-like targets (rtmp%3A%2F%2Fhost/
+// live/key, %72tmp://..., rtmp＼＼host＼live＼key, nested
+// authority rtmp://rtmp://***@host2/live/key) blank their
+// key too; path separators may be any form in the shared
+// grammar table (/, \\, ／, ＼, %2F, %5C, entity, double-
+// percent, small-slash lookalikes, encoded fullwidth).
+// A healthy host named rtmp is not split into a pseudo
+// target (see redactRtmpTargets).
+const TARGET_SEP_GLOBAL_RE = new RegExp(
+  RTMP_SEPARATOR_SOURCE, 'gi');
+const TARGET_SEP_FIRST_CHARS = '/\\\uFF0F\uFF3C\u2215\u2044\u29F5%&';
+// Cached: compiling the 4K scheme grammar per target piece
+// dominated redactRtmpTargets on many-target logs.
+const TARGET_SCHEME_ANCHORED_RE = new RegExp(
+  '^(?:' + RTMP_SCHEME_LIKE_SOURCE + ')', 'i');
+const TARGET_SEP_SPLIT_RE = new RegExp(
+  '(' + RTMP_SEPARATOR_SOURCE + ')', 'gi');
 function targetSchemeEnd(piece) {
-  const m = new RegExp('^(?:' + RTMP_SCHEME_LIKE_SOURCE + ')', 'i')
-    .exec(piece);
+  const m = TARGET_SCHEME_ANCHORED_RE.exec(piece);
   return m ? m[0].length : piece.indexOf('://') + 3;
 }
 function targetSepLength(piece, i) {
-  const rest = piece.slice(i, i + 9);
-  const m = /^(?:\/|\\|\uFF0F|%2[fF]|%ef%bc%8f)/i.exec(rest);
-  return m ? m[0].length : 0;
+  if (!TARGET_SEP_FIRST_CHARS.includes(piece[i])) return 0;
+  for (const alt of RTMP_SEPARATOR_ALTS) {
+    if (piece.slice(i, i + alt.length).toLowerCase()
+      === alt.toLowerCase()) return alt.length;
+  }
+  return 0;
 }
+
+const targetQueryStart = findRtmpQueryStart;
 
 function blankTargetPiece(piece) {
   const schemeEnd = targetSchemeEnd(piece);
   // Suffix: markup delimiter run (>= 2 quote/angle/backtick)
-  // in the tail after the last slash (href="...oldkey">click),
-  // then trailing sentence punctuation / delimiters. A single
-  // quote inside the segment (old'frag@x) is not markup and
-  // stays in the segment that gets blanked.
+  // in the tail after the last separator, any encoding
+  // (href="...oldkey">click), then trailing sentence
+  // punctuation / delimiters. A single quote inside the
+  // segment (old'frag@x) is not markup and stays in the
+  // segment that gets blanked.
   let end = piece.length;
-  const tailStart = piece.lastIndexOf('/') + 1;
+  let tailStart = schemeEnd;
+  TARGET_SEP_GLOBAL_RE.lastIndex = schemeEnd;
+  let sepMatch;
+  while ((sepMatch = TARGET_SEP_GLOBAL_RE.exec(piece)) !== null) {
+    tailStart = sepMatch.index + sepMatch[0].length;
+  }
   for (let i = tailStart; i < end; i++) {
     if ("\"'<>`".includes(piece[i])) {
       let j = i + 1;
@@ -89,11 +111,10 @@ function blankTargetPiece(piece) {
   if (end <= schemeEnd) return piece;
   const core = piece.slice(0, end);
   const suffix = piece.slice(end);
-  const q = core.search(/[?#]/);
+  const q = targetQueryStart(core, schemeEnd);
   const main = q === -1 ? core : core.slice(0, q);
   const query = q === -1 ? '' : core.slice(q);
-  const parts = main.slice(schemeEnd).split(
-    new RegExp(TARGET_SEP_RE.source, 'gi'));
+  const parts = main.slice(schemeEnd).split(TARGET_SEP_SPLIT_RE);
   const segments = parts.filter((_, idx) => idx % 2 === 0);
   // authority/app only (or authority alone): no key segment.
   let last = segments.length - 1;
@@ -121,7 +142,7 @@ function blankTargetPiece(piece) {
 
 function redactTargetPiece(piece) {
   const schemeEnd = targetSchemeEnd(piece);
-  const q = piece.search(/[?#]/);
+  const q = targetQueryStart(piece, schemeEnd);
   const mainEnd = q === -1 ? piece.length : q;
   // First log-delimiter boundary at or after the key segment:
   // authority is segment 0, app 1, key 2+. A boundary inside
@@ -142,6 +163,17 @@ function redactTargetPiece(piece) {
       i += sepLen - 1;
       continue;
     }
+    if (ch === '&') {
+      // An HTML entity inside a segment is content, not a
+      // log delimiter (its ';' must not cut the key either).
+      const ent = /^&(?:#x?[0-9a-f]+|[a-z]+);/i
+        .exec(piece.slice(i, i + 12));
+      if (ent) {
+        segmentLen += ent[0].length;
+        i += ent[0].length - 1;
+        continue;
+      }
+    }
     if (TARGET_BOUNDARY_RE.test(ch)
       && (completedKey || (segment >= 2 && segmentLen > 0))) {
       return blankTargetPiece(piece.slice(0, i)) + piece.slice(i);
@@ -159,26 +191,38 @@ function redactRtmpTargets(text) {
     // Split at every embedded scheme: glued URLs each blank
     // their own key, delimiters between them are preserved
     // as the suffix/boundary of the preceding piece.
-    // Round 32: scheme-like embedded forms split too,
+    // Round 32/33: scheme-like embedded forms split too,
     // except a syntactic form right after the outer scheme
     // with a healthy token — that is a host named rtmp
     // (rtmp://rtmp/live/key), whose key the whole piece
-    // already blanks.
+    // already blanks. hasPath is tracked incrementally and
+    // bearing uses one position index, so many embedded
+    // matches in one glued run stay linear.
     const starts = [0];
+    const index = buildRtmpIndex(whole);
     const embedded = rtmpSchemeLikeRe();
+    let scannedUpTo = 0;
+    let hasPath = false;
     let m;
     while ((m = embedded.exec(whole)) !== null) {
-      if (m.index === 0) continue;
-      const pieceSoFar = whole.slice(starts[starts.length - 1],
-        m.index);
-      const hasPath = TARGET_SEP_RE.test(
-        pieceSoFar.slice(targetSchemeEnd(pieceSoFar)));
+      if (m.index === 0) {
+        scannedUpTo = m[0].length;
+        continue;
+      }
+      if (!hasPath) {
+        TARGET_SEP_GLOBAL_RE.lastIndex = scannedUpTo;
+        const sep = TARGET_SEP_GLOBAL_RE.exec(whole);
+        if (sep && sep.index < m.index) hasPath = true;
+      }
+      scannedUpTo = Math.max(scannedUpTo, m.index);
       if (isExactRtmpScheme(m[0])
         || isNonSyntacticSchemeLike(m[0])
         || schemeLikeTokenBearing(
-          whole, m.index + m[0].length, m[0])
+          whole, m.index + m[0].length, m[0], true, index)
         || hasPath) {
         starts.push(m.index);
+        scannedUpTo = m.index + m[0].length;
+        hasPath = false;
       }
     }
     let out = '';

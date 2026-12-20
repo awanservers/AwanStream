@@ -138,6 +138,9 @@ jobs:
       - name: Round 32 regression tests (embedded scheme in authority, scheme-like redaction)
         run: node scripts/test-round32-embedded-authority-scheme.js
 
+      - name: Round 33 regression tests (multiple embedded assert, writer composite holdback, long-tab partial, encoding separators)
+        run: node scripts/test-round33-multiple-embedded-composite.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 
