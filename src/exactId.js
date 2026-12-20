@@ -36,8 +36,23 @@ function isSafeId(value) {
 // never a BigInt that JSON.stringify would choke on).
 function displayId(value) {
   const id = parseExactId(value);
-  if (id === null) return value;
-  return id >= MIN_SAFE && id <= MAX_SAFE ? Number(id) : id.toString();
+  if (id !== null) {
+    return id >= MIN_SAFE && id <= MAX_SAFE ? Number(id) : id.toString();
+  }
+  // Round 20 minor 8: a garbage BLOB id used to pass through as
+  // a Buffer, which JSON renders as {type:'Buffer',data:[...]}
+  // — raw bytes in API responses/logs. Show a safe, precise
+  // placeholder instead; other garbage keeps its shape but
+  // bounded, and null stays null.
+  if (value === null || value === undefined) return value;
+  if (Buffer.isBuffer(value)) return '<blob ' + value.length + ' byte>';
+  if (typeof value === 'string') {
+    return value.length > 64 ? value.slice(0, 64) + '…' : value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  return '<' + typeof value + '>';
 }
 
 // Normalize a safeIntegers row for callers: BigInt fields that

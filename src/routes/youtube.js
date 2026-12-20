@@ -23,6 +23,9 @@ const router = express.Router();
 // Path ids digit-only: /youtube/validate/1e3 must not target
 // account 1000 (jobId stays a string id, unguarded).
 guardNumericParams(router, ['id', 'videoId', 'uploadId'], {
+  // Handlers below bind ids exactly (BigInt/string), so an
+  // int64 decimal-string id is canonical, never rounded.
+  exact: ['id', 'videoId', 'uploadId'],
   back: (req) => (req.path.includes('/upload') ? '/videos' : '/youtube'),
   label: (name) => (name === 'videoId' ? 'Video'
     : name === 'uploadId' ? 'Upload' : 'Channel YouTube'),
@@ -41,7 +44,13 @@ router.get('/', asyncHandler(async (req, res) => {
   const accounts = youtubeManager.getAccounts();
   let templates = [];
   try {
-    templates = db.prepare('SELECT * FROM youtube_templates ORDER BY id DESC').all();
+    const { displayId, normalizeRow } = require('../exactId');
+    templates = db.prepare('SELECT * FROM youtube_templates ORDER BY id DESC')
+      .safeIntegers(true).all().map((t) => {
+        normalizeRow(t);
+        t.id = displayId(t.id);
+        return t;
+      });
   } catch (_) {
     templates = [];
   }
@@ -127,7 +136,7 @@ router.post('/validate/:id', async (req, res) => {
   }
   audit(req, 'youtube.validate', 'id=' + req.params.id);
   try {
-    const v = await youtubeManager.validateAccount(Number(req.params.id));
+    const v = await youtubeManager.validateAccount(req.params.id);
     if (v.ok) {
       return res.redirect('/youtube?notice=' + encodeURIComponent('Channel terverifikasi terhubung'));
     }
@@ -145,18 +154,18 @@ router.post('/disconnect/:id?', async (req, res) => {
   // be ignored while the disconnect reported success. A ghost id
   // that matches the path stays idempotent ("Sudah terputus").
   if (req.body && req.body.id !== undefined && req.body.id !== '') {
-    const parsed = parseOptionalId(req.body.id);
+    const parsed = parseOptionalId(req.body.id, { exact: true });
     if (parsed.error || !parsed.id) {
       return res.redirect('/youtube?error=' + encodeURIComponent(
         'Channel YouTube tidak valid: harus berupa id angka'));
     }
-    if (targetId && Number(targetId) !== parsed.id) {
+    if (targetId && String(targetId) !== String(parsed.id)) {
       return res.redirect('/youtube?error=' + encodeURIComponent(
         'Channel YouTube tidak cocok antara alamat dan form. Tidak ada yang diputuskan.'));
     }
     targetId = parsed.id;
   }
-  const posted = validatePostedFields(db, req.body || {}, { req, skip: ['id'], allowGhostId: true });
+  const posted = validatePostedFields(db, req.body || {}, { req, skip: ['id'], allowGhostId: true, exactIdFields: ['account_id', 'template_id'] });
   if (posted.error) {
     return res.redirect('/youtube?error=' + encodeURIComponent(posted.error));
   }
@@ -222,7 +231,19 @@ router.post('/templates/:id/delete', (req, res) => {
     return res.redirect('/youtube?error=' + encodeURIComponent(postedTplDel.error));
   }
   try {
-    const deleted = db.prepare('DELETE FROM youtube_templates WHERE id=?').run(req.params.id);
+    const tplCount = db.prepare(
+      'SELECT COUNT(*) AS c FROM youtube_templates WHERE id IS CAST(? AS INTEGER)')
+      .get(req.params.id).c;
+    if (tplCount > 1) {
+      console.error('[youtube] Hapus template ditolak: id '
+        + req.params.id + ' cocok dengan ' + tplCount
+        + ' baris youtube_templates; perbaiki id duplikat itu manual.');
+      return res.redirect('/youtube?error=' + encodeURIComponent(
+        'Template ambigu (id duplikat). Perbaiki data template manual.'));
+    }
+    const deleted = db.prepare(
+      'DELETE FROM youtube_templates WHERE id IS CAST(? AS INTEGER)')
+      .run(req.params.id);
     if (deleted.changes === 0) {
       return res.redirect('/youtube?error=' + encodeURIComponent('Template tidak ditemukan'));
     }
@@ -235,16 +256,18 @@ router.post('/templates/:id/delete', (req, res) => {
 // -- Upload routes --------------------------------------------------------
 
 router.post('/upload/:videoId', parseFieldsIfMultipart, async (req, res) => {
-  const videoId = Number(req.params.videoId);
+  const videoId = req.params.videoId;
   const body = req.body || {};
   audit(req, 'youtube.upload', 'videoId=' + videoId + ' accountId=' + (body.account_id || '-'));
   const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json');
   try {
-    const postedUpload = validatePostedFields(db, body, { req });
+    const postedUpload = validatePostedFields(db, body,
+      { req, exactIdFields: ['account_id', 'template_id'],
+        exactBareId: true });
     if (postedUpload.error) throw new Error(postedUpload.error);
     for (const field of ['account_id', 'template_id']) {
       if (body[field] !== undefined && body[field] !== ''
-          && parseOptionalId(body[field]).error) {
+          && parseOptionalId(body[field], { exact: true }).error) {
         throw new Error('Pilihan channel/template tidak valid: harus berupa id angka');
       }
     }
@@ -307,7 +330,7 @@ router.post('/uploads/:uploadId/resume', async (req, res) => {
   audit(req, 'youtube.resume', 'uploadId=' + req.params.uploadId);
   try {
     // resume() re-validates the target account before continuing.
-    const result = await youtubeUploader.resume(Number(req.params.uploadId));
+    const result = await youtubeUploader.resume(req.params.uploadId);
     if (wantsJson) return res.json({ ok: true, jobId: result.jobId, uploadId: result.uploadId });
     res.redirect('/videos?notice=' + encodeURIComponent('Upload YouTube dilanjutkan dari sesi sebelumnya'));
   } catch (e) {

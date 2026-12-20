@@ -43,15 +43,28 @@ function toIntOrNull(v) {
  * and objects (`field[x]=1`) are all errors, never "first one wins".
  * Returns { id } on success (id may be null) or { error: true }.
  */
-function parseOptionalId(v) {
+function parseOptionalId(v, opts) {
   if (v === undefined || v === null) return { id: null };
   if (typeof v === 'number') {
+    // A JSON number above MAX_SAFE already lost precision on
+    // the wire; only a decimal string can name an int64 id.
     return Number.isSafeInteger(v) && v > 0 ? { id: v } : { error: true };
   }
   if (typeof v !== 'string') return { error: true };
   const s = v.trim();
   if (s === '') return { id: null };
   if (!/^\d+$/.test(s)) return { error: true };
+  // Round 20 minor 2: exact callers (YouTube resume/validate/
+  // disconnect/upload) accept a decimal-string int64 and get
+  // it back as a canonical string, never a rounded Number.
+  // Other callers keep the safe-integer contract their
+  // Number-keyed handlers rely on, and reject honestly.
+  if (opts && opts.exact) {
+    const exact = BigInt(s);
+    if (exact <= 0n) return { error: true };
+    return { id: exact <= BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number(exact) : exact.toString() };
+  }
   const n = Number(s);
   return Number.isSafeInteger(n) && n > 0 ? { id: n } : { error: true };
 }
@@ -137,6 +150,12 @@ function parseBooleanField(v) {
  */
 function parsePathId(v, opts) {
   if (typeof v !== 'string' || !/^\d+$/.test(v)) return null;
+  if (opts && opts.exact) {
+    const exact = BigInt(v);
+    if (exact === 0n) return opts.allowZero ? 0 : null;
+    return exact <= BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number(exact) : exact.toString();
+  }
   const n = Number(v);
   if (!Number.isSafeInteger(n)) return null;
   if (n === 0) return (opts && opts.allowZero) ? 0 : null;
@@ -175,6 +194,9 @@ function guardNumericParams(router, names, options) {
     router.param(name, (req, res, next, value) => {
       const id = parsePathId(value, {
         allowZero: !!(opts.allowZero && opts.allowZero.includes(name)),
+        // Exact names keep a decimal-string int64 canonical;
+        // only routes whose handlers bind ids exactly opt in.
+        exact: !!(opts.exact && opts.exact.includes(name)),
       });
       if (id !== null) {
         req.params[name] = String(id);

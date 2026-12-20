@@ -99,6 +99,9 @@ jobs:
       - name: Round 19 regression tests (identity alias shadowing, session expiry types, int64 resume, reprobe ids, collation forms, generated secret)
         run: node scripts/test-round19-identity-session-int64.js
 
+      - name: Round 20 regression tests (schedule time epochs, session NOCASE, duplicate ids, int64 routes)
+        run: node scripts/test-round20-schedule-session-duplicates.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

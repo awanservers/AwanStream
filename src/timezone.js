@@ -5,6 +5,7 @@
 // can never crash the scheduler tick or a request handler.
 
 const FALLBACK_TZ = 'Asia/Jakarta';
+const { parseScheduleTime } = require('./scheduleTime');
 const formatterCache = new Map();
 let warnedInvalidTz = null;
 
@@ -108,8 +109,12 @@ function parseLocalToUTC(localStr, tz) {
 // in the given IANA timezone.
 function formatUTCToLocalInput(utcStr, tz) {
   if (!utcStr) return '';
-  const d = new Date(utcStr);
-  if (Number.isNaN(d.getTime())) return '';
+  // Stored schedule-time semantics (round 20): space/no-zone is
+  // UTC, offsets honoured, impossible dates are blank — never
+  // server-local or normalised to another day.
+  const ms = parseScheduleTime(utcStr);
+  if (ms === null) return '';
+  const d = new Date(ms);
   const parts = partsFormatter(tz).formatToParts(d).reduce((acc, p) => {
     if (p.type !== 'literal') acc[p.type] = p.value;
     return acc;

@@ -48,6 +48,16 @@ const MIME_BY_EXT = {
 // jobId -> { jobState, abortController, logStream, sessionUri, accessToken, filePath }
 const jobs = new Map();
 
+// Round 20: duplicate-id lookups refuse + log once per state
+// (status lookups poll, so an unguarded log would spam).
+const loggedOnce = new Set();
+function logOnce(key, message) {
+  if (loggedOnce.has(key)) return;
+  if (loggedOnce.size > 10000) loggedOnce.clear();
+  loggedOnce.add(key);
+  console.error(message);
+}
+
 // Test seams: fake fetch (stub YouTube), tiny chunks, instant sleep,
 // failing log stream. Production defaults are the real thing.
 let deps = {};
@@ -352,9 +362,21 @@ function resolveOptions(video, opts) {
   let template = null;
   if (opts.templateId !== undefined && opts.templateId !== null && opts.templateId !== '') {
     const templateId = parseExactId(opts.templateId);
-    template = templateId === null ? null
-      : normalizeRow(db.prepare('SELECT * FROM youtube_templates WHERE id=?')
-        .safeIntegers(true).get(templateId));
+    const templateRows = templateId === null ? []
+      : db.prepare('SELECT * FROM youtube_templates WHERE id IS ?')
+        .safeIntegers(true).all(templateId).map(normalizeRow);
+    if (templateRows.length > 1) {
+      // Privacy/description must never come from whichever
+      // duplicate copy .get() returned first.
+      console.error('[youtubeUploader] Upload ditolak: template_id '
+        + templateId.toString() + ' cocok dengan '
+        + templateRows.length + ' baris youtube_templates; '
+        + 'perbaiki id duplikat itu manual agar privasi/deskripsi '
+        + 'template lain tidak terpakai.');
+      throw new Error('Template YouTube yang dipilih ambigu '
+        + '(id duplikat). Perbaiki data template manual.');
+    }
+    template = templateRows[0] || null;
     if (!template) throw new Error('Template YouTube yang dipilih tidak ditemukan.');
   }
   const pick = (explicit, fromTemplate, fallback) =>
@@ -397,7 +419,17 @@ function resolveOptions(video, opts) {
 function resolveAccount(opts) {
   if (opts.accountId !== undefined && opts.accountId !== null && opts.accountId !== '') {
     const acc = youtubeManager.getAccount(opts.accountId);
-    if (!acc) throw new Error('Channel YouTube yang dipilih tidak ditemukan.');
+    if (!acc) {
+      const exact = parseExactId(opts.accountId);
+      const n = exact === null ? 0 : Number(db.prepare(
+        'SELECT COUNT(*) AS c FROM youtube_accounts WHERE id IS ?')
+        .safeIntegers(true).get(exact).c);
+      if (n > 1) {
+        throw new Error('Channel YouTube yang dipilih ambigu '
+          + '(id duplikat). Perbaiki data koneksi manual.');
+      }
+      throw new Error('Channel YouTube yang dipilih tidak ditemukan.');
+    }
     if (!youtubeManager.isValidated(acc)) {
       throw new Error(
         'Channel "' + (acc.channel_title || acc.channel_id || acc.id) +
@@ -573,9 +605,22 @@ async function resumeRow(row, identity = null) {
     throw new Error('Upload ini sudah ' + row.status + ' dan tidak bisa dilanjutkan.');
   }
   const videoId = parseExactId(row.video_id);
-  const video = videoId === null ? null
-    : normalizeRow(db.prepare('SELECT * FROM videos WHERE id IS ?')
-      .safeIntegers(true).get(videoId));
+  const videoRows = videoId === null ? []
+    : db.prepare('SELECT * FROM videos WHERE id IS ?')
+      .safeIntegers(true).all(videoId).map(normalizeRow);
+  if (videoRows.length > 1) {
+    // The stored session belongs to one specific file; a
+    // duplicate video id must not resume with another copy's
+    // file (round 20).
+    console.error('[youtubeUploader] Resume upload id='
+      + formatIdForLog(row.id) + ' ditolak: video_id '
+      + videoId.toString() + ' cocok dengan ' + videoRows.length
+      + ' baris videos; sesi upload dipertahankan dan tidak ada '
+      + 'video lain yang diupload. Perbaiki id duplikat itu manual.');
+    throw new Error('Video upload ini ambigu (id duplikat). '
+      + 'Sesi upload dipertahankan.');
+  }
+  const video = videoRows[0] || null;
   if (!video) {
     console.error('[youtubeUploader] Resume upload id='
       + formatIdForLog(row.id) + ' gagal: video_id '
@@ -594,9 +639,9 @@ async function resumeRow(row, identity = null) {
   if (!account) {
     console.error('[youtubeUploader] Resume upload id='
       + formatIdForLog(row.id) + ' gagal: account_id '
-      + formatIdForLog(row.account_id) + ' bukan integer eksak '
-      + 'atau channel-nya sudah diputuskan; sesi upload '
-      + 'dipertahankan.');
+      + formatIdForLog(row.account_id) + ' bukan integer eksak, '
+      + 'ambigu (id duplikat), atau channel-nya sudah '
+      + 'diputuskan; sesi upload dipertahankan.');
     throw new Error('Channel tujuan upload ini sudah diputuskan; mulai upload baru.');
   }
   const sessionUri = decryptSecret(row.resumable_session_enc);
@@ -1012,7 +1057,9 @@ function sanitizeRow(row) {
   // JSON-safe exact ids: unsafe int64 becomes a decimal
   // string, never a lossy Number or a BigInt.
   for (const key of Object.keys(rest)) {
-    if (typeof rest[key] === 'bigint') rest[key] = displayId(rest[key]);
+    if (typeof rest[key] === 'bigint' || Buffer.isBuffer(rest[key])) {
+      rest[key] = displayId(rest[key]);
+    }
   }
   return { ...rest, has_resumable_session: !!resumable_session_enc };
 }
@@ -1021,20 +1068,54 @@ function getLatestUploadForVideo(videoId) {
   // Chronologically latest row wins. Prioritising an old 'done' hid a
   // newer failed-but-resumable upload (no "Lanjutkan" button, error
   // invisible) behind stale success history.
+  // Round 20: a tie at the maximum id (duplicate rows) or a row
+  // whose id is not an exact integer makes "latest" unprovable —
+  // return null + log once instead of the first copy as truth.
   const id = parseExactId(videoId);
   if (id === null) return null;
-  const row = db.prepare(`
-    SELECT * FROM youtube_uploads WHERE video_id IS ? ORDER BY id DESC LIMIT 1
-  `).safeIntegers(true).get(id);
-  return sanitizeRow(row || null);
+  const rows = db.prepare(
+    'SELECT * FROM youtube_uploads WHERE video_id IS ?')
+    .safeIntegers(true).all(id);
+  if (!rows.length) return null;
+  let maxId = null;
+  let winners = [];
+  let unorderable = 0;
+  for (const row of rows) {
+    const exact = parseExactId(row.id);
+    if (exact === null) { unorderable++; continue; }
+    if (maxId === null || exact > maxId) {
+      maxId = exact; winners = [row];
+    } else if (exact === maxId) winners.push(row);
+  }
+  if (unorderable > 0 || winners.length !== 1) {
+    logOnce('latest-upload-ambig:' + id.toString() + ':'
+      + rows.length + ':' + unorderable + ':' + winners.length,
+      '[youtubeUploader] Upload terbaru video_id ' + id.toString()
+      + ' tidak bisa ditentukan: ' + rows.length + ' baris upload, '
+      + unorderable + ' dengan id bukan integer eksak, '
+      + winners.length + ' baris berbagi id terbesar; status '
+      + 'upload video itu tidak ditampilkan agar tidak menebak '
+      + 'baris lain. Perbaiki id duplikat/rusak itu manual.');
+    return null;
+  }
+  return sanitizeRow(winners[0]);
 }
 
 function getUpload(uploadId) {
   const id = parseExactId(uploadId);
   if (id === null) return null;
-  const row = db.prepare('SELECT * FROM youtube_uploads WHERE id IS ?')
-    .safeIntegers(true).get(id);
-  return sanitizeRow(row || null);
+  const rows = db.prepare(
+    'SELECT * FROM youtube_uploads WHERE id IS ?')
+    .safeIntegers(true).all(id);
+  if (rows.length > 1) {
+    logOnce('dup-upload:' + id.toString() + ':' + rows.length,
+      '[youtubeUploader] upload id ' + id.toString() + ' cocok '
+      + 'dengan ' + rows.length + ' baris youtube_uploads; '
+      + 'statusnya tidak ditampilkan agar tidak menebak baris '
+      + 'lain. Perbaiki id duplikat itu manual.');
+    return null;
+  }
+  return sanitizeRow(rows[0] || null);
 }
 
 /**

@@ -11,7 +11,17 @@
 const path = require('path');
 const fs = require('fs');
 const Database = require('better-sqlite3');
+const crypto = require('crypto');
 const { resolveRowIdentity } = require('./rowIdentity');
+
+// Round 20: sid/sess comparisons are BINARY byte-exact. A legacy
+// `sid TEXT COLLATE NOCASE` column made get('abc') return the
+// 'ABC' session (another login), set/touch/destroy hit the
+// case-variant row, and a sess COLLATE NOCASE made the
+// corrupt-copy DELETE (sess IS ?) remove the healthy duplicate
+// too. CAST AS BLOB compares bytes; typeof keeps a BLOB sid
+// distinct from the TEXT sid with the same bytes.
+const SID_EXACT = "typeof(sid) = 'text' AND CAST(sid AS BLOB) = CAST(? AS BLOB)";
 
 const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
@@ -166,15 +176,18 @@ function createSessionStore(session, options = {}) {
       // are logged, never deleted silently.
       this.hasUniqueSid = false;
       if (!this.broken) {
-        const findFullUniqueSid = () => {
+        // Returns the collation of a full unique key on sid
+        // ('BINARY', 'NOCASE', ...), or null. Only a BINARY key
+        // may drive ON CONFLICT(sid): under a NOCASE key,
+        // set('abc') would conflict with and overwrite the
+        // 'ABC' session (round 20).
+        const fullUniqueSidCollation = () => {
           try {
             const xinfo = this.db.prepare(
               'PRAGMA table_xinfo(sessions)').all();
             const pkCols = xinfo.filter((c) => c.pk > 0);
-            if (pkCols.length === 1
-              && String(pkCols[0].name).toLowerCase() === 'sid') {
-              return true;
-            }
+            const isPkSid = pkCols.length === 1
+              && String(pkCols[0].name).toLowerCase() === 'sid';
             for (const idx of this.db.prepare(
               'PRAGMA index_list(sessions)').all()) {
               if (!idx.unique || idx.partial) continue;
@@ -183,9 +196,12 @@ function createSessionStore(session, options = {}) {
                 .filter((c) => c.key === 1);
               if (keyCols.length === 1 && keyCols[0].cid >= 0
                 && String(keyCols[0].name).toLowerCase() === 'sid') {
-                return true;
+                return String(keyCols[0].coll || 'BINARY').toUpperCase();
               }
             }
+            // INTEGER PRIMARY KEY style sid has no index; its
+            // comparison is numeric, never case-folded.
+            if (isPkSid) return 'BINARY';
           } catch (err) {
             // Round 18: not silent — the manual upsert fallback
             // still works, but say why the unique key check failed.
@@ -194,13 +210,14 @@ function createSessionStore(session, options = {}) {
                 ? err.message : String(err)) + '); upsert sesi memakai '
               + 'jalur manual UPDATE/INSERT.');
           }
-          return false;
+          return null;
         };
         try {
           const dup = this.db.prepare(
             'SELECT COUNT(*) AS sids, COALESCE(SUM(c), 0) AS rows FROM ('
             + 'SELECT COUNT(*) AS c FROM sessions WHERE sid IS NOT NULL '
-            + 'GROUP BY sid HAVING COUNT(*) > 1)').get();
+            + 'GROUP BY typeof(sid), CAST(sid AS BLOB) '
+            + 'HAVING COUNT(*) > 1)').get();
           if (dup && dup.sids > 0) {
             console.error('[session] Tabel sessions punya ' + dup.sids
               + ' sid duplikat (' + dup.rows + ' baris); data tidak '
@@ -214,8 +231,18 @@ function createSessionStore(session, options = {}) {
             + (err && err.message ? err.message : String(err))
             + '); duplikat sid bisa tidak terdeteksi boot ini.');
         }
-        this.hasUniqueSid = findFullUniqueSid();
-        if (!this.hasUniqueSid) {
+        let sidCollation = fullUniqueSidCollation();
+        if (sidCollation && sidCollation !== 'BINARY') {
+          console.error('[session] Unique key sid sessions memakai '
+            + 'collation ' + sidCollation + ', bukan BINARY; '
+            + 'perbandingan sid tetap byte-exact (varian huruf '
+            + 'besar/kecil adalah sesi berbeda), upsert memakai '
+            + 'jalur manual, dan menyimpan sid yang hanya berbeda '
+            + 'huruf dari sesi lain bisa ditolak index itu sampai '
+            + 'skema sessions dibangun ulang manual.');
+        }
+        this.hasUniqueSid = sidCollation === 'BINARY';
+        if (!sidCollation) {
           let lastErr = null;
           for (const candidate of ['idx_sessions_sid_unique',
             'idx_sessions_sid_unique_awanstream',
@@ -225,15 +252,19 @@ function createSessionStore(session, options = {}) {
               .get(candidate);
             if (taken) continue;
             try {
+              // BINARY explicitly: on a COLLATE NOCASE sid column
+              // a plain index would forbid case-variant sids and
+              // make ON CONFLICT fold case (round 20).
               this.db.exec('CREATE UNIQUE INDEX "' + candidate
-                + '" ON sessions (sid)');
+                + '" ON sessions (sid COLLATE BINARY)');
             } catch (err) {
               lastErr = err; // duplicate sids: alternates fail too
               break;
             }
-            if (findFullUniqueSid()) break;
+            sidCollation = fullUniqueSidCollation();
+            if (sidCollation) break;
           }
-          this.hasUniqueSid = findFullUniqueSid();
+          this.hasUniqueSid = sidCollation === 'BINARY';
           if (!this.hasUniqueSid) {
             console.error('[session] Unique index penuh sid sessions '
               + 'tidak terpasang'
@@ -264,7 +295,7 @@ function createSessionStore(session, options = {}) {
         }
       };
       this.stmtGet = prepare('get',
-        'SELECT sess, expired FROM sessions WHERE sid = ?');
+        'SELECT sess, expired FROM sessions WHERE ' + SID_EXACT);
       this.stmtSet = this.hasUniqueSid
         ? prepare('set',
           'INSERT INTO sessions (sid, expired, sess) VALUES (?, ?, ?) ' +
@@ -280,18 +311,23 @@ function createSessionStore(session, options = {}) {
         this.hasUniqueSid = false;
       }
       this.stmtSetUpdate = this.hasUniqueSid ? null : prepare('set-update',
-        'UPDATE sessions SET expired = ?, sess = ? WHERE sid = ?');
+        'UPDATE sessions SET expired = ?, sess = ? WHERE ' + SID_EXACT);
       this.stmtSetInsert = this.hasUniqueSid ? null : prepare('set-insert',
         'INSERT INTO sessions (sid, expired, sess) VALUES (?, ?, ?)');
       this.stmtDestroy = prepare('destroy',
-        'DELETE FROM sessions WHERE sid = ?');
+        'DELETE FROM sessions WHERE ' + SID_EXACT);
       this.stmtTouch = prepare('touch',
-        'UPDATE sessions SET expired = ? WHERE sid = ?');
+        'UPDATE sessions SET expired = ? WHERE ' + SID_EXACT);
       // Cleanup scans stored expiries and deletes per physical
       // row (see cleanup()); this statement only proves the
       // table is readable/deletable at prepare time.
       this.stmtCleanup = prepare('cleanup',
         'SELECT expired FROM sessions LIMIT 0');
+      // Physical row identity for deleting exactly one corrupt
+      // copy (round 20); resolved once, schema is settled here.
+      this.identity = this.broken ? null
+        : resolveRowIdentity(this.db, 'sessions');
+      this._getLogged = new Set();
       this.cleanup();
       this.cleanupTimer = setInterval(() => this.cleanup(), CLEANUP_INTERVAL_MS);
       if (this.cleanupTimer.unref) this.cleanupTimer.unref();
@@ -417,20 +453,40 @@ function createSessionStore(session, options = {}) {
       return Date.now() + (Number.isFinite(maxAge) ? maxAge : DEFAULT_TTL_MS);
     }
 
+    // Round 20 minor 6: a garbage session that cannot be
+    // deleted (RAISE(IGNORE) trigger) was re-logged twice on
+    // EVERY request. Log once per (sid, state) per process —
+    // the sid itself is a credential, so only its hash keys
+    // the set and it never reaches the log. A changed state
+    // (different copy count) logs again; nothing is hidden
+    // the first time it happens.
+    logGetOnce(sid, state, message) {
+      const key = crypto.createHash('sha256')
+        .update(String(sid)).digest('hex') + ':' + state;
+      if (this._getLogged.has(key)) return;
+      if (this._getLogged.size > 10000) this._getLogged.clear();
+      this._getLogged.add(key);
+      console.error(message);
+    }
+
     get(sid, callback) {
       if (!this.stmtGet) return callback(this.brokenError());
       try {
         const now = Date.now();
-        const rows = this.stmtGet.safeIntegers(true).all(sid);
+        const identity = this.identity
+          && this.identity.kind !== 'id-unique' ? this.identity : null;
+        const rows = identity
+          ? this.db.prepare('SELECT ' + identity.selectSql()
+            + ', sess, expired FROM sessions WHERE ' + SID_EXACT)
+            .safeIntegers(true).all(sid)
+          : this.stmtGet.safeIntegers(true).all(sid);
         let garbage = 0;
-        let expiredCount = 0;
         const invalid = [];
         let found = null;
         for (const row of rows) {
           const state = expiryState(row.expired, now);
           if (state !== 'valid') {
             if (state === 'garbage') garbage++;
-            else expiredCount++;
             invalid.push(row);
             continue;
           }
@@ -438,9 +494,10 @@ function createSessionStore(session, options = {}) {
           try {
             found = JSON.parse(row.sess);
           } catch (_) {
-            // Corrupt JSON copy: drop exactly that copy
-            // (sid+expired+sess), a healthy duplicate copy
-            // of the same sid must survive.
+            // Corrupt JSON copy: drop exactly that physical
+            // copy; a healthy duplicate copy of the same sid
+            // must survive (round 20: sess COLLATE NOCASE made
+            // the old sess IS ? delete take both).
             invalid.push(row);
             garbage++;
           }
@@ -451,29 +508,50 @@ function createSessionStore(session, options = {}) {
           // (trigger) is logged, the session is refused
           // either way — never valid by accident.
           try {
-            const del = this.db.prepare('DELETE FROM sessions '
-              + 'WHERE sid = ? AND expired IS ? AND sess IS ?');
-            for (const row of invalid) del.run(sid, row.expired, row.sess);
+            if (identity) {
+              const del = this.db.prepare(
+                'DELETE FROM sessions WHERE ' + identity.whereSql());
+              for (const row of invalid) {
+                del.run(...identity.values(row));
+              }
+            } else {
+              // No physical identity: exact sid + exact expired
+              // + byte-exact sess, so a healthy copy differing
+              // only in letter case survives.
+              const del = this.db.prepare('DELETE FROM sessions WHERE '
+                + SID_EXACT
+                + ' AND typeof(expired) = typeof(?) AND expired IS ?'
+                + ' AND typeof(sess) = typeof(?)'
+                + ' AND CAST(sess AS BLOB) IS CAST(? AS BLOB)');
+              for (const row of invalid) {
+                del.run(sid, row.expired, row.expired,
+                  row.sess, row.sess);
+              }
+            }
             const left = this.stmtGet.safeIntegers(true).all(sid)
               .filter((r) => expiryState(r.expired, now) !== 'valid'
                 || (() => { try { JSON.parse(r.sess); return false; }
                   catch (_) { return true; } })()).length;
             if (left > 0) {
-              console.error('[session] ' + left + ' salinan sesi '
+              this.logGetOnce(sid, 'left:' + left,
+                '[session] ' + left + ' salinan sesi '
                 + 'kedaluwarsa/rusak tidak terhapus sesudah DELETE '
                 + '(mungkin diabaikan trigger RAISE(IGNORE)); sesi '
                 + 'itu tetap ditolak sampai skema sessions '
                 + 'diperbaiki manual.');
             }
           } catch (err) {
-            console.error('[session] Penghapusan sesi '
+            this.logGetOnce(sid, 'delfail:'
+              + (err && err.message ? err.message : String(err)),
+              '[session] Penghapusan sesi '
               + 'kedaluwarsa/rusak gagal: '
               + (err && err.message ? err.message : String(err))
               + '; sesi itu tetap ditolak dan pembersihan berkala '
               + 'akan mencobanya lagi.');
           }
           if (garbage > 0) {
-            console.error('[session] Sesi dengan nilai expired '
+            this.logGetOnce(sid, 'garbage:' + garbage,
+              '[session] Sesi dengan nilai expired '
               + 'tidak terbaca sebagai epoch atau isi rusak '
               + 'ditolak (' + garbage + ' salinan); '
               + 'pengguna terkait harus login ulang.');
@@ -530,7 +608,7 @@ function createSessionStore(session, options = {}) {
       try {
         this.stmtDestroy.run(sid);
         const left = this.db.prepare(
-          'SELECT COUNT(*) AS c FROM sessions WHERE sid = ?').get(sid).c;
+          'SELECT COUNT(*) AS c FROM sessions WHERE ' + SID_EXACT).get(sid).c;
         if (left > 0) {
           return done(new Error('Sesi tidak terhapus: ' + left
             + ' baris sid itu masih ada sesudah DELETE (mungkin '
@@ -549,7 +627,7 @@ function createSessionStore(session, options = {}) {
         const expired = this.expiryOf(sess);
         this.stmtTouch.run(expired, sid);
         const rows = this.db.prepare(
-          'SELECT expired FROM sessions WHERE sid = ?').safeIntegers(true).all(sid);
+          'SELECT expired FROM sessions WHERE ' + SID_EXACT).safeIntegers(true).all(sid);
         // Round 18: a legacy expired TEXT column stores the
         // epoch-ms number as "1797748121204.0"; strict !==
         // against the numeric value reported a false

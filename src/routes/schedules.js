@@ -15,6 +15,7 @@ const { encryptSecret, decryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl } = require('../rtmpUrl');
 const { parsePlaylistMode } = require('../playlistMode');
 const { playlistRefError, postedPlaylistRefs } = require('../playlistTypes');
+const { parseScheduleTime } = require('../scheduleTime');
 
 const router = express.Router();
 
@@ -311,7 +312,20 @@ router.get('/', (req, res) => {
   for (const sc of schedules) {
     sc.start_local = formatUTCToLocalInput(sc.start_at, tz);
     sc.stop_local = formatUTCToLocalInput(sc.stop_at, tz);
+    // Canonical display form (round 20): legacy space/offset
+    // times render at the instant the scheduler will use, and
+    // an impossible date renders as '-' instead of the day
+    // Date.parse would normalise it into. DB value untouched.
+    const startMs = parseScheduleTime(sc.start_at);
+    const stopMs = parseScheduleTime(sc.stop_at);
+    sc.start_at = startMs === null ? null
+      : new Date(startMs).toISOString();
+    sc.stop_at = sc.stop_at == null ? null
+      : (stopMs === null ? null : new Date(stopMs).toISOString());
+    sc._startMs = startMs;
   }
+  schedules.sort((a, b) => (a._startMs ?? Infinity)
+    - (b._startMs ?? Infinity));
 
   const streams = db.prepare("SELECT id, name FROM streams ORDER BY name").all();
   const videos = db.prepare("SELECT id, title, thumbnail, status FROM videos WHERE status='ready' ORDER BY title").all();
@@ -673,7 +687,14 @@ router.post('/:id/toggle', (req, res) => {
   }
 
   // One-time: a past start must not be revived into an immediate/zombie run.
-  if (!sch.start_at || new Date(sch.start_at).getTime() <= Date.now()) {
+  // Stored-time epoch semantics (round 20): space/no-zone = UTC,
+  // offset honoured, impossible date rejected as unreadable —
+  // never server-local or normalised to another day.
+  const resumeStartMs = parseScheduleTime(sch.start_at);
+  if (resumeStartMs === null) {
+    return fail('Waktu mulai jadwal ini tidak terbaca sebagai waktu yang sah. Edit waktunya atau buat jadwal baru. Jadwal tetap di-pause.');
+  }
+  if (resumeStartMs <= Date.now()) {
     return fail('Jadwal sekali jalan ini sudah lewat dan tidak bisa diaktifkan lagi. Edit waktunya atau buat jadwal baru.');
   }
   const conflict = findScheduleConflict(sch, identity, sch.id, tz);
@@ -785,7 +806,9 @@ router.post('/:id/duplicate', (req, res) => {
     if (!occ) return fail('Jadwal sudah melewati tanggal berakhir, tidak bisa diduplikasi. Buat jadwal baru.');
     dupStartIso = occ.startIso;
     dupStopIso = occ.stopIso;
-  } else if (!sch.start_at || new Date(sch.start_at).getTime() <= Date.now()) {
+  } else if (parseScheduleTime(sch.start_at) === null) {
+    return fail('Waktu mulai jadwal ini tidak terbaca sebagai waktu yang sah, tidak bisa diduplikasi. Edit waktunya atau buat jadwal baru.');
+  } else if (parseScheduleTime(sch.start_at) <= Date.now()) {
     // Never duplicate a past one-time schedule into a pending zombie.
     return fail('Jadwal sekali jalan ini sudah lewat, tidak bisa diduplikasi. Buat jadwal baru dengan waktu mendatang.');
   }

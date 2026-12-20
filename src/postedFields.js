@@ -308,7 +308,7 @@ const GHOST_ID_TABLES = [
 function rowExistsSomewhere(db, id) {
   for (const table of GHOST_ID_TABLES) {
     try {
-      if (db.prepare(`SELECT id FROM ${table} WHERE id=?`).get(id)) {
+      if (db.prepare(`SELECT id FROM ${table} WHERE id IS CAST(? AS INTEGER)`).get(id)) {
         return true;
       }
     } catch (_) { /* table absent in a partial schema: keep looking */ }
@@ -348,18 +348,25 @@ function validateOne(db, body, options, accessible) {
   const booleans = {};
   const enums = {};
 
+  const exactIdFields = new Set((options && options.exactIdFields) || []);
   for (const [field, label, table, statusCol, requiredStatus] of ID_FIELDS) {
     if (b[field] === undefined || skip.has(field)) continue;
-    const parsed = parseOptionalId(b[field]);
+    const parsed = parseOptionalId(b[field],
+      { exact: exactIdFields.has(field) });
     if (parsed.error) {
       return { error: label + ' tidak valid: harus berupa id angka. '
         + 'Tidak ada yang disimpan.' };
     }
     ids[field] = parsed.id;
     if (!parsed.id || shapeOnly) continue;
-    const row = db.prepare(
-      `SELECT ${statusCol || 'id'} AS v FROM ${table} WHERE id=?`
-    ).get(parsed.id);
+    const idRows = db.prepare(
+      `SELECT ${statusCol || 'id'} AS v FROM ${table} WHERE id IS CAST(? AS INTEGER)`
+    ).all(parsed.id);
+    if (idRows.length > 1) {
+      return { error: label + ' ambigu (id duplikat). '
+        + 'Perbaiki data manual. Tidak ada yang disimpan.' };
+    }
+    const row = idRows[0];
     if (!row) {
       return { error: label + ' tidak ditemukan. Pilih yang ada '
         + 'atau kosongkan pilihan itu. Tidak ada yang disimpan.' };
@@ -469,7 +476,8 @@ function validateOne(db, body, options, accessible) {
   // be swallowed. Disconnect-style endpoints that treat a ghost id
   // idempotently pass allowGhostId.
   if (b.id !== undefined && !skip.has('id')) {
-    const parsed = parseOptionalId(b.id);
+    const parsed = parseOptionalId(b.id,
+      { exact: !!(options && options.exactBareId) });
     if (parsed.error) {
       return { error: 'Id tidak valid: harus berupa id angka. '
         + 'Tidak ada yang disimpan.' };

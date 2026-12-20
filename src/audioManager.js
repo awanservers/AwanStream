@@ -23,7 +23,41 @@ const assetGuard = require('./assetGuard');
 const mediaProbe = require('./mediaProbe');
 const { createQueue } = require('./jobQueue');
 const { scheduleReprobe, cancelReprobe, planBootReprobe } = require('./reprobe');
-const { parseExactId, isSafeId, normalizeRow } = require('./exactId');
+const {
+  parseExactId, isSafeId, normalizeRow, formatIdForLog,
+} = require('./exactId');
+
+// Round 20: duplicate/non-exact audio ids refuse + log once
+// instead of resolving to a neighbouring/first row's file.
+const loggedOnce = new Set();
+function logOnce(key, message) {
+  if (loggedOnce.has(key)) return;
+  if (loggedOnce.size > 10000) loggedOnce.clear();
+  loggedOnce.add(key);
+  console.error(message);
+}
+function exactAudioRows(audioId, cols) {
+  const id = parseExactId(audioId);
+  if (id === null) {
+    logOnce('audio-nonexact:' + formatIdForLog(audioId),
+      '[audio] audio_id ' + formatIdForLog(audioId)
+      + ' bukan integer eksak; file/baris audio tidak ditunjuk '
+      + 'agar tidak mengambil track lain.');
+    return null;
+  }
+  const rows = db.prepare('SELECT ' + cols
+    + ' FROM audio_tracks WHERE id IS ?')
+    .safeIntegers(true).all(id);
+  if (rows.length > 1) {
+    logOnce('audio-dup:' + id.toString() + ':' + rows.length,
+      '[audio] audio_id ' + id.toString() + ' cocok dengan '
+      + rows.length + ' baris audio_tracks; file/barisnya tidak '
+      + 'dipilih agar tidak memutar/menghapus track lain. '
+      + 'Perbaiki id duplikat itu manual.');
+    return null;
+  }
+  return rows;
+}
 
 const audioDir = path.join(__dirname, '..', 'public', 'uploads', 'audio');
 if (!fs.existsSync(audioDir)) fs.mkdirSync(audioDir, { recursive: true });
@@ -713,7 +747,10 @@ async function processRegisteredAudio(id, attempt = 0) {
 }
 
 function getFilePath(audioId) {
-  const row = db.prepare('SELECT filename FROM audio_tracks WHERE id=?').get(Number(audioId));
+  // Exact int64 (round 20 minor 3): Number() rounded
+  // 9007199254740993 onto the neighbouring track's file.
+  const rows = exactAudioRows(audioId, 'filename');
+  const row = rows && rows[0];
   if (!row) return null;
   const p = path.join(audioDir, row.filename);
   return fs.existsSync(p) ? p : null;
@@ -725,29 +762,38 @@ function getFilePath(audioId) {
  * race the file swap.
  */
 function remove(audioId) {
-  const id = Number(audioId);
-  const track = db.prepare('SELECT * FROM audio_tracks WHERE id=?').get(id);
+  const exact = parseExactId(audioId);
+  if (exact === null) return { ok: false, error: 'Track not found' };
+  const rows = exactAudioRows(exact, '*');
+  if (!rows) {
+    return { ok: false, error: 'Track ambigu (id duplikat). '
+      + 'Perbaiki data audio manual.' };
+  }
+  const track = rows[0] ? normalizeRow(rows[0]) : null;
   if (!track) return { ok: false, error: 'Track not found' };
+  // Job locks are Number-keyed; an unsafe id has no job and
+  // must not alias a neighbour's. DB writes bind the exact id.
+  const id = isSafeId(exact) ? Number(exact) : null;
 
-  const job = getActiveJob(id);
+  const job = id === null ? null : getActiveJob(id);
   if (job && (job.type === 'normalize' || job.type === 'normalize-queued')) {
     return { ok: false, error: 'Audio sedang dinormalisasi. Batalkan normalize dulu, lalu hapus.' };
   }
 
-  const inUse = runningStreamUsing(id);
+  const inUse = runningStreamUsing(exact);
   if (inUse) {
     return { ok: false, error: `Used by running stream "${inUse.name}". Stop it first.` };
   }
 
   if (job) cancel(id);
-  cancelReprobe(`audio:${id}`);
+  cancelReprobe(`audio:${exact.toString()}`);
 
   const removeTx = db.transaction((targetId) => {
     db.prepare('UPDATE streams SET audio_id=NULL WHERE audio_id=?').run(targetId);
     db.prepare('DELETE FROM playlist_audio_items WHERE audio_id=?').run(targetId);
     db.prepare('DELETE FROM audio_tracks WHERE id=?').run(targetId);
   });
-  removeTx(id);
+  removeTx(exact);
 
   try { fs.unlinkSync(path.join(audioDir, track.filename)); } catch (_) {}
   return { ok: true };
@@ -767,10 +813,9 @@ function listReady() {
 }
 
 function get(audioId) {
-  const id = parseExactId(audioId);
-  if (id === null) return undefined;
-  return normalizeRow(db.prepare('SELECT * FROM audio_tracks WHERE id IS ?')
-    .safeIntegers(true).get(id));
+  const rows = exactAudioRows(audioId, '*');
+  if (!rows || !rows[0]) return undefined;
+  return normalizeRow(rows[0]);
 }
 
 function cancel(id) {

@@ -11,6 +11,7 @@ const youtubeManager = require('../youtubeManager');
 const youtubeUploader = require('../youtubeUploader');
 const diskCheck = require('../diskCheck');
 const { safeRedirectPath, parsePathId, guardNumericParams } = require('../inputUtils');
+const { displayId, normalizeRow } = require('../exactId');
 const { annotateUsage } = require('../usageCounts');
 const assetGuard = require('../assetGuard');
 const { validatePostedFields } = require('../postedFields');
@@ -71,13 +72,13 @@ router.get('/', asyncHandler(async (req, res) => {
     totalCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id=?').get(folderId).c;
     videos = db.prepare(
       'SELECT * FROM videos WHERE folder_id=? ORDER BY created_at DESC LIMIT ? OFFSET ?'
-    ).all(folderId, perPage, offset);
+    ).safeIntegers(true).all(folderId, perPage, offset).map(normalizeRow);
   } else {
     // Di root (Beranda Video): hanya tampilkan video yang belum dimasukkan ke folder (unfiled)
     totalCount = db.prepare('SELECT COUNT(*) AS c FROM videos WHERE folder_id IS NULL').get().c;
     videos = db.prepare(
       'SELECT * FROM videos WHERE folder_id IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?'
-    ).all(perPage, offset);
+    ).safeIntegers(true).all(perPage, offset).map(normalizeRow);
   }
 
   const currentFolder = folderId ? db.prepare('SELECT * FROM folders WHERE id=? AND type=?').get(folderId, 'video') : null;
@@ -89,12 +90,12 @@ router.get('/', asyncHandler(async (req, res) => {
   const activeByVideoId = new Map();
   activeJobs.forEach((j) => {
     if (j.status === 'pending' || j.status === 'uploading') {
-      activeByVideoId.set(j.videoId, j);
+      activeByVideoId.set(String(j.videoId), j);
     }
   });
 
   videos.forEach((v) => {
-    const active = activeByVideoId.get(v.id);
+    const active = activeByVideoId.get(String(displayId(v.id)));
     if (active) {
       v.youtube_status = active.status;
       v.youtube_percent = active.percent;
@@ -122,11 +123,25 @@ router.get('/', asyncHandler(async (req, res) => {
   });
 
   annotateUsage('video', videos);
+  // Client ids exact (round 20 minor 2): an int64 video id
+  // reaches the upload/resume buttons as a decimal string,
+  // never a rounded Number naming another video.
+  for (const v of videos) {
+    v.id = displayId(v.id);
+    if (v.folder_id != null) v.folder_id = displayId(v.folder_id);
+  }
   const youtubeStatus = youtubeManager.getStatus();
   const youtubeConnected = youtubeStatus.connected;
   const youtubeAccounts = youtubeManager.getAccounts();
   let youtubeTemplates = [];
-  try { youtubeTemplates = db.prepare('SELECT * FROM youtube_templates ORDER BY id DESC').all(); } catch (_) {}
+  try {
+    youtubeTemplates = db.prepare('SELECT * FROM youtube_templates ORDER BY id DESC')
+      .safeIntegers(true).all().map((t) => {
+        normalizeRow(t);
+        t.id = displayId(t.id);
+        return t;
+      });
+  } catch (_) {}
 
   // Annotate each video with stream-readiness assessment for UI badges.
   videos.forEach((v) => {

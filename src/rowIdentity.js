@@ -165,10 +165,17 @@ function resolveRowIdentity(db, table) {
     // no-affinity column) never share a key.
     rowKey(row) {
       if (!identity.hasValues(row)) return null;
+      // Length-prefixed components (round 20 minor 5): a plain
+      // '|' join collided for composite PKs ('a|b','c') vs
+      // ('a','b|c'), aliasing two physical rows in busy/
+      // just-started sets.
       return kind + ':' + cols.map((c) => {
         const v = row[c.key];
-        if (Buffer.isBuffer(v)) return 'blob:' + v.toString('hex');
-        return (v === null ? 'null' : typeof v) + ':' + String(v);
+        const text = Buffer.isBuffer(v) ? v.toString('hex')
+          : (v === null ? '' : String(v));
+        const tag = Buffer.isBuffer(v) ? 'blob'
+          : (v === null ? 'null' : typeof v);
+        return tag + ':' + text.length + ':' + text;
       }).join('|');
     },
     // Only meaningful for kind 'id-unique'; rowid/PK identities

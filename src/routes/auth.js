@@ -103,7 +103,20 @@ router.post('/login', loginLimiter, (req, res) => {
       error: `Terlalu banyak percobaan untuk akun ini. Coba lagi dalam ${mins} menit.`,
     });
   }
-  const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username.trim());
+  // Username comparison is byte-exact (round 20): a legacy
+  // username COLLATE NOCASE column would match a case-variant
+  // account and check the password against the wrong row, and
+  // duplicate usernames must not be guessed between.
+  const userRows = db.prepare('SELECT * FROM users WHERE '
+    + "typeof(username) = 'text' "
+    + 'AND CAST(username AS BLOB) = CAST(? AS BLOB)')
+    .all(username.trim());
+  if (userRows.length > 1) {
+    console.error('[auth] Login ditolak: username yang dimasukkan '
+      + 'cocok dengan ' + userRows.length + ' baris users; '
+      + 'perbaiki username duplikat itu manual.');
+  }
+  const user = userRows.length === 1 ? userRows[0] : null;
   // Always bcrypt work totalling at least one cost-10 compare
   // (dummy hash for a ghost username, incl. array/empty password;
   // see src/passwords.js for the accepted cost-11/12 imported-hash

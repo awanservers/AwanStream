@@ -261,9 +261,12 @@ function scenarioSecretViewGeneratedShadow() {
     /streams\.stream_key/.test(joined) && /VIEW/.test(joined), joined);
   check('view streams: base plaintext untouched (not guessed)',
     db.prepare('SELECT stream_key FROM streams_base').get().stream_key === 'keyView');
-  check('generated access_token: skipped with explicit log',
-    /youtube_accounts\.access_token/.test(joined) && /GENERATED/.test(joined),
-    joined);
+  // Round 20 minor 4 supersedes the round-18 expectation:
+  // the generated value is judged AFTER refresh_token is
+  // migrated in the same boot, so it reads ciphertext and no
+  // false plaintext warning is logged.
+  check('generated access_token: no false plaintext log (round 20)',
+    !/youtube_accounts\.access_token/.test(joined), joined);
   const yt = db.prepare('SELECT refresh_token FROM youtube_accounts').get();
   check('generated case: refresh_token still encrypted',
     isEncrypted(yt.refresh_token) && decryptSecret(yt.refresh_token) === 'refGen');
