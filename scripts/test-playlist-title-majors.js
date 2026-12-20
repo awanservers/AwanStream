@@ -24,6 +24,13 @@
 //     and POST /streams/:id/schedule; CRLF inside a quoted CSV field
 //     lost on roundtrip; import length limits counted quoted padding
 //     that manual add/edit trims away
+//   - reviewer round 3: validateIdList dropped junk tokens silently
+//     (sync [null] emptied a playlist, [[id]] accepted), bulk-delete
+//     filtered junk and lied about the count ('1e3' deleted id 1000),
+//     ghost audio_id accepted on stream create/edit, pull-file
+//     image_id via Number() ('1e3' added image 1000, arrays first-
+//     wins), ghost reuse_stream_id ignored when a key was typed,
+//     boolean shuffle/loop junk truthy-coerced ('banana'/'false' -> 1)
 //
 //   node scripts/test-playlist-title-majors.js
 //
@@ -974,6 +981,421 @@ async function main() {
   r = await importCsv(PAD, 'Judul,Deskripsi,Tags\n"  ' + 'Q'.repeat(101) + '  ",desc,tag');
   check('101 chars after trim still rejects the whole import',
     /error=/.test(r.location) && titleRows(PAD).length === 1, r.location);
+  console.log('\n[16] Id lists: junk tokens rejected whole, only [] empties');
+  const PLJ = mkPlaylist('PL Junk Token', 'video');
+  db.prepare('INSERT INTO playlist_items (playlist_id, video_id, position) VALUES (?,?,1)').run(PLJ, V1);
+  db.prepare('INSERT INTO playlist_items (playlist_id, video_id, position) VALUES (?,?,2)').run(PLJ, V2);
+  const junkLists = [
+    ['[null]', [null]], ['[[id]] nested', [[V1]]], ['[true]', [true]],
+    ['[false]', [false]], ['[{x:1}] object', [{ x: 1 }]],
+    ["['1.5'] decimal text", ['1.5']], ['[1.5] decimal number', [1.5]],
+    ['[-1] negative', [-1]], ['[0] zero', [0]], ["['1e3'] exponent", ['1e3']],
+    ["[''] empty token", ['']], ['[id, null] mixed', [V1, null]],
+    ['null whole field', null], ["'' empty string", ''],
+    ["'1,,2' empty segment", '1,,2'], ["'1,' trailing comma", '1,'],
+    ['true whole field', true], ['{x:1} whole field', { x: 1 }],
+  ];
+  for (const [label, value] of junkLists) {
+    j = await postJson('/playlists/' + PLJ + '/sync', { video_ids: value });
+    check('sync video_ids ' + label + ' rejected, items intact',
+      j.status === 400 && eq(itemIds(PLJ), [V1, V2]), j.text);
+  }
+  j = await postJson('/playlists/' + PLM + '/sync',
+    { video_ids: [V2, V3], audio_ids: [null] });
+  check('sync muxing audio_ids [null] rejected, both sides intact',
+    j.status === 400 && eq(itemIds(PLM), [V2, V3]) && eq(audioIds(PLM), [A2]), j.text);
+  j = await postJson('/playlists/' + PLJ + '/edit',
+    { name: 'PL Junk Token', video_ids: [null] });
+  check('edit video_ids [null] rejected, items intact (no silent empty)',
+    j.status === 400 && eq(itemIds(PLJ), [V1, V2]), j.text);
+  j = await postJson('/playlists/' + PLJ + '/sync', { video_ids: [] });
+  check('sync [] still empties deliberately (uncheck-all)',
+    j.status === 200 && j.json.removed === 2 && eq(itemIds(PLJ), []), j.text);
+  j = await postJson('/playlists/' + PLJ + '/edit',
+    { name: 'PL Junk Token', video_ids: [V1, V2] });
+  check('edit with valid ids restores items',
+    j.status === 200 && eq(itemIds(PLJ), [V1, V2]), j.text);
+  j = await postJson('/playlists/' + PLJ + '/edit',
+    { name: 'PL Junk Token', video_ids: [] });
+  check('edit [] empties video playlist deliberately',
+    j.status === 200 && eq(itemIds(PLJ), []), j.text);
+  await postJson('/playlists/' + PLJ + '/sync', { video_ids: [V1] });
+  r = await post('/playlists', [['name', 'Create Token Kosong'], ['type', 'video'],
+    ['video_ids', V1], ['video_ids', '']]);
+  check('create with empty video_ids token rejected, nothing created',
+    /error=/.test(r.location) && !plByName('Create Token Kosong'), r.location);
+  r = await post('/playlists', [['name', 'Create Token Junk'], ['type', 'video'],
+    ['video_ids', '1e3']]);
+  check("create video_ids '1e3' rejected", /error=/.test(r.location)
+    && !plByName('Create Token Junk'), r.location);
+  // add-video: repeated/array and exponent forms are strict too.
+  db.prepare("INSERT INTO videos (id, title, filename, status) VALUES (1000, 'Vid Seribu', 'v1000.mp4', 'ready')").run();
+  const pljCount = () => itemIds(PLJ).length;
+  r = await post('/playlists/' + PLJ + '/add-video',
+    [['video_id', V2], ['video_id', V2]]);
+  check('add-video repeated video_id rejected, nothing added',
+    /error=/.test(r.location) && pljCount() === 1, r.location);
+  r = await post('/playlists/' + PLJ + '/add-video', [['video_id', '1e3']]);
+  check("add-video '1e3' rejected, video 1000 not added",
+    /error=/.test(r.location) && !itemIds(PLJ).includes(1000), r.location);
+  r = await post('/playlists/' + PLJ + '/add-video', [['video_id', V2]]);
+  check('add-video single valid id still works',
+    /notice=/.test(r.location) && eq(itemIds(PLJ), [V1, V2]), r.location);
+  j = await postJson('/playlists/' + PLM + '/edit',
+    { name: 'PL Muxing Renamed', video_ids: [V2, V3], audio_ids: [[A2]] });
+  check('muxing edit nested audio_ids rejected, audio intact',
+    j.status === 400 && eq(audioIds(PLM), [A2]), j.text);
+
+  console.log('\n[17] Bulk-delete titles: strict list, honest count');
+  const BULK = mkPlaylist('Grup Bulk', 'title');
+  const insBulk = db.prepare(
+    'INSERT INTO playlist_title_items (id, playlist_id, title, position) VALUES (?, ?, ?, ?)');
+  insBulk.run(1000, BULK, 'Judul Seribu', 1);
+  const bulkA = Number(db.prepare(
+    'INSERT INTO playlist_title_items (playlist_id, title, position) VALUES (?, ?, 2)')
+    .run(BULK, 'Judul Bulk A').lastInsertRowid);
+  const bulkB = Number(db.prepare(
+    'INSERT INTO playlist_title_items (playlist_id, title, position) VALUES (?, ?, 3)')
+    .run(BULK, 'Judul Bulk B').lastInsertRowid);
+  const bulkTitles = () => titleRows(BULK).map((x) => x.title);
+  r = await post('/playlists/' + BULK + '/titles/bulk-delete',
+    [['item_ids', bulkA], ['item_ids', 'abc'], ['item_ids', '1.5']]);
+  check('bulk-delete [valid, abc, 1.5] rejected whole, nothing deleted',
+    /error=/.test(r.location) && bulkTitles().length === 3, r.location);
+  r = await post('/playlists/' + BULK + '/titles/bulk-delete',
+    [['item_ids', '1e3']]);
+  check("bulk-delete '1e3' rejected, title id 1000 intact",
+    /error=/.test(r.location) && bulkTitles().includes('Judul Seribu'), r.location);
+  r = await post('/playlists/' + BULK + '/titles/bulk-delete',
+    [['item_ids[x]', '1']]);
+  check('bulk-delete object item_ids[x]=1 is an error, not success 0',
+    /error=/.test(r.location) && bulkTitles().length === 3, r.location);
+  r = await post('/playlists/' + BULK + '/titles/bulk-delete', []);
+  check('bulk-delete with no selection is an error, not success 0',
+    /error=/.test(r.location) && bulkTitles().length === 3, r.location);
+  r = await post('/playlists/' + BULK + '/titles/bulk-delete',
+    [['item_ids', bulkA], ['item_ids', '99999']]);
+  check('bulk-delete [valid, missing] counts actual deletions (1)',
+    decodeURIComponent(r.location).includes('1 judul berhasil dihapus')
+    && !bulkTitles().includes('Judul Bulk A') && bulkTitles().length === 2,
+    r.location);
+  r = await post('/playlists/' + BULK + '/titles/bulk-delete',
+    [['item_ids', bulkB], ['item_ids', bulkB]]);
+  check('bulk-delete duplicated id counts once',
+    decodeURIComponent(r.location).includes('1 judul berhasil dihapus')
+    && eq(bulkTitles(), ['Judul Seribu']), r.location);
+
+  console.log('\n[18] Ghost/unverified audio_id rejected before any write');
+  const A_UNVER = Number(db.prepare(
+    "INSERT INTO audio_tracks (title, filename, status) VALUES ('Aud Unver', 'au.mp3', 'unverified')")
+    .run().lastInsertRowid);
+  const streamCreateAudio = (name, audioId) => post('/streams', [
+    ['name', name], ['video_id', V1], ['audio_id', audioId],
+    ['platform', 'custom'], ['rtmp_url', 'rtmp://host.example/live'],
+    ['stream_key', 'key-audio-' + name],
+  ]);
+  r = await streamCreateAudio('Audio Hantu Create', 99999);
+  check('stream create audio_id=99999 rejected, no stream stored',
+    /error=/.test(r.location)
+    && decodeURIComponent(r.location).includes('Audio overlay tidak ditemukan')
+    && !streamByName('Audio Hantu Create'), r.location);
+  r = await streamCreateAudio('Audio Unver Create', A_UNVER);
+  check('stream create unverified audio rejected, no stream stored',
+    /error=/.test(r.location) && !streamByName('Audio Unver Create'), r.location);
+  r = await streamCreateAudio('Audio Valid Create', A1);
+  const audioStream = streamByName('Audio Valid Create');
+  check('stream create with valid audio accepted',
+    /notice=/.test(r.location) && audioStream && audioStream.audio_id === A1,
+    r.location);
+  const audioEdit = (name, audioId) => post('/streams/' + audioStream.id + '/edit', [
+    ['name', name], ['video_id', V1], ['audio_id', audioId],
+    ['platform', 'custom'], ['rtmp_url', 'rtmp://host.example/live'],
+  ]);
+  r = await audioEdit('Audio Diganti Hantu', 99999);
+  check('stream edit audio_id=99999 rejected, name+audio unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT name, audio_id FROM streams WHERE id=?').get(audioStream.id).name
+      === 'Audio Valid Create'
+    && db.prepare('SELECT audio_id FROM streams WHERE id=?').get(audioStream.id).audio_id === A1,
+    r.location);
+  r = await audioEdit('Audio Diganti Unver', A_UNVER);
+  check('stream edit unverified audio rejected, audio unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT audio_id FROM streams WHERE id=?').get(audioStream.id).audio_id === A1,
+    r.location);
+  r = await audioEdit('Audio Dikosongkan', '');
+  check('stream edit empty audio still clears deliberately',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT audio_id FROM streams WHERE id=?').get(audioStream.id).audio_id === null,
+    r.location);
+  // Schedule paths: new-stream branch, existing-stream branch,
+  // stored legacy ghost on create/edit/resume/duplicate/start.
+  schedBefore = allSchedCount();
+  r = await post('/schedules', [
+    ['name', 'Jadwal Audio Hantu'], ['video_id', V1], ['audio_id', 99999],
+    ['stream_key', 'key-sched-audio'], ['schedule_type', 'once'],
+    ['start_at', '2099-05-01T10:00'],
+  ]);
+  check('schedule create (new stream) ghost audio rejected, nothing stored',
+    /error=/.test(r.location) && !streamByName('Jadwal Audio Hantu')
+    && allSchedCount() === schedBefore, r.location);
+  r = await post('/schedules', [
+    ['name', 'Jadwal Audio Unver'], ['video_id', V1], ['audio_id', A_UNVER],
+    ['stream_key', 'key-sched-audio2'], ['schedule_type', 'once'],
+    ['start_at', '2099-05-01T10:00'],
+  ]);
+  check('schedule create (new stream) unverified audio rejected',
+    /error=/.test(r.location) && !streamByName('Jadwal Audio Unver')
+    && allSchedCount() === schedBefore, r.location);
+  r = await post('/schedules', [
+    ['stream_id', VALID], ['audio_id', 99999], ['schedule_type', 'once'],
+    ['start_at', '2099-05-02T10:00'],
+  ]);
+  check('schedule create (existing stream) posted ghost audio rejected',
+    /error=/.test(r.location) && allSchedCount() === schedBefore, r.location);
+  const GHOST = Number(db.prepare(`
+    INSERT INTO streams (name, video_id, audio_id, platform, rtmp_url,
+      stream_key, loop_video, re_encode, status)
+    VALUES ('Stream Audio Hantu Legacy', ?, 99999, 'custom',
+      'rtmp://host.example/live', 'key-ghost-audio', 0, 1, 'idle')`)
+    .run(V1).lastInsertRowid);
+  r = await post('/schedules', [
+    ['stream_id', GHOST], ['schedule_type', 'once'],
+    ['start_at', '2099-05-03T10:00'],
+  ]);
+  check('schedule create for legacy ghost-audio stream rejected',
+    /error=/.test(r.location) && schedCount(GHOST) === 0, r.location);
+  r = await post('/streams/' + GHOST + '/schedule',
+    [['start_at', '2099-05-03T10:00']]);
+  check('POST /streams/:id/schedule legacy ghost audio rejected',
+    /error=/.test(r.location) && schedCount(GHOST) === 0, r.location);
+  const ghostSchedId = Number(db.prepare(`
+    INSERT INTO schedules (stream_id, start_at, stop_at, status, schedule_type,
+      daily_time_start, daily_time_stop, mode_duration, paused)
+    VALUES (?, '2099-01-01T03:00:00.000Z', '2099-01-01T05:00:00.000Z',
+      'pending', 'daily', '10:00', '12:00', 'fixed', 0)`).run(GHOST).lastInsertRowid);
+  r = await post('/schedules/' + ghostSchedId + '/edit', [
+    ['schedule_type', 'daily'], ['daily_time_start', '13:00'],
+    ['daily_time_stop', '15:00'], ['mode_duration', 'fixed'],
+  ]);
+  check('edit ghost-audio schedule rejected, timing unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT daily_time_start FROM schedules WHERE id=?')
+      .get(ghostSchedId).daily_time_start === '10:00', r.location);
+  r = await post('/schedules/' + ghostSchedId + '/toggle', []);
+  check('pausing ghost-audio schedule still allowed',
+    /notice=/.test(r.location)
+    && db.prepare('SELECT paused FROM schedules WHERE id=?').get(ghostSchedId).paused === 1,
+    r.location);
+  r = await post('/schedules/' + ghostSchedId + '/toggle', []);
+  check('resume ghost-audio schedule rejected, stays paused',
+    /error=/.test(r.location)
+    && db.prepare('SELECT paused FROM schedules WHERE id=?').get(ghostSchedId).paused === 1,
+    r.location);
+  const ghostStreamsBefore = allStreamCount();
+  r = await post('/schedules/' + ghostSchedId + '/duplicate', []);
+  check('duplicate ghost-audio schedule rejected, no copy',
+    /error=/.test(r.location) && allStreamCount() === ghostStreamsBefore,
+    r.location);
+  r = await post('/streams/' + GHOST + '/start', []);
+  check('manual start ghost-audio stream rejected, not running',
+    /error=/.test(r.location)
+    && decodeURIComponent(r.location).includes('Audio overlay')
+    && db.prepare('SELECT status FROM streams WHERE id=?').get(GHOST).status !== 'running',
+    r.location);
+  r = await post('/schedules/' + ghostSchedId + '/delete', []);
+  check('deleting ghost-audio schedule still allowed',
+    /notice=/.test(r.location)
+    && !db.prepare('SELECT id FROM schedules WHERE id=?').get(ghostSchedId),
+    r.location);
+
+  console.log('\n[19] Pull-file image_id strict + ghost reuse_stream_id');
+  const imagesDir = path.join(ROOT, 'public', 'uploads', 'images');
+  fs.mkdirSync(imagesDir, { recursive: true });
+  const imgFile = 'test-pltitle-' + stamp + '-1000.jpg';
+  const imgPath = path.join(imagesDir, imgFile);
+  fs.writeFileSync(imgPath, 'fake-jpeg');
+  createdFiles.push(imgPath);
+  db.prepare("INSERT INTO images (id, title, filename, status) VALUES (1000, 'Img Seribu', ?, 'uploaded')")
+    .run(imgFile);
+  const thumbCount = () => db.prepare(
+    'SELECT COUNT(*) c FROM playlist_thumbnail_items WHERE playlist_id=?')
+    .get(THUMB).c;
+  const thumbBefore = thumbCount();
+  r = await post('/playlists/' + THUMB + '/thumbnails/pull-file',
+    [['image_id', '1e3']]);
+  check("pull-file image_id '1e3' rejected, image 1000 not added",
+    /error=/.test(r.location)
+    && decodeURIComponent(r.location).includes('tidak valid')
+    && thumbCount() === thumbBefore, r.location);
+  r = await post('/playlists/' + THUMB + '/thumbnails/pull-file',
+    [['image_id', 1000], ['image_id', 1000]]);
+  check('pull-file repeated image_id rejected, nothing added',
+    /error=/.test(r.location) && thumbCount() === thumbBefore, r.location);
+  r = await post('/playlists/' + THUMB + '/thumbnails/pull-file',
+    [['image_id', '']]);
+  check('pull-file empty image_id asks to pick a file',
+    decodeURIComponent(r.location).includes('Pilih file gambar terlebih dahulu')
+    && thumbCount() === thumbBefore, r.location);
+  r = await post('/playlists/' + THUMB + '/thumbnails/pull-file',
+    [['image_id', 99999]]);
+  check('pull-file missing image reported as not found',
+    decodeURIComponent(r.location).includes('tidak ditemukan di server')
+    && thumbCount() === thumbBefore, r.location);
+  r = await post('/playlists/' + THUMB + '/thumbnails/pull-file',
+    [['image_id', 1000]]);
+  check('pull-file valid image still added',
+    /notice=/.test(r.location) && thumbCount() === thumbBefore + 1, r.location);
+  r = await post('/streams', [
+    ['name', 'Reuse Hantu Ada Key'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['stream_key', 'key-reuse-1'],
+    ['reuse_stream_id', 99999],
+  ]);
+  check('ghost reuse_stream_id rejected even with stream_key filled',
+    /error=/.test(r.location) && !streamByName('Reuse Hantu Ada Key'), r.location);
+  r = await post('/streams', [
+    ['name', 'Reuse Hantu Tanpa Key'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['reuse_stream_id', 99999],
+  ]);
+  check('ghost reuse_stream_id rejected without stream_key too',
+    /error=/.test(r.location) && !streamByName('Reuse Hantu Tanpa Key'), r.location);
+  r = await post('/streams', [
+    ['name', 'Reuse Valid Ada Key'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['stream_key', 'key-reuse-2'],
+    ['reuse_stream_id', VALID],
+  ]);
+  check('valid reuse_stream_id with own key accepted',
+    /notice=/.test(r.location) && !!streamByName('Reuse Valid Ada Key'), r.location);
+  r = await post('/streams', [
+    ['name', 'Reuse Valid Tanpa Key'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['reuse_stream_id', VALID],
+  ]);
+  check('valid reuse_stream_id without key still copies saved key',
+    /notice=/.test(r.location) && !!streamByName('Reuse Valid Tanpa Key'),
+    r.location);
+
+  console.log('\n[20] Boolean fields: whitelist 1/true/0/false/absent only');
+  r = await post('/playlists', [['name', 'Bool Banana'], ['type', 'video'],
+    ['shuffle', 'banana'], ['loop_playlist', 'false']]);
+  check('playlist create shuffle=banana rejected, nothing created',
+    /error=/.test(r.location) && !plByName('Bool Banana'), r.location);
+  r = await post('/playlists', [['name', 'Bool False False'], ['type', 'video'],
+    ['shuffle', 'false'], ['loop_playlist', 'false']]);
+  const boolFF = plByName('Bool False False');
+  check("playlist create shuffle=false&loop=false stores 0/0 (not truthy 1)",
+    /notice=/.test(r.location) && boolFF
+    && boolFF.shuffle === 0 && boolFF.loop_playlist === 0, r.location);
+  r = await post('/playlists', [['name', 'Bool True Satu'], ['type', 'video'],
+    ['shuffle', 'true'], ['loop_playlist', '1']]);
+  const boolTS = plByName('Bool True Satu');
+  check('playlist create shuffle=true&loop=1 stores 1/1',
+    /notice=/.test(r.location) && boolTS
+    && boolTS.shuffle === 1 && boolTS.loop_playlist === 1, r.location);
+  r = await post('/playlists', [['name', 'Bool Absen'], ['type', 'video']]);
+  const boolAbsent = plByName('Bool Absen');
+  check('playlist create absent booleans keep defaults loop=1 shuffle=0',
+    boolAbsent && boolAbsent.loop_playlist === 1 && boolAbsent.shuffle === 0,
+    r.location);
+  j = await postJson('/playlists/' + boolTS.id + '/edit',
+    { name: 'Bool True Satu', shuffle: 'banana', loop_playlist: false });
+  check('playlist edit shuffle=banana rejected, values unchanged',
+    j.status === 400
+    && db.prepare('SELECT shuffle, loop_playlist FROM playlists WHERE id=?')
+      .get(boolTS.id).shuffle === 1, j.text);
+  j = await postJson('/playlists/' + boolTS.id + '/edit',
+    { name: 'Bool True Satu', shuffle: false, loop_playlist: '0' });
+  const boolEdited = db.prepare(
+    'SELECT shuffle, loop_playlist FROM playlists WHERE id=?').get(boolTS.id);
+  check('playlist edit shuffle=false&loop=0 stores 0/0',
+    j.status === 200 && boolEdited.shuffle === 0 && boolEdited.loop_playlist === 0,
+    j.text);
+  j = await postJson('/playlists/' + boolTS.id + '/edit',
+    { name: 'Bool True Satu' });
+  const boolKept = db.prepare(
+    'SELECT shuffle, loop_playlist FROM playlists WHERE id=?').get(boolTS.id);
+  check('playlist edit absent booleans keep stored values',
+    j.status === 200 && boolKept.shuffle === 0 && boolKept.loop_playlist === 0,
+    j.text);
+  r = await post('/playlists/' + boolAbsent.id + '/settings',
+    [['shuffle', 'banana'], ['loop_playlist', 'false']]);
+  const boolSettings = db.prepare(
+    'SELECT shuffle, loop_playlist FROM playlists WHERE id=?').get(boolAbsent.id);
+  check('playlist settings shuffle=banana rejected, values unchanged',
+    /error=/.test(r.location) && boolSettings.shuffle === 0
+    && boolSettings.loop_playlist === 1, r.location);
+  r = await post('/playlists/' + boolAbsent.id + '/settings', []);
+  const boolSettingsOff = db.prepare(
+    'SELECT shuffle, loop_playlist FROM playlists WHERE id=?').get(boolAbsent.id);
+  check('playlist settings absent checkboxes still mean off',
+    /notice=/.test(r.location) && boolSettingsOff.shuffle === 0
+    && boolSettingsOff.loop_playlist === 0, r.location);
+  r = await post('/playlists/' + boolAbsent.id + '/settings',
+    [['shuffle', '1']]);
+  const boolSettingsOn = db.prepare(
+    'SELECT shuffle, loop_playlist FROM playlists WHERE id=?').get(boolAbsent.id);
+  check('playlist settings shuffle=1 stored, loop stays off',
+    /notice=/.test(r.location) && boolSettingsOn.shuffle === 1
+    && boolSettingsOn.loop_playlist === 0, r.location);
+  // Stream/schedule booleans of the same class.
+  const streamBool = (name, extra) => post('/streams', [
+    ['name', name], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'],
+    ['stream_key', 'key-bool-' + name], ...extra,
+  ]);
+  r = await streamBool('Loop False Stream', [['loop_video', 'false']]);
+  check("stream create loop_video=false stores 0",
+    /notice=/.test(r.location)
+    && streamByName('Loop False Stream').loop_video === 0, r.location);
+  r = await streamBool('Loop Banana Stream', [['loop_video', 'banana']]);
+  check('stream create loop_video=banana rejected, no stream',
+    /error=/.test(r.location) && !streamByName('Loop Banana Stream'), r.location);
+  r = await streamBool('ReEncode Banana Stream', [['re_encode', 'banana']]);
+  check('stream create re_encode=banana rejected, no stream',
+    /error=/.test(r.location) && !streamByName('ReEncode Banana Stream'),
+    r.location);
+  r = await streamBool('Schedule Banana Stream', [['schedule_enabled', 'banana']]);
+  check('stream create schedule_enabled=banana rejected, no stream',
+    /error=/.test(r.location) && !streamByName('Schedule Banana Stream'),
+    r.location);
+  r = await streamBool('StartNow Banana Stream', [['start_now', 'banana']]);
+  check('stream create start_now=banana rejected, no stream',
+    /error=/.test(r.location) && !streamByName('StartNow Banana Stream'),
+    r.location);
+  const loopStream = streamByName('Loop False Stream');
+  r = await post('/streams/' + loopStream.id + '/edit', [
+    ['name', 'Loop False Stream'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'], ['loop_video', 'banana'],
+  ]);
+  check('stream edit loop_video=banana rejected, value unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT loop_video FROM streams WHERE id=?')
+      .get(loopStream.id).loop_video === 0, r.location);
+  schedBefore = allSchedCount();
+  r = await post('/schedules', [
+    ['name', 'Jadwal Loop False'], ['video_id', V1],
+    ['stream_key', 'key-sched-loop'], ['loop_video', 'false'],
+    ['schedule_type', 'once'], ['start_at', '2099-06-01T10:00'],
+  ]);
+  check("schedule create loop_video=false stores stream loop 0",
+    /notice=/.test(r.location)
+    && streamByName('Jadwal Loop False').loop_video === 0, r.location);
+  r = await post('/schedules', [
+    ['name', 'Jadwal Loop Banana'], ['video_id', V1],
+    ['stream_key', 'key-sched-loop2'], ['loop_video', 'banana'],
+    ['schedule_type', 'once'], ['start_at', '2099-06-02T10:00'],
+  ]);
+  check('schedule create loop_video=banana rejected, nothing stored',
+    /error=/.test(r.location) && !streamByName('Jadwal Loop Banana')
+    && allSchedCount() === schedBefore + 1, r.location);
+  r = await post('/schedules', [
+    ['name', 'Jadwal AutoYt Banana'], ['video_id', V1],
+    ['stream_key', 'key-sched-yt'], ['auto_youtube_event', 'banana'],
+    ['schedule_type', 'once'], ['start_at', '2099-06-03T10:00'],
+  ]);
+  check('schedule create auto_youtube_event=banana rejected, nothing stored',
+    /error=/.test(r.location) && !streamByName('Jadwal AutoYt Banana')
+    && allSchedCount() === schedBefore + 1, r.location);
+
 }
 
 main().then(() => finish(), (e) => { console.error('TEST CRASH:', e); failed++; finish(); });

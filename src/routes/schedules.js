@@ -6,7 +6,7 @@ const { schedulesOverlap } = require('../scheduler/overlap');
 const streamManager = require('../streamManager');
 const audioManager = require('../audioManager');
 const youtubeManager = require('../youtubeManager');
-const { scalar, parseOptionalId } = require('../inputUtils');
+const { scalar, parseOptionalId, parseBooleanField } = require('../inputUtils');
 const { toClientStream } = require('../streamKeyMask');
 const { encryptSecret, decryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl } = require('../rtmpUrl');
@@ -47,6 +47,25 @@ function strictIdField(body, field, label) {
       + 'Tidak ada yang disimpan.' };
   }
   return { id: parsed.id };
+}
+
+// A posted/stored audio_id must point at a real, verified track
+// before a schedule is created/re-armed/copied: a ghost or
+// unverified track only fails when the schedule fires. Same rule
+// as stream create/edit. Returns an error message or null.
+function audioRefError(audioId, suffix) {
+  if (!audioId) return null;
+  const tail = suffix || ' Tidak ada yang disimpan.';
+  const track = db.prepare('SELECT status FROM audio_tracks WHERE id=?').get(audioId);
+  if (!track) {
+    return 'Audio overlay tidak ditemukan. Pilih track audio yang ada '
+      + 'atau kosongkan pilihan audio.' + tail;
+  }
+  if (track.status !== 'uploaded') {
+    return 'Audio overlay belum terverifikasi/error. Tunggu probe '
+      + 'selesai atau pilih track lain.' + tail;
+  }
+  return null;
 }
 
 const PRESETS = {
@@ -351,7 +370,12 @@ router.post('/', (req, res) => {
   const platformInput = scalar(body.platform);
   const rtmpUrlInput = scalar(body.rtmp_url);
   const streamKeyInput = scalar(body.stream_key);
-  const loopVideoInput = scalar(body.loop_video);
+  const loopField = parseBooleanField(body.loop_video);
+  if (loopField.error) {
+    return fail(encodeURIComponent(
+      'Pilihan loop video tidak valid: harus 1/true atau 0/false. Tidak ada yang disimpan.'));
+  }
+  const loopVideoInput = loopField.value === 1;
   const audioIdInput = audioField.id;
   const audioVolumeInput = parseFloat(scalar(body.audio_volume));
   const videoAudioSource = scalar(body.video_audio_source);
@@ -359,8 +383,12 @@ router.post('/', (req, res) => {
   const playlistMode = scalar(body.playlist_mode);
   const youtubeTitle = scalar(body.youtube_title);
 
-  const isAutoYt = (scalar(body.auto_youtube_event) === '1' || scalar(body.auto_youtube_event) === 'true');
-  if (isAutoYt) {
+  const autoYtField = parseBooleanField(body.auto_youtube_event);
+  if (autoYtField.error) {
+    return fail(encodeURIComponent(
+      'Pilihan event otomatis YouTube tidak valid: harus 1/true atau 0/false. Tidak ada yang disimpan.'));
+  }
+  if (autoYtField.value === 1) {
     return fail(encodeURIComponent('Fitur Buat Event Otomatis di YouTube belum tersedia. Silakan gunakan RTMP Key manual.'));
   }
 
@@ -393,6 +421,13 @@ router.post('/', (req, res) => {
       return fail(encodeURIComponent(storedRefError
         + '. Perbaiki pilihan playlist stream ini dulu, baru buat jadwal.'));
     }
+    // Same for a legacy ghost/unverified audio track, and for an
+    // audio_id posted alongside (not applied, but never ignored).
+    const storedAudioError = audioRefError(existing.audio_id,
+      ' Perbaiki pilihan audio stream ini dulu, baru buat jadwal.');
+    if (storedAudioError) return fail(encodeURIComponent(storedAudioError));
+    const postedAudioError = audioRefError(audioIdInput);
+    if (postedAudioError) return fail(encodeURIComponent(postedAudioError));
     // Playlist fields posted alongside an existing stream are not
     // applied, but postedRefs() above already rejected any junk or
     // mismatched combination loudly instead of ignoring it.
@@ -428,9 +463,8 @@ router.post('/', (req, res) => {
     if (vid && !db.prepare('SELECT id FROM videos WHERE id=?').get(vid)) {
       return fail('Video+tidak+ditemukan');
     }
-    if (audioIdInput && !db.prepare('SELECT id FROM audio_tracks WHERE id=?').get(audioIdInput)) {
-      return fail('Audio+tidak+ditemukan');
-    }
+    const newAudioError = audioRefError(audioIdInput);
+    if (newAudioError) return fail(encodeURIComponent(newAudioError));
     if (titlePlaylistInput &&
         (!db.prepare("SELECT id FROM playlists WHERE id=? AND type='title'").get(titlePlaylistInput) || !playlistAccessible(req, titlePlaylistInput))) {
       return fail('Title+playlist+tidak+ditemukan');
@@ -572,6 +606,9 @@ router.post('/:id/toggle', (req, res) => {
   // ignored. (Pausing above stays always allowed, fields or not.)
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error + ' Jadwal tetap di-pause.');
+  const resumeAudioError = audioRefError(stream.audio_id,
+    ' Perbaiki pilihan audio stream ini dulu. Jadwal tetap di-pause.');
+  if (resumeAudioError) return fail(resumeAudioError);
   const identity = {
     streamId: sch.stream_id,
     plainKey: decryptSecret(stream.stream_key),
@@ -639,6 +676,9 @@ router.post('/:id/edit', (req, res) => {
   // being silently ignored while reporting success.
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error);
+  const editAudioError = audioRefError(stream.audio_id,
+    ' Perbaiki pilihan audio stream ini dulu, baru edit jadwal.');
+  if (editAudioError) return fail(editAudioError);
   const tz = appTz();
   const timing = parseScheduleTiming(req.body || {}, tz);
   if (timing.error) return fail(timing.error);
@@ -688,6 +728,9 @@ router.post('/:id/duplicate', (req, res) => {
   // to the copy, but junk/wrong-type ones reject it, not ignored.
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error);
+  const dupAudioError = audioRefError(stream.audio_id,
+    ' Perbaiki pilihan audio stream asalnya dulu sebelum menduplikasi jadwal.');
+  if (dupAudioError) return fail(dupAudioError);
 
   let dupStartIso = sch.start_at;
   let dupStopIso = sch.stop_at;

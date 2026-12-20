@@ -49,7 +49,10 @@ const express = require('express');
 const diskCheck = require('../diskCheck');
 const mediaProbe = require('../mediaProbe');
 const { db } = require('../db');
-const { safeRedirectPath, refererPath, scalar } = require('../inputUtils');
+const {
+  safeRedirectPath, refererPath, scalar, parseOptionalId, parseIdList,
+  parseBooleanField,
+} = require('../inputUtils');
 const { parseTitleCsv, formatTitleCsv, BOM } = require('../titleCsv');
 
 // The only playlist types that exist. Anything else posted to create is
@@ -80,33 +83,19 @@ function getAccessiblePlaylist(req, id) {
   return playlist && canAccessPlaylist(playlist, req) ? playlist : null;
 }
 
-// Strict ordered id list from a form/JSON field. Junk tokens and ids
-// that do not exist (or are not verified assets yet) are an error, not
-// silently dropped: silently dropping them is how a sync could empty a
-// muxing playlist while reporting success. Returns { ids } or { error }.
+// Strict ordered id list from a form/JSON field. Junk tokens (null,
+// empty, nested array, boolean, object, decimal, negative, '1e3')
+// and ids that do not exist (or are not verified assets yet) are an
+// error, not silently dropped: silently dropping them is how a sync
+// of [null] could empty a playlist while reporting success. Only an
+// absent field or a whole empty array [] means an intentionally
+// empty list (uncheck-all). Returns { ids } or { error }.
 function validateIdList(raw, table, label) {
-  let arr = [];
-  if (Array.isArray(raw)) {
-    arr = raw;
-  } else if (typeof raw === 'string' && raw.trim()) {
-    arr = raw.split(',');
-  } else if (raw !== undefined && raw !== null && raw !== '') {
-    arr = [raw];
+  const parsed = parseIdList(raw);
+  if (parsed.error) {
+    return { error: `Daftar ${label} tidak valid` };
   }
-  const seen = new Set();
-  const ids = [];
-  for (const item of arr) {
-    const token = String(item === null || item === undefined ? '' : item).trim();
-    if (token === '') continue;
-    if (!/^\d+$/.test(token) || !Number.isSafeInteger(Number(token)) || Number(token) <= 0) {
-      return { error: `Daftar ${label} tidak valid` };
-    }
-    const n = Number(token);
-    if (!seen.has(n)) {
-      seen.add(n);
-      ids.push(n);
-    }
-  }
+  const ids = parsed.ids;
   if (ids.length === 0) return { ids };
   // Only verified assets may enter a playlist: 'unverified' (probe queue
   // was full, re-probe pending) and 'error' rows are rejected even when
@@ -126,6 +115,24 @@ function validateIdList(raw, table, label) {
     return { error: `${label} tidak ditemukan atau belum terverifikasi (id: ${missing.join(', ')})` };
   }
   return { ids };
+}
+
+// Strict shuffle/loop parse shared by create/edit/settings. Absent
+// keeps the caller's default (create: loop on, shuffle off; edit:
+// stored value; settings checkbox form: off). A present value must
+// be 1/true/0/false — junk like 'banana' (or the string 'false',
+// which is truthy) must never be coerced to 1. Returns
+// { loopVal, shuffleVal } or { error }.
+function parseLoopShuffle(body, defaults) {
+  const loop = parseBooleanField(body ? body.loop_playlist : undefined);
+  const shuffle = parseBooleanField(body ? body.shuffle : undefined);
+  if (loop.error || shuffle.error) {
+    return { error: 'Pilihan Loop/Shuffle tidak valid: harus 1/true atau 0/false. Tidak ada yang disimpan.' };
+  }
+  return {
+    loopVal: loop.value === undefined ? defaults.loop : loop.value,
+    shuffleVal: shuffle.value === undefined ? defaults.shuffle : shuffle.value,
+  };
 }
 
 // Fetch a playlist only if it is accessible AND of the expected type.
@@ -318,7 +325,6 @@ router.get('/', (req, res) => {
 });
 
 router.post('/', (req, res) => {
-  const { loop_playlist, shuffle } = req.body;
   const name = scalar(req.body.name);
   const type = scalar(req.body.type) || 'video';
   const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.includes('json'));
@@ -356,8 +362,9 @@ router.post('/', (req, res) => {
     return fail('Pilih minimal 1 video visual dan 1 track audio untuk membuat Playlist Muxing.');
   }
 
-  const loopVal = loop_playlist !== undefined ? (loop_playlist ? 1 : 0) : 1;
-  const shuffleVal = shuffle ? 1 : 0;
+  const loopShuffle = parseLoopShuffle(req.body, { loop: 1, shuffle: 0 });
+  if (loopShuffle.error) return fail(loopShuffle.error);
+  const { loopVal, shuffleVal } = loopShuffle;
 
   const createTx = db.transaction(() => {
     const result = db.prepare(
@@ -511,12 +518,11 @@ function handleEditPlaylist(req, res) {
     }
   }
 
-  const loopVal = req.body.loop_playlist !== undefined
-    ? (req.body.loop_playlist ? 1 : 0)
-    : playlist.loop_playlist;
-  const shuffleVal = req.body.shuffle !== undefined
-    ? (req.body.shuffle ? 1 : 0)
-    : playlist.shuffle;
+  const loopShuffle = parseLoopShuffle(req.body, {
+    loop: playlist.loop_playlist, shuffle: playlist.shuffle,
+  });
+  if (loopShuffle.error) return fail(loopShuffle.error);
+  const { loopVal, shuffleVal } = loopShuffle;
 
   const updateTx = db.transaction(() => {
     db.prepare('UPDATE playlists SET name=?, loop_playlist=?, shuffle=? WHERE id=?')
@@ -637,10 +643,19 @@ router.post('/:id/add-video', (req, res) => {
     return res.redirect('/playlists?error=' + encodeURIComponent(
       'Video hanya bisa ditambahkan ke playlist video/muxing'));
   }
-  const check = validateIdList(req.body.video_id, 'videos', 'Video');
-  if (check.error || check.ids.length !== 1) {
+  // One video only, strictly: a repeated/array video_id (even the
+  // same id twice) or junk like '1e3' is rejected, never first-wins.
+  const videoField = parseOptionalId(req.body.video_id);
+  if (videoField.error || !videoField.id) {
+    return res.redirect(`/playlists/${playlist.id}?error=` + encodeURIComponent(
+      videoField.error
+        ? 'Pilihan video tidak valid: harus berupa satu id angka'
+        : 'Pilih satu video'));
+  }
+  const check = validateIdList([videoField.id], 'videos', 'Video');
+  if (check.error) {
     return res.redirect(`/playlists/${playlist.id}?error=`
-      + encodeURIComponent(check.error || 'Pilih satu video'));
+      + encodeURIComponent(check.error));
   }
   const maxPos = db.prepare('SELECT MAX(position) AS m FROM playlist_items WHERE playlist_id=?')
     .get(playlist.id).m || 0;
@@ -699,7 +714,6 @@ router.post('/:id/settings', (req, res) => {
   if (!playlist || !canAccessPlaylist(playlist, req)) {
     return res.redirect('/playlists?error=Playlist+not+found');
   }
-  const { loop_playlist, shuffle } = req.body;
   const back0 = refererPath(req, '/playlists');
   const failSettings = (errMsg) => res.redirect(
     back0 + (back0.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(errMsg));
@@ -708,7 +722,9 @@ router.post('/:id/settings', (req, res) => {
   if (postedType && postedType !== playlist.type) {
     return failSettings(`Tipe playlist tidak bisa diganti (sekarang: ${playlist.type}). Buat playlist baru bila perlu tipe lain.`);
   }
-  const updates = { loop_playlist: loop_playlist ? 1 : 0, shuffle: shuffle ? 1 : 0 };
+  const loopShuffle = parseLoopShuffle(req.body, { loop: 0, shuffle: 0 });
+  if (loopShuffle.error) return failSettings(loopShuffle.error);
+  const updates = { loop_playlist: loopShuffle.loopVal, shuffle: loopShuffle.shuffleVal };
   if (req.body.name !== undefined) {
     const nextName = scalar(req.body.name);
     if (!nextName) return failSettings('Nama playlist wajib diisi');
@@ -860,20 +876,31 @@ router.post('/:id/titles/:titleId/delete', (req, res) => {
   res.redirect('/playlists?type=title&group_id=' + playlistId + '&notice=' + encodeURIComponent('Judul berhasil dihapus'));
 });
 
-// Bulk Delete Titles
+// Bulk Delete Titles. The id list is parsed strictly and rejected
+// whole before any delete: junk tokens ('abc', '1.5', '1e3', an
+// object from item_ids[x]=1) used to be filtered silently, so the
+// notice claimed more deletions than happened — and '1e3' really
+// deleted title id 1000. The notice counts actual deleted rows.
 router.post('/:id/titles/bulk-delete', (req, res) => {
   const playlistId = Number(req.params.id);
   if (!getPlaylistOfType(req, playlistId, ['title'])) {
     return res.redirect('/playlists?type=title&error=Playlist+not+found');
   }
-  let itemIds = req.body.item_ids;
-  if (!Array.isArray(itemIds)) itemIds = itemIds ? [itemIds] : [];
-  const ids = itemIds.map(Number).filter(n => n > 0);
-  if (ids.length > 0) {
-    const placeholders = ids.map(() => '?').join(',');
-    db.prepare(`DELETE FROM playlist_title_items WHERE playlist_id=? AND id IN (${placeholders})`).run(playlistId, ...ids);
+  const back = '/playlists?type=title&group_id=' + playlistId;
+  const parsed = parseIdList(req.body.item_ids);
+  if (parsed.error) {
+    return res.redirect(back + '&error=' + encodeURIComponent(
+      'Daftar judul tidak valid. Tidak ada judul yang dihapus.'));
   }
-  res.redirect('/playlists?type=title&group_id=' + playlistId + '&notice=' + encodeURIComponent(ids.length + ' judul berhasil dihapus'));
+  if (parsed.ids.length === 0) {
+    return res.redirect(back + '&error=' + encodeURIComponent(
+      'Pilih judul yang mau dihapus terlebih dahulu'));
+  }
+  const placeholders = parsed.ids.map(() => '?').join(',');
+  const result = db.prepare(
+    `DELETE FROM playlist_title_items WHERE playlist_id=? AND id IN (${placeholders})`
+  ).run(playlistId, ...parsed.ids);
+  res.redirect(back + '&notice=' + encodeURIComponent(result.changes + ' judul berhasil dihapus'));
 });
 
 // Import CSV/TXT. Parsing lives in src/titleCsv.js: quoted multiline
@@ -1023,11 +1050,16 @@ router.post('/:id/thumbnails/pull-file', (req, res) => {
     return res.redirect('/playlists?type=thumbnail&error=' + encodeURIComponent(
       'Gambar hanya bisa ditambahkan ke grup thumbnail'));
   }
-  const imageId = Number(req.body.image_id);
-  if (!imageId) {
+  // Strict id: '1e3' must not become image 1000, and a repeated/
+  // array image_id must not silently take the first value.
+  const imageField = parseOptionalId(req.body.image_id);
+  if (imageField.error) {
+    return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('Pilihan gambar tidak valid: harus berupa id angka. Tidak ada yang ditambahkan.'));
+  }
+  if (!imageField.id) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('Pilih file gambar terlebih dahulu'));
   }
-  const img = db.prepare("SELECT id, title, filename FROM images WHERE id = ? AND COALESCE(status, 'uploaded') = 'uploaded'").get(imageId);
+  const img = db.prepare("SELECT id, title, filename FROM images WHERE id = ? AND COALESCE(status, 'uploaded') = 'uploaded'").get(imageField.id);
   if (!img || !img.filename || !fs.existsSync(path.join(imagesDir, img.filename))) {
     return res.redirect(`/playlists?type=thumbnail&group_id=${playlistId}&error=` + encodeURIComponent('File gambar tidak ditemukan di server'));
   }

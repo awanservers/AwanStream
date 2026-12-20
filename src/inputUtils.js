@@ -57,6 +57,76 @@ function parseOptionalId(v) {
 }
 
 /**
+ * Strict id-list parse for list fields (video_ids, audio_ids,
+ * item_ids, ...). Only an absent field (undefined) or a whole empty
+ * array [] means "empty list" — that is how uncheck-all is sent.
+ * Every present token must be one positive safe integer, either as a
+ * JSON number or a digit-only string; a null/empty token, a nested
+ * array, a boolean, an object, a decimal, a negative, zero, or
+ * exponent text like '1e3' is an error, never silently dropped:
+ * dropping junk tokens is how a sync of [null] used to empty a
+ * playlist while reporting success. A single scalar (one checkbox)
+ * and a comma-separated string are accepted as before, but an empty
+ * comma segment ('1,,2', '1,') is a junk token too. Duplicates are
+ * collapsed, order preserved. Returns { ids } or { error: true }.
+ */
+function parseIdList(raw) {
+  if (raw === undefined) return { ids: [] };
+  let arr;
+  if (Array.isArray(raw)) {
+    arr = raw;
+  } else if (typeof raw === 'string') {
+    arr = raw.split(',');
+  } else {
+    arr = [raw];
+  }
+  const seen = new Set();
+  const ids = [];
+  for (const item of arr) {
+    let n;
+    if (typeof item === 'number') {
+      if (!Number.isSafeInteger(item) || item <= 0) return { error: true };
+      n = item;
+    } else if (typeof item === 'string') {
+      const s = item.trim();
+      if (!/^\d+$/.test(s)) return { error: true };
+      n = Number(s);
+      if (!Number.isSafeInteger(n) || n <= 0) return { error: true };
+    } else {
+      // null, boolean, object, nested array, undefined token.
+      return { error: true };
+    }
+    if (!seen.has(n)) {
+      seen.add(n);
+      ids.push(n);
+    }
+  }
+  return { ids };
+}
+
+/**
+ * Strict boolean-field parse (shuffle, loop_playlist, loop_video,
+ * ...). Whitelist only: absent (undefined), 1/'1'/true/'true', or
+ * 0/'0'/false/'false'. Anything else ('banana', 'false ' handled by
+ * trim, 'on', '', arrays from repeated fields, objects) is an error,
+ * never truthy-coerced: shuffle=banana&loop_playlist=false used to
+ * store both as 1. Returns { value } where value is 1, 0, or
+ * undefined when absent (the caller picks its own default), or
+ * { error: true }.
+ */
+function parseBooleanField(v) {
+  if (v === undefined) return { value: undefined };
+  if (v === true || v === 1) return { value: 1 };
+  if (v === false || v === 0) return { value: 0 };
+  if (typeof v === 'string') {
+    const s = v.trim();
+    if (s === '1' || s === 'true') return { value: 1 };
+    if (s === '0' || s === 'false') return { value: 0 };
+  }
+  return { error: true };
+}
+
+/**
  * Validates and normalizes a redirect target to ensure it is a safe,
  * same-origin relative path (preventing Open Redirect attacks).
  *
@@ -128,5 +198,8 @@ function refererPath(req, fallback = '/') {
   } catch (_) { return fallback; }
 }
 
-module.exports = { scalar, toIntOrNull, parseOptionalId, safeRedirectPath, refererPath };
+module.exports = {
+  scalar, toIntOrNull, parseOptionalId, parseIdList, parseBooleanField,
+  safeRedirectPath, refererPath,
+};
 

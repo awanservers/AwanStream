@@ -7,7 +7,7 @@ const videoProbe = require('../videoProbe');
 const mediaProbe = require('../mediaProbe');
 const audioManager = require('../audioManager');
 const { parseLocalToUTC } = require('../timezone');
-const { scalar, parseOptionalId, refererPath } = require('../inputUtils');
+const { scalar, parseOptionalId, parseBooleanField, refererPath } = require('../inputUtils');
 const { toClientStream } = require('../streamKeyMask');
 const { encryptSecret } = require('../secretBox');
 const { assertValidRtmpUrl, redactRtmpCredentials } = require('../rtmpUrl');
@@ -69,6 +69,39 @@ function strictIdField(body, field, label) {
       + 'Tidak ada yang disimpan.' };
   }
   return { id: parsed.id };
+}
+
+// A posted/stored audio_id must point at a real, verified track
+// before anything is written: a ghost id (99999) used to be stored
+// with a success notice and only failed at start time. Same rule
+// the schedule new-stream branch already applied. Returns an error
+// message or null; `suffix` lets stored-row paths say what to do.
+function audioRefError(audioId, suffix) {
+  if (!audioId) return null;
+  const tail = suffix || ' Tidak ada yang disimpan.';
+  const track = db.prepare('SELECT status FROM audio_tracks WHERE id=?').get(audioId);
+  if (!track) {
+    return 'Audio overlay tidak ditemukan. Pilih track audio yang ada '
+      + 'atau kosongkan pilihan audio.' + tail;
+  }
+  if (track.status !== 'uploaded') {
+    return 'Audio overlay belum terverifikasi/error. Tunggu probe '
+      + 'selesai atau pilih track lain.' + tail;
+  }
+  return null;
+}
+
+// Strict boolean field (loop_video, re_encode, start_now): only
+// 1/true/0/false/absent. Junk truthy text ('banana', 'false') must
+// never be coerced to 1, and junk must not silently become 0 either.
+// Returns { value } (1, 0, or undefined when absent) or { error }.
+function boolField(body, field, label) {
+  const parsed = parseBooleanField(body ? body[field] : undefined);
+  if (parsed.error) {
+    return { error: label + ' tidak valid: harus 1/true atau 0/false. '
+      + 'Tidak ada yang disimpan.' };
+  }
+  return { value: parsed.value };
 }
 
 
@@ -140,7 +173,11 @@ function startValidatedStream(stream, video) {
 }
 
 function parseScheduleInput(body) {
-  if (body.schedule_enabled !== '1') {
+  const enabledField = parseBooleanField(body ? body.schedule_enabled : undefined);
+  if (enabledField.error) {
+    return { enabled: true, error: 'Pilihan+jadwal+tidak+valid:+harus+1/true+atau+0/false' };
+  }
+  if (enabledField.value !== 1) {
     return { enabled: false };
   }
 
@@ -322,8 +359,15 @@ router.post('/', (req, res) => {
   // Repeated field names arrive as arrays; normalise strings to scalars
   // so .trim() below can never 500 on a duplicated form field.
   const nameS = scalar(name); const platformS = scalar(platform); const rtmpUrlS = scalar(rtmp_url);
-  const startNow = start_now === '1';
+  const startNowField = boolField(req.body, 'start_now', 'Pilihan mulai sekarang');
+  const loopField = boolField(req.body, 'loop_video', 'Pilihan loop video');
+  const reEncodeField = boolField(req.body, 're_encode', 'Pilihan re-encode');
+  const boolError = startNowField.error || loopField.error || reEncodeField.error;
+  const startNow = startNowField.value === 1;
   const back = startNow ? '/streams' : (playlist_id ? '/streams/playlist' : '/streams/single');
+  if (boolError) {
+    return res.redirect(back + '?error=' + encodeURIComponent(boolError));
+  }
 
   // Playlist/rotation (and video/audio/reuse) ids: filled-but-junk is
   // rejected up front, before any DB write, never dropped to null.
@@ -346,9 +390,16 @@ router.post('/', (req, res) => {
   // saved stream (reuse_stream_id) so the raw key never has to be sent to the
   // browser by the "Muat Dari Stream Tersimpan" loader.
   let effectiveStreamKey = scalar(stream_key);
-  if (!effectiveStreamKey && reuseField.id) {
+  if (reuseField.id) {
+    // A filled reuse_stream_id must name a real saved stream, even
+    // when a stream_key was also typed: silently ignoring a ghost
+    // reuse id hid a broken loader/selection behind success.
     const saved = db.prepare('SELECT stream_key FROM streams WHERE id=?').get(reuseField.id);
-    if (saved && saved.stream_key) effectiveStreamKey = saved.stream_key;
+    if (!saved) {
+      return res.redirect(back + '?error=' + encodeURIComponent(
+        'Stream tersimpan tidak ditemukan. Pilih stream tersimpan yang ada atau kosongkan. Tidak ada yang disimpan.'));
+    }
+    if (!effectiveStreamKey && saved.stream_key) effectiveStreamKey = saved.stream_key;
   }
 
   if (!nameS || !effectiveRtmpUrl || !effectiveStreamKey) {
@@ -392,6 +443,10 @@ router.post('/', (req, res) => {
     }
   }
   const audioId = audioField.id;
+  const audioError = audioRefError(audioId);
+  if (audioError) {
+    return res.redirect(back + '?error=' + encodeURIComponent(audioError));
+  }
   const vol = parseFloat(audio_volume);
   const safeVol = (Number.isFinite(vol) && vol >= 0 && vol <= 10) ? String(vol) : '0.3';
   const safeMode = (audio_mode === 'replace') ? 'replace' : 'mix';
@@ -421,8 +476,8 @@ router.post('/', (req, res) => {
     // Playlist streams must never carry loop_video=1: ffmpeg would loop
     // the first video forever and the playlist would never advance.
     // Playlist looping is playlist_loop (per-stream mode) instead.
-    plid ? 0 : (loop_video ? 1 : 0),
-    re_encode === '1' ? 1 : 0,
+    plid ? 0 : (loopField.value === 1 ? 1 : 0),
+    reEncodeField.value === 1 ? 1 : 0,
     /^\d{3,6}[kM]$/.test((scalar(video_bitrate) || '').trim()) ? scalar(video_bitrate).trim() : '4500k',
     Math.max(1, Math.min(10, Number(keyframe_interval) || 2)),
     ['ultrafast','superfast','veryfast','faster','fast','medium','slow'].includes((scalar(preset) || '').trim()) ? scalar(preset).trim() : 'veryfast',
@@ -501,6 +556,13 @@ router.post('/:id/schedule', (req, res) => {
   if (refs.error) {
     return res.redirect(back + '?error=' + encodeURIComponent(refs.error));
   }
+  // A legacy stream pointing at a deleted/unverified audio track
+  // must not gain a schedule that only fails when it fires.
+  const storedAudioError = audioRefError(stream.audio_id,
+    ' Perbaiki pilihan audio stream ini dulu, baru buat jadwal.');
+  if (storedAudioError) {
+    return res.redirect(back + '?error=' + encodeURIComponent(storedAudioError));
+  }
 
   const { start_at, stop_at } = req.body;
   if (!start_at) {
@@ -560,7 +622,10 @@ router.post('/:id/edit', (req, res) => {
   }
   const videoField = strictIdField(req.body, 'video_id', 'Video');
   const audioField = strictIdField(req.body, 'audio_id', 'Audio overlay');
-  const idFieldError = videoField.error || audioField.error;
+  const loopField = boolField(req.body, 'loop_video', 'Pilihan loop video');
+  const reEncodeField = boolField(req.body, 're_encode', 'Pilihan re-encode');
+  const idFieldError = videoField.error || audioField.error
+    || loopField.error || reEncodeField.error;
   if (idFieldError) {
     return res.redirect(back + '?error=' + encodeURIComponent(idFieldError));
   }
@@ -612,6 +677,10 @@ router.post('/:id/edit', (req, res) => {
     effectiveVideoId = stream.video_id;
   }
   const audioId = audioField.id;
+  const audioError = audioRefError(audioId);
+  if (audioError) {
+    return res.redirect(back + '?error=' + encodeURIComponent(audioError));
+  }
   const vol = parseFloat(audio_volume);
   const safeVol = (Number.isFinite(vol) && vol >= 0 && vol <= 10) ? String(vol) : '0.3';
   const safeMode = (audio_mode === 'replace') ? 'replace' : 'mix';
@@ -636,8 +705,8 @@ router.post('/:id/edit', (req, res) => {
     encryptSecret(nextStreamKey),
     // Never store loop_video=1 on a playlist stream (see create): it
     // locks ffmpeg onto the first video and blocks playlist advance.
-    plid ? 0 : (loop_video ? 1 : 0),
-    re_encode === '1' ? 1 : 0,
+    plid ? 0 : (loopField.value === 1 ? 1 : 0),
+    reEncodeField.value === 1 ? 1 : 0,
     /^\d{3,6}[kM]$/.test((scalar(video_bitrate) || '').trim()) ? scalar(video_bitrate).trim() : '4500k',
     Math.max(1, Math.min(10, Number(keyframe_interval) || 2)),
     ['ultrafast','superfast','veryfast','faster','fast','medium','slow'].includes((scalar(preset) || '').trim()) ? scalar(preset).trim() : 'veryfast',
