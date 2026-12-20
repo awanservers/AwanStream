@@ -141,6 +141,9 @@ jobs:
       - name: Round 33 regression tests (multiple embedded assert, writer composite holdback, long-tab partial, encoding separators)
         run: node scripts/test-round33-multiple-embedded-composite.js
 
+      - name: Round 34 regression tests (encoded credential delimiters, interleaved embedded target key, healthy entity exact)
+        run: node scripts/test-round34-encoded-delimiters-interleave.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

@@ -47,11 +47,29 @@
 // Round 33: assert iterates EVERY embedded match (a
 // healthy first embedded URL no longer covers a second
 // credential-bearing one, exact or pseudo, any glue or
-// case). Still ambiguous / out of scope: entities
-// without the trailing semicolon, triple-percent
-// encodings, and unicode lookalikes beyond the table
-// below — no decoder in this stack resolves those, and
-// widening further would start eating prose.
+// case).
+// Round 34: the credential DELIMITERS themselves may be
+// encoded (u2%3APASS%40h3, fullwidth ：＠, entities
+// &colon;/&commat;/&#58;/&#64;, double-percent
+// %253A/%2540, small-colon lookalikes, percent-encoded
+// fullwidth) — bearing only recognised a literal ':'/'@',
+// so both-encoded forms were accepted on create and
+// leaked through canonical/sanitize/redact/targets (one
+// literal delimiter already rejected/redacted). Alt
+// colon/@ positions now enter the same position index,
+// so assert/canonical/sanitize/redact/targets/writer/
+// holdback share one delimiter grammar; an alt-colon
+// host:port (h3%3A1935, h3&#58;1935) stays healthy and
+// exact, and a '#' inside a numeric entity is not a
+// fragment (healthy embedded entity forms stay exact
+// instead of being rejected/truncated at the '#').
+// Still ambiguous / out of scope, declared consistently
+// on every surface: entities without the trailing
+// semicolon, triple-percent encodings, unicode
+// lookalikes beyond the tables below, and anything
+// beyond the 16K writer cap — no decoder in this stack
+// resolves those, and widening further would start
+// eating prose.
 function pctUtf8(ch) {
   return [...Buffer.from(ch, 'utf8')]
     .map((b) => '%' + b.toString(16).padStart(2, '0')).join('');
@@ -97,11 +115,66 @@ const RTMP_BACKSLASH_ALTS = [
 const RTMP_SEPARATOR_ALTS = [
   ...RTMP_SLASH_ALTS, ...RTMP_BACKSLASH_ALTS,
 ];
+// Round 34: '@' delimiter alternatives, mirroring the
+// colon table (fullwidth, percent, percent-encoded
+// fullwidth, small commercial at, entities, double-
+// percent).
+const RTMP_AT_ALTS = [
+  '@', '\uFF20', pctUtf8('\uFF20'), '%40',
+  '\uFE6B', pctUtf8('\uFE6B'),
+  '&#64;', '&#x40;', '&commat;', '%2540',
+];
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 function altsSource(alts) {
   return '(?:' + alts.map(escapeRegExp).join('|') + ')';
+}
+// Non-literal colon/@ alternatives, longest first so a
+// double-percent form wins over any shorter overlap.
+const RTMP_COLON_ALT_SET = new Set(
+  RTMP_COLON_ALTS.slice(1).map((a) => a.toLowerCase()));
+const RTMP_DELIM_ALT_RE = new RegExp(altsSource(
+  [...RTMP_COLON_ALTS.slice(1), ...RTMP_AT_ALTS.slice(1)]
+    .sort((a, b) => b.length - a.length)), 'gi');
+function delimAltLengthAt(s, pos, alts) {
+  for (const alt of [...alts].sort((a, b) => b.length - a.length)) {
+    if (pos + alt.length <= s.length
+      && s.slice(pos, pos + alt.length).toLowerCase()
+        === alt.toLowerCase()) return alt.length;
+  }
+  return 1;
+}
+// First '@' (literal or alt) in a short chunk, or -1.
+function firstAtIn(chunk) {
+  let best = chunk.indexOf('@');
+  RTMP_DELIM_ALT_RE.lastIndex = 0;
+  let m;
+  while ((m = RTMP_DELIM_ALT_RE.exec(chunk)) !== null) {
+    if (best !== -1 && m.index >= best) break;
+    if (!RTMP_COLON_ALT_SET.has(m[0].toLowerCase())) {
+      best = m.index;
+      break;
+    }
+  }
+  return best;
+}
+// Last '@' (literal or alt) starting before `bound`:
+// { pos, len } or null.
+function lastAtBefore(s, bound) {
+  let found = null;
+  const lit = s.slice(0, bound).lastIndexOf('@');
+  if (lit !== -1) found = { pos: lit, len: 1 };
+  RTMP_DELIM_ALT_RE.lastIndex = 0;
+  let m;
+  while ((m = RTMP_DELIM_ALT_RE.exec(s)) !== null) {
+    if (m.index >= bound) break;
+    if (!RTMP_COLON_ALT_SET.has(m[0].toLowerCase())
+      && (!found || m.index > found.pos)) {
+      found = { pos: m.index, len: m[0].length };
+    }
+  }
+  return found;
 }
 // Interleave unit: one literal whitespace/control/ZWSP
 // character, or its percent / double-percent / HTML
@@ -158,6 +231,7 @@ function buildRtmpIndex(s) {
   const index = {
     slash: [], at: [], colon: [], query: [], close: [],
     delim: [], backslash: [], exactStarts: [],
+    colonLen: new Map(), atLen: new Map(),
     nextNonDigit: null,
   };
   RTMP_SPECIAL_RE.lastIndex = 0;
@@ -177,6 +251,21 @@ function buildRtmpIndex(s) {
     else if (ch === '\\') index.backslash.push(m.index);
     else index.delim.push(m.index);
   }
+  // Round 34: alt colon/@ delimiter positions join the
+  // same index (with their lengths), so every bearing /
+  // analysis / split query sees encoded delimiters.
+  RTMP_DELIM_ALT_RE.lastIndex = 0;
+  while ((m = RTMP_DELIM_ALT_RE.exec(s)) !== null) {
+    if (RTMP_COLON_ALT_SET.has(m[0].toLowerCase())) {
+      index.colon.push(m.index);
+      index.colonLen.set(m.index, m[0].length);
+    } else {
+      index.at.push(m.index);
+      index.atLen.set(m.index, m[0].length);
+    }
+  }
+  index.colon.sort((a, b) => a - b);
+  index.at.sort((a, b) => a - b);
   RTMP_EXACT_SCHEME_RE.lastIndex = 0;
   while ((m = RTMP_EXACT_SCHEME_RE.exec(s)) !== null) {
     index.exactStarts.push(m.index);
@@ -236,6 +325,8 @@ function digitsRange(s, start, end, index) {
 // Authority s[e..authEnd) is a healthy host:port /
 // [v6]:port form (colon is a port colon, not userinfo)?
 function hostPortRange(s, e, authEnd, colon, index) {
+  const colonLen = (pos) => (index && index.colonLen.get(pos))
+    || delimAltLengthAt(s, pos, RTMP_COLON_ALTS);
   if (s[e] === '[') {
     const close = index
       ? firstPosAtLeast(index.close, e)
@@ -243,15 +334,19 @@ function hostPortRange(s, e, authEnd, colon, index) {
     if (close >= authEnd) return false;
     const after = close + 1;
     if (after === authEnd) return true;
-    return s[after] === ':'
-      && digitsRange(s, after + 1, authEnd, index);
+    const portColon = index
+      ? firstPosAtLeast(index.colon, after)
+      : after;
+    return portColon === after
+      && digitsRange(
+        s, after + colonLen(after), authEnd, index);
   }
   if (colon <= e || colon >= authEnd) return false;
   const second = index
-    ? firstPosAtLeast(index.colon, colon + 1)
-    : s.indexOf(':', colon + 1);
+    ? firstPosAtLeast(index.colon, colon + colonLen(colon))
+    : Infinity;
   if (second < authEnd) return false;
-  return digitsRange(s, colon + 1, authEnd, index);
+  return digitsRange(s, colon + colonLen(colon), authEnd, index);
 }
 const SEPARATOR_BY_END_CHAR = new Map();
 for (const alt of RTMP_SEPARATOR_ALTS) {
@@ -340,11 +435,44 @@ function nestedAuthorityScheme(raw) {
   const outer = /^rtmps?:\/\//i.exec(raw);
   if (!outer) return null;
   const rest = raw.slice(outer[0].length);
-  const boundary = rest.search(/[/?#]/);
+  const slashAt = rest.indexOf('/');
+  const queryAt = findRtmpQueryStart(rest, 0);
+  const boundary = slashAt === -1 ? queryAt
+    : queryAt === -1 ? slashAt : Math.min(slashAt, queryAt);
   const m = embeddedSchemeLike(rest, 0, false);
   if (!m) return null;
   if (boundary !== -1 && m.index >= boundary) return null;
   return m;
+}
+// Outer authority credential scan (round 34): an '@'
+// (literal or alt) or a non-host:port colon (literal or
+// alt) in the authority of an exact-scheme value.
+// altDelim marks an encoded delimiter, which WHATWG
+// assembly cannot be trusted with. Null when the value
+// has no exact outer scheme.
+function outerAuthorityCredential(raw) {
+  const outerM = /^rtmps?:\/\//i.exec(raw);
+  if (!outerM) return null;
+  const authStart = outerM[0].length;
+  const slashAt = raw.indexOf('/', authStart);
+  const queryAt = findRtmpQueryStart(raw, authStart);
+  let authEnd = raw.length;
+  if (slashAt !== -1) authEnd = Math.min(authEnd, slashAt);
+  if (queryAt !== -1) authEnd = Math.min(authEnd, queryAt);
+  const idx = buildRtmpIndex(raw);
+  const at = firstPosAtLeast(idx.at, authStart);
+  const colon = firstPosAtLeast(idx.colon, authStart);
+  const credential = at < authEnd
+    || (colon < authEnd
+      && !hostPortRange(raw, authStart, authEnd, colon, idx));
+  let altDelim = false;
+  for (const pos of idx.atLen.keys()) {
+    if (pos >= authStart && pos < authEnd) altDelim = true;
+  }
+  for (const pos of idx.colonLen.keys()) {
+    if (pos >= authStart && pos < authEnd) altDelim = true;
+  }
+  return { credential, altDelim, authStart, authEnd };
 }
 function assertValidRtmpUrl(rtmpUrl) {
   const raw = String(rtmpUrl || '').trim();
@@ -360,8 +488,24 @@ function assertValidRtmpUrl(rtmpUrl) {
   if (url.username || url.password) {
     throw new Error('RTMP URL tidak boleh berisi username/password (user:pass@host). Masukkan stream key di kolom Stream key.');
   }
-  if (url.search || url.hash) {
+  // Round 34: a '#' inside a numeric entity (&#58;) is
+  // not a fragment — WHATWG reports it as url.hash, which
+  // rejected healthy embedded entity forms. Only a real
+  // '?'/'#' (entity-aware scan) is query/fragment.
+  if (findRtmpQueryStart(raw, 0) !== -1) {
     throw new Error('RTMP URL tidak boleh berisi query/fragment (?token=...). Masukkan stream key di kolom Stream key.');
+  }
+  // Round 34: encoded credential delimiters in the OUTER
+  // authority (u2%3APASS%40h3, u2&#58;PASS&#64;h3) parse
+  // as an opaque hostname, bypassing url.username. An
+  // alt/literal '@', or a colon that is not a host:port
+  // colon (alt-colon port h3%3A1935 stays healthy), is a
+  // credential and is rejected like user:pass@host.
+  {
+    const outerCred = outerAuthorityCredential(raw);
+    if (outerCred && outerCred.credential) {
+      throw new Error('RTMP URL tidak boleh berisi username/password (user:pass@host). Masukkan stream key di kolom Stream key.');
+    }
   }
   // Round 32/33: a nested scheme in authority position, or
   // an embedded scheme-like form carrying a credential/
@@ -374,7 +518,11 @@ function assertValidRtmpUrl(rtmpUrl) {
   // The error never echoes the value.
   const outer = /^rtmps?:\/\//i.exec(raw);
   if (outer) {
-    const restBoundary = raw.slice(outer[0].length).search(/[/?#]/);
+    const rest = raw.slice(outer[0].length);
+    const slashAt = rest.indexOf('/');
+    const queryAt = findRtmpQueryStart(rest, 0);
+    const restBoundary = slashAt === -1 ? queryAt
+      : queryAt === -1 ? slashAt : Math.min(slashAt, queryAt);
     const boundary = restBoundary === -1
       ? Infinity : outer[0].length + restBoundary;
     const index = buildRtmpIndex(raw);
@@ -419,7 +567,48 @@ function sanitizeRtmpUrl(rtmpUrl) {
   // must never be the step that hides a credential from
   // the redactor. Healthy embedded forms stay exact here
   // and are normalised by assembly as before.
-  const preRedacted = redactEmbeddedRtmpSchemes(raw);
+  let preRedacted = redactEmbeddedRtmpSchemes(raw);
+  // Round 34: an outer-authority credential with encoded
+  // delimiters is an opaque hostname to WHATWG assembly
+  // and would display whole; redact it raw first (the
+  // ***@host placeholder is then dropped by assembly /
+  // the entity manual path below). A healthy alt-colon
+  // port is not a credential and stays exact.
+  {
+    const outerCred = outerAuthorityCredential(preRedacted);
+    if (outerCred && outerCred.credential && outerCred.altDelim) {
+      preRedacted = redactRtmpCredentials(preRedacted);
+    }
+  }
+  // Round 34 minor: a numeric entity in a healthy value
+  // (rtmp://host/live/rtmp&#58;//h3/live) was truncated
+  // by WHATWG assembly at the entity '#' (display showed
+  // .../rtmp&). Assemble manually instead: strip tab/
+  // newline as WHATWG would, cut a REAL query/fragment,
+  // drop outer userinfo (literal or alt '@'), keep the
+  // rest byte-exact. Embedded credentials were already
+  // redacted above; an outer alt credential likewise
+  // arrives here as ***@host and its userinfo is dropped.
+  if (/&#x?[0-9a-f]+;/i.test(preRedacted)) {
+    const flat = preRedacted.replace(/[\t\r\n]/g, '');
+    const outerM = /^(rtmps?:\/\/)/i.exec(flat);
+    if (!outerM) return '';
+    const authStart = outerM[0].length;
+    const slashAt = flat.indexOf('/', authStart);
+    const queryAt = findRtmpQueryStart(flat, authStart);
+    let authEnd = flat.length;
+    if (slashAt !== -1) authEnd = Math.min(authEnd, slashAt);
+    if (queryAt !== -1) authEnd = Math.min(authEnd, queryAt);
+    let authority = flat.slice(authStart, authEnd);
+    const atInfo = lastAtBefore(authority, authority.length);
+    if (atInfo) authority = authority.slice(atInfo.pos + atInfo.len);
+    if (!authority || /\s/.test(authority)) return '';
+    const tailEnd = queryAt === -1 ? flat.length : queryAt;
+    const tail = slashAt === -1 || slashAt > tailEnd
+      ? '' : flat.slice(slashAt, tailEnd);
+    return redactEmbeddedRtmpSchemes(
+      outerM[0].toLowerCase() + authority + tail);
+  }
   let url;
   try {
     url = new URL(preRedacted);
@@ -644,7 +833,7 @@ function rtmpExtensionEnd(text, pos, allowAtStart, ctx, index) {
       : rtmpChunkEnd(text, dEnd);
     const chunk = text.slice(dEnd, cEnd);
     if (/^rtmps?:\/\//i.test(chunk)) return fail(dEnd, false);
-    const at = chunk.indexOf('@');
+    const at = firstAtIn(chunk);
     if (at !== -1) {
       const sep = chunk.indexOf('://');
       if (sep !== -1 && sep < at) return fail(dEnd, false);
@@ -804,10 +993,12 @@ function redactRtmpToken(scheme, token, extendedDelim) {
     }
     return scheme + '***';
   }
-  let delim;
+  // Round 34: the delimiter '@' may be encoded; blank
+  // through its full alt form, keep the host after it.
+  let delimInfo;
   if (!a.invalid) {
     const bound = a.firstSlash === -1 ? token.length : a.firstSlash;
-    delim = token.slice(0, bound).lastIndexOf('@');
+    delimInfo = lastAtBefore(token, bound);
   } else {
     const lastSlash = token.lastIndexOf('/');
     let slashesAfterAt = 0;
@@ -815,13 +1006,14 @@ function redactRtmpToken(scheme, token, extendedDelim) {
       if (token[k] === '/') slashesAfterAt++;
     }
     if (lastSlash !== -1 && slashesAfterAt >= 2) {
-      delim = token.slice(0, lastSlash).lastIndexOf('@');
-      if (delim === -1) delim = token.lastIndexOf('@');
+      delimInfo = lastAtBefore(token, lastSlash)
+        || lastAtBefore(token, token.length);
     } else {
-      delim = token.lastIndexOf('@');
+      delimInfo = lastAtBefore(token, token.length);
     }
   }
-  return scheme + '***@' + blankRtmpQuery(token.slice(delim + 1));
+  const delimEnd = delimInfo ? delimInfo.pos + delimInfo.len : 0;
+  return scheme + '***@' + blankRtmpQuery(token.slice(delimEnd));
 }
 
 function redactRtmpCredentials(text) {
@@ -1072,7 +1264,7 @@ function rtmpTokenHoldLength(s, schemeStart, schemeEnd, limit, ctx, index) {
         const cEnd = Math.min(
           firstPosAtLeast(index.delim, dEnd), s.length);
         const chunk = s.slice(dEnd, cEnd);
-        if (!chunk || chunk.includes('@')
+        if (!chunk || firstAtIn(chunk) !== -1
           || /^rtmps?:\/\//i.test(chunk)) {
           incomplete = false; break;
         }
@@ -1292,6 +1484,27 @@ function canonicalRtmpUrl(rtmpUrl) {
     return redacted.slice(0, embedded.index).toLowerCase()
       + redacted.slice(embedded.index);
   }
+  // Round 34: encoded credential delimiters in the outer
+  // authority parse as an opaque hostname and assembly
+  // would lowercase/leak the password (u2%3apass%40h3).
+  // Redact the raw value instead (differing embedded
+  // passwords equate, over-block, never leak); the
+  // resulting ***@host placeholder canonicalises to
+  // itself below, so canonicalising is idempotent. A
+  // healthy alt-colon port (h3%3A1935) assembles as
+  // before.
+  {
+    const outerCred = outerAuthorityCredential(raw);
+    // Only when WHATWG sees no userinfo at all is the
+    // authority opaque; a literal '@' userinfo containing
+    // %40 in the password is dropped by assembly as
+    // before and still equates with the clean twin.
+    if (outerCred && outerCred.credential && outerCred.altDelim
+      && !url.username && !url.password) {
+      return redactRtmpCredentials(raw.replace(/\/+$/, ''))
+        .replace(/^rtmps?:\/\//i, (m) => m.toLowerCase());
+    }
+  }
   const host = canonicalHost(url.hostname);
   const defaultPort = scheme === 'rtmp' ? '1935' : '443';
   const port = url.port && url.port !== defaultPort
@@ -1311,6 +1524,18 @@ function canonicalRtmpUrl(rtmpUrl) {
   // credential and all in the canonical form, which must
   // never leak. Redact the embedded scheme onward only;
   // the main path/query stay exact.
+  // Round 34: a redacted ***@host authority (the canonical
+  // form of an encoded-delimiter credential above, or a
+  // legacy invalid-authority fallback) stays as-is instead
+  // of assembly dropping the placeholder, so canonical
+  // forms are idempotent and never equate with the clean
+  // twin by accident.
+  const authorityRaw = rest
+    ? raw.slice(raw.indexOf('://') + 3, rest[0].length) : '';
+  if (authorityRaw.startsWith('***@')) {
+    return redactEmbeddedRtmpSchemes(
+      scheme + '://' + authorityRaw + path + rawSuffix);
+  }
   return redactEmbeddedRtmpSchemes(
     scheme + '://' + host + port + path + rawSuffix);
 }
@@ -1341,7 +1566,8 @@ module.exports = {
   canonicalRtmpUrl, sameRtmpTarget, rtmpHoldbackLength,
   rtmpSchemeLikeRe, RTMP_SCHEME_LIKE_SOURCE, isExactRtmpScheme,
   isNonSyntacticSchemeLike, schemeLikeTokenBearing,
-  RTMP_SEPARATOR_SOURCE, RTMP_SEPARATOR_ALTS, buildRtmpIndex,
+  RTMP_SEPARATOR_SOURCE, RTMP_SEPARATOR_ALTS, RTMP_AT_ALTS,
+  buildRtmpIndex,
   findRtmpQueryStart,
   partialSchemeLikeSuffixLength,
 };

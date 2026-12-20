@@ -185,54 +185,81 @@ function redactTargetPiece(piece) {
 
 function redactRtmpTargets(text) {
   const cleaned = redactRtmpCredentials(text);
-  const targetRe = new RegExp(
-    '(?:' + RTMP_SCHEME_LIKE_SOURCE + ')[^\\s]+', 'gi');
-  return cleaned.replace(targetRe, (whole) => {
-    // Split at every embedded scheme: glued URLs each blank
-    // their own key, delimiters between them are preserved
-    // as the suffix/boundary of the preceding piece.
-    // Round 32/33: scheme-like embedded forms split too,
-    // except a syntactic form right after the outer scheme
-    // with a healthy token — that is a host named rtmp
-    // (rtmp://rtmp/live/key), whose key the whole piece
-    // already blanks. hasPath is tracked incrementally and
-    // bearing uses one position index, so many embedded
-    // matches in one glued run stay linear.
-    const starts = [0];
-    const index = buildRtmpIndex(whole);
-    const embedded = rtmpSchemeLikeRe();
-    let scannedUpTo = 0;
-    let hasPath = false;
-    let m;
-    while ((m = embedded.exec(whole)) !== null) {
-      if (m.index === 0) {
-        scannedUpTo = m[0].length;
+  // Round 34: scan scheme-like candidates over the whole
+  // text, not one non-space run at a time. A whitespace-
+  // interleaved embedded scheme glued onto a run
+  // (host/live/r tmp://h3/live/KEY, rtmp: //h3/live/KEY,
+  // tab/vtab/formfeed/NBSP in any scheme position) starts
+  // inside the outer run but its token continues past the
+  // whitespace, so the old [^\s]+ run match ended at the
+  // interleave and the embedded key leaked (standalone
+  // interleaved targets were already safe). Candidates
+  // are selected earliest-first; a candidate starting
+  // inside the current piece splits it (truncating the
+  // outer piece at the embedded start) when it is an
+  // exact / non-syntactic form, bears a credential/query,
+  // or follows a path separator — a syntactic healthy
+  // host named rtmp (rtmp://rtmp/live/key) does not split.
+  // Linear: non-space run ends are precomputed once, one
+  // position index feeds bearing, and each piece's first
+  // separator is cached.
+  const index = buildRtmpIndex(cleaned);
+  const runEnds = [];
+  const runRe = /\S+/g;
+  let runMatch;
+  while ((runMatch = runRe.exec(cleaned)) !== null) {
+    runEnds.push(runMatch.index + runMatch[0].length);
+  }
+  const runEndAt = (pos) => {
+    let lo = 0;
+    let hi = runEnds.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (runEnds[mid] <= pos) lo = mid + 1; else hi = mid;
+    }
+    return lo < runEnds.length ? runEnds[lo] : cleaned.length;
+  };
+  const pieces = [];
+  const embedded = rtmpSchemeLikeRe();
+  let m;
+  while ((m = embedded.exec(cleaned)) !== null) {
+    const schemeEnd = m.index + m[0].length;
+    const tokenEnd = runEndAt(schemeEnd);
+    // Scheme with no following token (prose "rtmp:" at the
+    // end of a run) is not a target.
+    if (tokenEnd <= schemeEnd) continue;
+    const prev = pieces[pieces.length - 1];
+    if (prev && m.index < prev.end) {
+      if (prev.firstSep === undefined) {
+        TARGET_SEP_GLOBAL_RE.lastIndex = prev.schemeEnd;
+        const sep = TARGET_SEP_GLOBAL_RE.exec(cleaned);
+        prev.firstSep = sep && sep.index < prev.end
+          ? sep.index : -1;
+      }
+      const hasPath = prev.firstSep !== -1
+        && prev.firstSep < m.index;
+      if (!isExactRtmpScheme(m[0])
+        && !isNonSyntacticSchemeLike(m[0])
+        && !hasPath
+        && !schemeLikeTokenBearing(
+          cleaned, schemeEnd, m[0], true, index)) {
         continue;
       }
-      if (!hasPath) {
-        TARGET_SEP_GLOBAL_RE.lastIndex = scannedUpTo;
-        const sep = TARGET_SEP_GLOBAL_RE.exec(whole);
-        if (sep && sep.index < m.index) hasPath = true;
-      }
-      scannedUpTo = Math.max(scannedUpTo, m.index);
-      if (isExactRtmpScheme(m[0])
-        || isNonSyntacticSchemeLike(m[0])
-        || schemeLikeTokenBearing(
-          whole, m.index + m[0].length, m[0], true, index)
-        || hasPath) {
-        starts.push(m.index);
-        scannedUpTo = m.index + m[0].length;
-        hasPath = false;
-      }
+      prev.end = m.index;
+      pieces.push({ start: m.index, schemeEnd, end: tokenEnd });
+    } else if (!prev || m.index >= prev.end) {
+      pieces.push({ start: m.index, schemeEnd, end: tokenEnd });
     }
-    let out = '';
-    for (let k = 0; k < starts.length; k++) {
-      const pieceEnd = k + 1 < starts.length
-        ? starts[k + 1] : whole.length;
-      out += redactTargetPiece(whole.slice(starts[k], pieceEnd));
-    }
-    return out;
-  });
+  }
+  let out = '';
+  let cursor = 0;
+  for (const piece of pieces) {
+    if (piece.start < cursor) continue;
+    out += cleaned.slice(cursor, piece.start)
+      + redactTargetPiece(cleaned.slice(piece.start, piece.end));
+    cursor = piece.end;
+  }
+  return out + cleaned.slice(cursor);
 }
 
 // Longest suffix of `text` that is a proper prefix of `secret`. That
