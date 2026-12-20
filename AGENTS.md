@@ -101,7 +101,13 @@ src/audioManager.js    Audio tracks manager (probe, register, remove, list).
 src/youtubeManager.js  YouTube OAuth multi-channel — exchangeCodeAndStore
                        (tanpa akun hantu), validateAccount/getStatus
                        (connected = tervalidasi segar), getAccessToken(id),
-                       disconnect(id?) per-token.
+                       disconnect(id?) per-token. Penjaga koneksi:
+                       startConnectionGuard (cek latar tiap 6 jam, jeda
+                       boot 60 dtk, timer unref) — mati definitif
+                       (invalid_grant/invalid_client/401/mismatch)
+                       persisten di connection_state/checked_at/error +
+                       lonceng notifikasi; gangguan sesaat
+                       (jaringan/kuota/5xx) tidak menandai mati.
 src/youtubeCredentials.js Kredensial OAuth app: form panel (settings,
                        secret terenkripsi secretBox) didahulukan, .env
                        fallback; dibaca segar tiap pemakaian.

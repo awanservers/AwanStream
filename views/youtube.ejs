@@ -30,6 +30,9 @@
   // hanya untuk render tanpa flag server.
   const _isFreshValid = (acc) => {
     if (!acc || acc.verified === false) return false;
+    // Penjaga koneksi: status mati persisten mengalahkan label valid
+    // mana pun — sumber yang sama dengan lonceng notifikasi.
+    if (acc.connection_state === 'dead') return false;
     if (acc.validation_state !== 'valid' || !acc.channel_id) return false;
     if (!acc.last_validated_at) return false;
     const raw = String(acc.last_validated_at);
@@ -267,7 +270,10 @@
                 <% if (acc.liveReady === false) { %>
                   <div class="yt-badge-active" title="Channel ini terhubung sebelum fitur event otomatis; izin youtube.force-ssl belum diberikan">PERLU TAUTKAN ULANG UNTUK EVENT OTOMATIS</div>
                 <% } %>
-                <% if (_isFreshValid(acc)) { %>
+                <% if (acc.connection_state === 'dead') { %>
+                  <div class="yt-badge-active" title="<%= acc.connection_error || 'Koneksi channel ini mati' %>">PERLU TAUTKAN ULANG</div>
+                  <div class="yt-cred-meta"><%= acc.connection_error || 'Koneksi channel ini mati — tautkan ulang.' %><% if (acc.connection_checked_at) { %> Terakhir dicek: <%= formatTime(acc.connection_checked_at) %>.<% } %></div>
+                <% } else if (_isFreshValid(acc)) { %>
                   <div class="yt-badge-active">TERVERIFIKASI</div>
                 <% } else { %>
                   <div class="yt-badge-active" title="<%= acc.validation_error || (acc.validation_state === 'valid' ? 'Validasi sudah basi atau token tidak bisa didekripsi — validasi ulang / hubungkan ulang' : '') %>"><%= acc.validation_state === 'invalid' ? 'TIDAK VALID — HUBUNGKAN ULANG' : 'BELUM TERVERIFIKASI' %></div>

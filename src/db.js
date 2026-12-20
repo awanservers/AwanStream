@@ -1329,6 +1329,40 @@ function ensureSchemaInner() {
   addyt('validation_state', 'TEXT', "'unknown'");
   addyt('last_validated_at', 'DATETIME', 'NULL');
   addyt('validation_error', 'TEXT', 'NULL');
+  // Penjaga koneksi YouTube (cek latar tiap 6 jam): status mati/ok
+  // yang PERSISTEN dan terpisah dari validation_state. validation
+  // 'unknown' (gangguan sesaat: jaringan/kuota/5xx) tidak boleh
+  // menghapus bukti channel mati, dan sebaliknya gangguan sesaat
+  // tidak boleh menandai channel sehat sebagai mati. connection_state
+  // NULL = belum pernah ada hasil definitif; 'ok' | 'dead' sesudahnya.
+  // connection_error hanya alasan ringkas buatan aplikasi (tanpa
+  // secret / label mentah API).
+  const connectionStateAdded = addyt('connection_state', 'TEXT', 'NULL');
+  addyt('connection_checked_at', 'DATETIME', 'NULL');
+  addyt('connection_error', 'TEXT', 'NULL');
+  if (connectionStateAdded) {
+    // Backfill sekali saat kolom baru lahir di DB lama: hasil
+    // validasi terakhir yang sudah diketahui menjadi titik awal,
+    // supaya channel yang sudah terbukti invalid langsung tampil
+    // di lonceng tanpa menunggu cek latar pertama. 'unknown' tetap
+    // NULL (belum ada bukti definitif), alasan dibuat generik —
+    // validation_error lama tidak disalin mentah.
+    try {
+      db.exec(`UPDATE youtube_accounts SET
+        connection_state = CASE validation_state
+          WHEN 'valid' THEN 'ok'
+          WHEN 'invalid' THEN 'dead'
+          ELSE NULL END,
+        connection_checked_at = last_validated_at,
+        connection_error = CASE WHEN validation_state = 'invalid'
+          THEN 'Koneksi tidak valid — tautkan ulang channel ini'
+          ELSE NULL END`);
+    } catch (err) {
+      console.error('[db] Backfill status koneksi YouTube gagal: '
+        + (err && err.message ? err.message : String(err))
+        + '. Penjaga koneksi akan mengisinya pada cek latar pertama.');
+    }
+  }
   // Channel menyembunyikan jumlah subscriber: API melaporkan 0 yang
   // bukan nol sungguhan; flag ini mencegah UI menampilkan 0 menyesatkan.
   addyt('hidden_subscriber_count', 'INTEGER NOT NULL', '0');

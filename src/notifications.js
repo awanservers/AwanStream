@@ -1,7 +1,10 @@
-// Notifikasi topbar dari data nyata: stream yang sedang live, riwayat
-// stream terakhir (selesai/gagal), dan jadwal terdekat. Tidak ada tabel
-// notifikasi tersendiri; tiga query kecil LIMIT + cache 15 detik supaya
-// render layout di semua halaman tetap ringan.
+// Notifikasi topbar dari data nyata: channel YouTube yang koneksinya
+// mati (penjaga koneksi, status persisten connection_state='dead'),
+// stream yang sedang live, riwayat stream terakhir (selesai/gagal),
+// dan jadwal terdekat. Tidak ada tabel notifikasi tersendiri; query
+// kecil + cache 15 detik supaya render layout di semua halaman tetap
+// ringan. Cache dibatalkan youtubeManager tiap status koneksi berubah
+// supaya item mati muncul/hilang tanpa menunggu cache kedaluwarsa.
 const { db } = require('./db');
 const {
   parseScheduleTime, sortByScheduleStart,
@@ -10,6 +13,10 @@ const { parseExactId, normalizeRow } = require('./exactId');
 
 const CACHE_MS = 15 * 1000;
 let cache = { at: 0, value: { items: [], badge: 0 } };
+
+function invalidateNotifications() {
+  cache = { at: 0, value: { items: [], badge: 0 } };
+}
 
 // Round 21: satu definisi waktu tersimpan (scheduleTime):
 // space/no-zone = UTC, offset dihormati, date-only = tengah
@@ -37,6 +44,32 @@ function getNotifications() {
   if (now - cache.at < CACHE_MS) return cache.value;
 
   const items = [];
+
+  // Channel YouTube mati menurut penjaga koneksi: paling atas dan
+  // ikut badge selama mati (bukan hanya 24 jam seperti kegagalan
+  // stream). Sumber yang sama dengan badge halaman YouTube
+  // (connection_state). Query dibungkus sendiri: DB eksotis tanpa
+  // kolom itu tidak boleh menjatuhkan notifikasi lain.
+  let deadChannels = [];
+  try {
+    deadChannels = db.prepare(`
+      SELECT channel_title, channel_id, connection_checked_at
+      FROM youtube_accounts
+      WHERE connection_state = 'dead'
+      ORDER BY connection_checked_at ASC, id ASC
+    `).all();
+  } catch (_) {
+    deadChannels = [];
+  }
+  for (const ch of deadChannels) {
+    const name = ch.channel_title || ch.channel_id || 'YouTube';
+    items.push({
+      kind: 'error',
+      title: 'Channel YouTube "' + name + '" perlu tautkan ulang',
+      time: relativeTime(parseDbTime(ch.connection_checked_at), now),
+      href: '/youtube',
+    });
+  }
 
   // Sedang live sekarang.
   const running = db.prepare(`
@@ -108,10 +141,11 @@ function getNotifications() {
     });
   }
 
-  // Badge hanya untuk kegagalan 24 jam terakhir, bukan angka
-  // hiasan. Epoch di JS: perbandingan teks lama salah untuk
-  // format space/offset dan menormalisasi tanggal mustahil.
-  const badge = db.prepare(`
+  // Badge hanya untuk kegagalan 24 jam terakhir plus channel
+  // YouTube yang masih mati, bukan angka hiasan. Epoch di JS:
+  // perbandingan teks lama salah untuk format space/offset dan
+  // menormalisasi tanggal mustahil.
+  const badge = deadChannels.length + db.prepare(`
     SELECT stopped_at, started_at FROM stream_history
     WHERE status = 'error'
   `).all().filter((h) => {
@@ -123,4 +157,9 @@ function getNotifications() {
   return cache.value;
 }
 
-module.exports = { getNotifications, _parseDbTime: parseDbTime };
+module.exports = {
+  getNotifications,
+  invalidateNotifications,
+  _parseDbTime: parseDbTime,
+  _resetCacheForTest: invalidateNotifications,
+};
