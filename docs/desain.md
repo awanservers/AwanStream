@@ -203,7 +203,7 @@ Border radius: 8px. Height: 36px (default), 32px (small), 40px (large).
 
 **Modals:**
 - Upload: drag & drop zone + file picker, progress bar, title input, folder selector
-- Import URL: URL input, auto-detect source badge (GDrive/Mega/etc), title
+- Import URL: URL input, auto-detect source badge (GDrive/direct), title
 - Prepare: preset dropdown, x264 preset, source info card, compatibility note
 - Job detail: progress bar + stats + log viewer + cancel button
 - Edit video: title + folder dropdown

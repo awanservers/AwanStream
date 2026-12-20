@@ -329,7 +329,7 @@ router.get('/:id/status', (req, res) => {
   });
 });
 
-// Import video from URL (Google Drive, Mega, MediaFire, direct link).
+// Import video from URL (Google Drive, direct link).
 async function handleVideoUrlImport(req, res) {
   const { url, title, folder_id } = req.body;
   const folder = assetGuard.resolveFolder(db, folder_id, 'video');

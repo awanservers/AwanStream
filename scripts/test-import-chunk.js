@@ -2,7 +2,8 @@
 //   1. audio/image URL import capped like direct upload, with overall +
 //      idle timeout and cancel — a slow/oversized source can no longer
 //      hang the request or fill the disk
-//   2. Mega/MediaFire imports keep the original filename + extension
+//   2. removed Mega/MediaFire imports are rejected clearly; direct/
+//      Content-Disposition imports keep the original filename + ext
 //   3. chunked upload validates exact chunk sizes; a complete session
 //      whose finalize fails stays resumable (chunks kept, partial
 //      merged file removed)
@@ -28,12 +29,20 @@
 //      re-enables the button for retry (import-url.js, fake DOM)
 //  13. reconcile also sweeps unreferenced files in the uploads root
 //      (crash between rename-to-discovered and the DB update)
+//  14. trailing-dot hosts and the official .io domain stay blocked,
+//      including on a real redirect hop from a local server
+//  15. two/three trailing dots stay blocked too (stripping one left
+//      the resolvable one-dot form), on the direct path and on a
+//      redirect hop; two-dot localhost is rejected and two-dot
+//      Drive still detects as gdrive
 // Exits non-zero on the first failure so CI actually gates on it.
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const vm = require('vm');
+const http = require('http');
+const https = require('https');
 const { Readable } = require('stream');
 
 // NOTE: no real-DB reconcile here. downloader.reconcileOnBoot is only
@@ -44,6 +53,7 @@ const downloader = require('../src/downloader');
 const diskCheck = require('../src/diskCheck');
 diskCheck.getStats = () => ({ total: 1e12, free: 9e11, used: 1e11, percentUsed: 10 });
 const chunkUpload = require('../src/chunkUpload');
+const { parseImportUrl, safeGet } = require('../src/urlGuard');
 
 let passed = 0;
 async function ok(name, fn) {
@@ -173,7 +183,7 @@ async function runChecks() {
     assert.strictEqual(downloader.cancel('dl_nope'), false);
   });
 
-  // ── 3. Original filename (Mega/MediaFire/Content-Disposition) ───────
+  // ── 3. Original filename (Content-Disposition) + removed sources ───
   await ok('Content-Disposition filename parsing (quoted + RFC 5987)', () => {
     assert.strictEqual(
       downloader.parseContentDispositionFilename('attachment; filename="Lagu Saya.flac"'),
@@ -186,20 +196,160 @@ async function runChecks() {
     assert.strictEqual(downloader.parseContentDispositionFilename('inline'), null);
   });
 
-  await ok('MediaFire page filename parsing keeps name + extension', () => {
+  await ok('removed Mega/MediaFire import URLs are rejected, never direct-downloaded', async () => {
+    const removed = [
+      'https://mega.nz/file/abc123#key',
+      'https://mega.co.nz/file/abc123',
+      'https://www.mediafire.com/file/abc123/song.mp3/file',
+      'https://mediafire.com/file/abc123',
+      // Download subdomains (the old direct-download hosts) too.
+      'https://download1234.mediafire.com/abc/song.mp3',
+      'https://g.api.mega.co.nz/cs',
+      'https://mega.io/file/abc123',
+      'https://help.mega.io/file/abc123',
+      // Trailing dot (DNS root label) must not slip the blocklist.
+      'https://mega.nz./file/abc123#key',
+      'https://mega.co.nz./file/abc123',
+      'https://mega.io./file/abc123',
+      'https://help.mega.io./file/abc123',
+      'https://www.mediafire.com./file/abc123/song.mp3/file',
+      'https://download1234.mediafire.com./abc/song.mp3',
+      // Two/three trailing dots: stripping a single dot left the
+      // one-dot form, which still resolves and downloads.
+      'https://mega.nz../file/abc123#key',
+      'https://mega.nz.../file/abc123#key',
+      'https://mega.co.nz../file/abc123',
+      'https://mega.io../file/abc123',
+      'https://help.mega.io.../file/abc123',
+      'https://www.mediafire.com../file/abc123/song.mp3/file',
+      'https://download1234.mediafire.com.../abc/song.mp3',
+    ];
+    for (const u of removed) {
+      assert.throws(() => parseImportUrl(u), /tidak lagi didukung/, u);
+      assert.throws(() => downloader.detectSource(u), /tidak lagi didukung/, u);
+      // safeGet validates before any request, and revalidates every
+      // redirect hop through parseImportUrl, so a direct link that
+      // redirects to a removed host is rejected at that hop too.
+      await assert.rejects(safeGet(u), /tidak lagi didukung/, u);
+      const dir = path.join(tmpDir, 'removed-source');
+      await assert.rejects(
+        downloader.downloadFileToDir(u, dir, '.mp3', { maxBytes: 1024 }),
+        /tidak lagi didukung/, u);
+      assert.throws(
+        () => downloader.startFileImport({
+          url: u, targetDir: dir, defaultExt: '.mp3', maxBytes: 1024,
+        }),
+        /tidak lagi didukung/, u);
+      await assert.rejects(downloader.start(u, 'x', null),
+        /tidak lagi didukung/, u);
+    }
+    // Lookalike hosts are not the removed services and stay direct;
+    // Drive detection is untouched.
     assert.strictEqual(
-      downloader.parseMediaFireFilename(
-        '<div class="filename">track-final.flac</div>'),
-      'track-final.flac');
+      downloader.detectSource('https://notmega.nz/video.mp4'), 'direct');
     assert.strictEqual(
-      downloader.parseMediaFireFilename(
-        '<title>cover art.png - MediaFire</title>'),
-      'cover art.png');
+      downloader.detectSource('https://mega.nz.example.com/video.mp4'), 'direct');
     assert.strictEqual(
-      downloader.parseMediaFireFilename(
-        '<meta property="og:title" content="song &amp; dance.mp3">'),
-      'song & dance.mp3');
-    assert.strictEqual(downloader.parseMediaFireFilename('<title>MediaFire</title>'), null);
+      downloader.detectSource('https://notmega.io./video.mp4'), 'direct');
+    assert.strictEqual(
+      downloader.detectSource('https://mega.io.example.com/video.mp4'), 'direct');
+    assert.strictEqual(
+      downloader.detectSource('https://notmega.nz../video.mp4'), 'direct');
+    assert.strictEqual(
+      downloader.detectSource('https://mega.nz.example.com.../video.mp4'), 'direct');
+    assert.strictEqual(
+      downloader.detectSource('https://drive.google.com./file/d/abc/view'), 'gdrive');
+    assert.strictEqual(
+      downloader.detectSource('https://drive.google.com../file/d/abc/view'), 'gdrive');
+    assert.strictEqual(
+      downloader.detectSource('https://drive.google.com.../file/d/abc/view'), 'gdrive');
+    assert.strictEqual(
+      downloader.detectSource('https://drive.google.com/file/d/abc/view'), 'gdrive');
+    // Two/three-dot localhost and dot-only hosts are rejected, not
+    // treated as direct links.
+    for (const u of ['http://localhost../', 'http://localhost.../',
+      'https://../video.mp4', 'https://.../video.mp4']) {
+      assert.throws(() => parseImportUrl(u), /tidak diizinkan/, u);
+      assert.throws(() => downloader.detectSource(u), /tidak diizinkan/, u);
+    }
+    assert.strictEqual(
+      downloader.detectSource('https://example.com/video.mp4'), 'direct');
+    // The removed downloader surface is gone, not just hidden.
+    assert.strictEqual(downloader.parseMediaFireFilename, undefined);
+  });
+
+  await ok('redirect hop to a removed host is rejected (real local server)', async () => {
+    // Real HTTP redirector on loopback. safeGet's SSRF guard rightly
+    // refuses loopback as an import target, so the test injects agents
+    // whose lookup maps only the initial (public-looking) host to the
+    // local server; a lookup for any other host fails loudly, proving
+    // a forbidden hop is rejected by parseImportUrl before any
+    // connection to it is attempted.
+    const targets = {
+      '/to-removed-dot': 'https://mega.nz./file/abc123',
+      '/to-removed-dl-dot': 'https://download1234.mediafire.com./abc/song.mp3',
+      '/to-removed-io': 'https://mega.io/file/abc123',
+      '/to-removed-io-sub': 'https://help.mega.io/file/abc123',
+      '/to-removed-io-dot': 'https://mega.io./file/abc123',
+      '/to-removed-two-dot': 'https://mega.nz../file/abc123',
+      '/to-removed-three-dot': 'https://download1234.mediafire.com.../abc/song.mp3',
+      '/to-removed-io-two-dot': 'https://mega.io../file/abc123',
+      '/to-localhost-two-dot': 'http://localhost../admin',
+      '/to-final': '/final',
+    };
+    const forbidden = Object.keys(targets).filter((r) => r !== '/to-final');
+    const hits = [];
+    const server = http.createServer((req, res) => {
+      hits.push(req.url);
+      if (req.url === '/final') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('direct-ok');
+        return;
+      }
+      const location = targets[req.url];
+      if (!location) { res.writeHead(404); res.end(); return; }
+      res.writeHead(302, { Location: location });
+      res.end();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const lookups = [];
+    const lookup = (hostname, options, callback) => {
+      if (typeof options === 'function') { callback = options; options = {}; }
+      lookups.push(hostname);
+      if (hostname !== 'redirect.example.test') {
+        return callback(new Error('unexpected lookup: ' + hostname));
+      }
+      if (options && options.all) {
+        return callback(null, [{ address: '127.0.0.1', family: 4 }]);
+      }
+      return callback(null, '127.0.0.1', 4);
+    };
+    const httpAgent = new http.Agent({ lookup });
+    const httpsAgent = new https.Agent({ lookup });
+    try {
+      const base = 'http://redirect.example.test:' + server.address().port;
+      // proxy: false keeps the test hermetic on machines whose
+      // environment sets HTTP(S)_PROXY (axios would route via it).
+      const opts = { httpAgent, httpsAgent, timeout: 5000, proxy: false };
+      for (const route of forbidden) {
+        const expected = route.includes('localhost')
+          ? /tidak diizinkan/ : /tidak lagi didukung/;
+        await assert.rejects(safeGet(base + route, opts), expected, route);
+      }
+      // A redirect to an allowed direct file still works end to end.
+      const res = await safeGet(base + '/to-final', opts);
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(res.data, 'direct-ok');
+      // Only the initial host was ever resolved/connected to, and the
+      // local server saw exactly one request per case (+ the final).
+      assert.deepStrictEqual(
+        lookups.filter((h) => h !== 'redirect.example.test'), []);
+      assert.deepStrictEqual(hits, [...forbidden, '/to-final', '/final']);
+    } finally {
+      httpAgent.destroy();
+      httpsAgent.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   await ok('unsupported extension is rejected before any download', async () => {
@@ -867,21 +1017,13 @@ async function runChecks() {
 
   // ── 10. Idle pre-stream, ENOSPC, chunk init validation ──────────────
   await ok('idle timeout covers the pre-stream phase', async () => {
-    await assert.rejects(
-      downloader.withIdleTimeout(new Promise(() => {}), null, 30), /timeout/i);
-    assert.strictEqual(
-      await downloader.withIdleTimeout(Promise.resolve('ok'), null, 1000), 'ok');
-    const controller = new AbortController();
-    const pending = downloader.withIdleTimeout(
-      new Promise(() => {}), controller.signal, 5000);
-    controller.abort(new Error('Import dibatalkan oleh pengguna.'));
-    await assert.rejects(pending, /dibatalkan/);
-    // Every pre-stream HTTP request carries the idle timeout.
+    // Every pre-stream HTTP request (Drive pre-flight, Drive download,
+    // direct download) carries the idle timeout as its socket timeout.
     const dl = fs.readFileSync(path.join(__dirname, '..', 'src/downloader.js'), 'utf8');
     const wired = dl.split('timeout: resolveIdleTimeoutMs(opts)').length - 1;
-    assert.ok(wired >= 4, 'only ' + wired + ' pre-stream requests idle-bounded');
-    assert.ok(dl.includes('withIdleTimeout(file.loadAttributes()'),
-      'Mega loadAttributes not idle-bounded');
+    assert.ok(wired >= 3, 'only ' + wired + ' pre-stream requests idle-bounded');
+    assert.strictEqual(downloader.resolveIdleTimeoutMs({ idleTimeoutMs: 42 }), 42);
+    assert.ok(downloader.resolveIdleTimeoutMs({}) > 0);
   });
 
   await ok('ENOSPC stops the Google Drive retry loop', () => {

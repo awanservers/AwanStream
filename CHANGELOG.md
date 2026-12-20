@@ -9,6 +9,9 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+### Removed
+- **Import dari Mega dan MediaFire dihapus tuntas** (keputusan user): downloader khusus kedua sumber itu, dependensi `megajs`, dan seluruh penyebutannya di UI/docs dibuang. URL Mega/MediaFire (termasuk domain resmi .io-nya, subdomain unduhannya, varian trailing dot berapa pun, dan redirect ke sana) kini ditolak dengan pesan jelas, bukan diam-diam diunduh sebagai direct link. Import Google Drive dan direct link tetap seperti sebelumnya; file yang sudah terlanjur terimport tidak disentuh.
+
 ## [0.2.28] - 2026-12-19
 
 ### Removed

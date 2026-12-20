@@ -73,8 +73,6 @@ Dokumentasi per-fitur AwanStream. Untuk setiap fitur: apa fungsinya, cara pakain
 
 **Sources yang di-support:**
 - **Google Drive** — multi-URL fallback dengan cookie handling untuk file besar
-- **Mega.nz** — via `megajs` library
-- **MediaFire** — scrape download link dari halaman
 - **Direct URL** — file .mp4/.mkv/dll yang bisa di-GET langsung
 
 **Cara pakai:**
@@ -87,7 +85,7 @@ Dokumentasi per-fitur AwanStream. Untuk setiap fitur: apa fungsinya, cara pakain
 - Module: `src/downloader.js`
 - Endpoint: `POST /videos/import-url`, progress: `GET /videos/download/:jobId/progress`
 - State: `jobs: Map<jobId, { progress, cancel }>`
-- `detectSource(url)` return `'gdrive' | 'mega' | 'mediafire' | 'direct'`
+- `detectSource(url)` return `'gdrive' | 'direct'`
 - Video row dibuat dengan status `downloading` langsung (visible di library)
 - Setelah sukses: update size, probe video info, status `uploaded`
 - Failure: file partial dihapus, status `error`
