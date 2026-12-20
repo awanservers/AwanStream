@@ -398,7 +398,7 @@ function completeEventForSchedule(sch, identity) {
   trackEventTask('complete:' + scheduleRowKey(sch, identity),
     youtubeLive.completeActiveRunForSchedule(sch.id));
 }
-async function launchEventSchedule({ sch, stream, video, audioPath, sm, activeDb }) {
+async function launchEventSchedule({ sch, stream, video, audioPath, sm, activeDb, nowMsFn }) {
   const failSchedule = (message) => {
     // Hanya jadwal yang masih 'started' yang ditandai error; jadwal
     // yang sudah di-pause/dibatalkan user selama event dibuat tidak
@@ -427,8 +427,15 @@ async function launchEventSchedule({ sch, stream, video, audioPath, sm, activeDb
   const fresh = activeDb.prepare('SELECT status, paused, stop_at FROM schedules WHERE id=?')
     .get(sch.id);
   const stopMs = fresh && fresh.stop_at ? parseScheduleTime(fresh.stop_at) : null;
+  // Jam harus sama dengan jam tick yang memutuskan jadwal ini due:
+  // tick berjam suntikan (tes) tidak boleh dicampur jam dinding,
+  // kalau tidak guard ini membatalkan RTMP begitu jam asli melewati
+  // stop_at skenario. Produksi (tanpa suntikan) tetap jam dinding
+  // saat guard dievaluasi, jadi stop yang lewat selama event dibuat
+  // tetap tertangkap.
+  const guardNowMs = nowMsFn ? nowMsFn() : Date.now();
   if (!fresh || fresh.status !== 'started' || fresh.paused
-    || (stopMs !== null && stopMs <= Date.now())) {
+    || (stopMs !== null && stopMs <= guardNowMs)) {
     try { await youtubeLive.completeRun(prepared.run.id); } catch (_) {}
     return;
   }
@@ -925,7 +932,10 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
           throw new Error('Event otomatis YouTube hanya jalan di database aplikasi.');
         }
         trackEventTask('launch:' + scheduleRowKey(sch, identity),
-          launchEventSchedule({ sch, stream, video, audioPath, sm, activeDb }));
+          launchEventSchedule({
+            sch, stream, video, audioPath, sm, activeDb,
+            nowMsFn: customNow ? () => nowMs : null,
+          }));
         continue;
       }
       sm.startStream(
