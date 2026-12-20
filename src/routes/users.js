@@ -40,6 +40,8 @@ router.post('/me', (req, res) => {
   const newUsername = (req.body.username || '').trim();
   const back = (msg, isError = false) =>
     res.redirect('/users?' + (isError ? 'error=' : 'notice=') + encodeURIComponent(msg));
+  const postedMe = validatePostedFields(db, req.body || {}, { req });
+  if (postedMe.error) return back(postedMe.error, true);
 
   const err = validateUsername(newUsername);
   if (err) return back(err, true);
@@ -67,6 +69,8 @@ router.post('/me/password', (req, res) => {
 
   const back = (msg, isError = false) =>
     res.redirect('/users?' + (isError ? 'error=' : 'notice=') + encodeURIComponent(msg));
+  const postedPw = validatePostedFields(db, req.body || {}, { req });
+  if (postedPw.error) return back(postedPw.error, true);
 
   if (!current || !next) return back('Isi semua field password.', true);
   if (next.length < 6)   return back('Password baru minimal 6 karakter.', true);
@@ -103,6 +107,8 @@ router.post('/', (req, res) => {
 
   const back = (msg, isError = false) =>
     res.redirect('/users?' + (isError ? 'error=' : 'notice=') + encodeURIComponent(msg));
+  const postedCreate = validatePostedFields(db, req.body || {}, { req });
+  if (postedCreate.error) return back(postedCreate.error, true);
 
   const usernameErr = validateUsername(username);
   if (usernameErr) return back(usernameErr, true);
@@ -129,6 +135,8 @@ router.post('/:id/reset-password', (req, res) => {
 
   const back = (msg, isError = false) =>
     res.redirect('/users?' + (isError ? 'error=' : 'notice=') + encodeURIComponent(msg));
+  const postedReset = validatePostedFields(db, req.body || {}, { req });
+  if (postedReset.error) return back(postedReset.error, true);
 
   if (newPassword.length < 6) return back('Password baru minimal 6 karakter.', true);
   if (newPassword !== confirm) return back('Konfirmasi password tidak cocok.', true);
@@ -162,7 +170,7 @@ router.post('/:id/delete', (req, res) => {
   const back = (msg, isError = false) =>
     res.redirect('/users?' + (isError ? 'error=' : 'notice=') + encodeURIComponent(msg));
 
-  const postedDel = validatePostedFields(db, req.body || {});
+  const postedDel = validatePostedFields(db, req.body || {}, { req });
   if (postedDel.error) return back(postedDel.error, true);
   if (targetId === req.session.userId) {
     return back('Tidak bisa hapus akun sendiri. Logout dulu kalau mau hapus, minta admin lain.', true);

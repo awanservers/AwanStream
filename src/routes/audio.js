@@ -107,6 +107,12 @@ router.post('/:id/move-folder', (req, res) => {
   const audioId = Number(req.params.id);
   const { db } = require('../db');
   const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.includes('application/json'));
+  const postedMove = validatePostedFields(db, req.body || {}, { req, folderType: 'audio' });
+  if (postedMove.error) {
+    if (wantsJson) return res.status(400).json({ ok: false, error: postedMove.error });
+    const backErr = safeRedirectPath(req.body.back, '/audio');
+    return res.redirect(backErr + (backErr.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedMove.error));
+  }
   const folder = assetGuard.resolveFolder(db, req.body.folder_id, 'audio');
   if (folder.error) {
     if (wantsJson) return res.status(400).json({ ok: false, error: folder.error });
@@ -132,7 +138,7 @@ router.post('/folders/:id/delete', (req, res) => {
   const { db } = require('../db');
   const folderId = Number(req.params.id);
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/audio');
-  const postedDel = validatePostedFields(db, req.body || {});
+  const postedDel = validatePostedFields(db, req.body || {}, { req, folderType: 'audio' });
   if (postedDel.error) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
       return res.status(400).json({ ok: false, error: postedDel.error });
@@ -160,6 +166,15 @@ router.post('/folders/:id/delete', (req, res) => {
 
 router.post('/folders/create', (req, res) => {
   const { db } = require('../db');
+  const postedCreate = validatePostedFields(db, req.body || {},
+    { req, folderType: 'audio', skip: ['type'] });
+  if (postedCreate.error) {
+    const redirect0 = safeRedirectPath(req.body.redirect || req.query.redirect, '/audio');
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: postedCreate.error });
+    }
+    return res.redirect(redirect0 + (redirect0.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedCreate.error));
+  }
   const name = (req.body.name || '').trim();
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/audio');
   if (!name) {
@@ -193,6 +208,13 @@ router.post('/folders/create', (req, res) => {
 router.post('/import-url', (req, res) => {
   const { url, title, folder_id } = req.body;
   const { db } = require('../db');
+  const postedImport = validatePostedFields(db, req.body || {}, { req, folderType: 'audio' });
+  if (postedImport.error) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: postedImport.error });
+    }
+    return res.redirect('/audio?error=' + encodeURIComponent(postedImport.error));
+  }
   const folder = assetGuard.resolveFolder(db, folder_id, 'audio');
   if (folder.error) {
     return res.redirect('/audio?error=' + encodeURIComponent(folder.error));
@@ -280,7 +302,7 @@ router.post('/upload', (req, res) => {
   upload.single('audio')(req, res, (err) => {
     if (err) return res.redirect('/audio?error=' + encodeURIComponent(err.message));
     const { db } = require('../db');
-    const postedUp = validatePostedFields(db, req.body || {});
+    const postedUp = validatePostedFields(db, req.body || {}, { req, folderType: 'audio' });
     if (postedUp.error) {
       if (req.file) { try { fs.unlinkSync(path.join(audioManager.audioDir, req.file.filename)); } catch (_) {} }
       return res.redirect('/audio?error=' + encodeURIComponent(postedUp.error));
@@ -317,7 +339,7 @@ router.post('/bulk-delete', (req, res) => {
     : res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(msg));
   // Strict id list, rejected whole before any delete: map(Number)
   // turned '1e3' into track 1000 and dropped junk tokens silently.
-  const posted = validatePostedFields(require('../db').db, req.body);
+  const posted = validatePostedFields(require('../db').db, req.body, { req, folderType: 'audio', allowGhostLists: ['ids'] });
   if (posted.error) return fail(posted.error);
   const parsed = parseIdList(req.body.ids);
   if (parsed.error) return fail('Daftar audio tidak valid. Tidak ada audio yang dihapus.');
@@ -339,7 +361,7 @@ router.post('/bulk-delete', (req, res) => {
 
 router.post('/:id/delete', (req, res) => {
   const redirectTo = safeRedirectPath(req.body.redirect, '/audio');
-  const postedDel = validatePostedFields(require('../db').db, req.body || {});
+  const postedDel = validatePostedFields(require('../db').db, req.body || {}, { req, folderType: 'audio' });
   if (postedDel.error) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json')) || req.is('json')) {
       return res.status(400).json({ ok: false, error: postedDel.error });
@@ -361,6 +383,8 @@ router.post('/:id/rename', (req, res) => {
   const id = Number(req.params.id);
   const newTitle = (req.body.title || '').trim();
   const redirectTo = safeRedirectPath(req.body.redirect, '/audio');
+  const postedRename = validatePostedFields(require('../db').db, req.body || {}, { req, folderType: 'audio' });
+  if (postedRename.error) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedRename.error));
   if (!newTitle) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=Title+required');
   const track = audioManager.get(id);
   if (!track) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=Track+not+found');
@@ -376,6 +400,8 @@ router.post('/:id/edit', (req, res) => {
   const id = Number(req.params.id);
   const newTitle = (req.body.title || '').trim();
   const redirectTo = safeRedirectPath(req.body.redirect, '/audio');
+  const postedEdit = validatePostedFields(require('../db').db, req.body || {}, { req, folderType: 'audio' });
+  if (postedEdit.error) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedEdit.error));
 
   if (!newTitle) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=Title+required');
   const { db: dbEdit } = require('../db');
@@ -395,8 +421,10 @@ router.post('/:id/edit', (req, res) => {
 
 router.post('/:id/normalize', (req, res) => {
   const id = Number(req.params.id);
-  const track = audioManager.get(id);
   const redirectTo = safeRedirectPath(req.body.redirect, '/audio');
+  const postedNorm = validatePostedFields(require('../db').db, req.body || {}, { req, folderType: 'audio' });
+  if (postedNorm.error) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedNorm.error));
+  const track = audioManager.get(id);
   if (!track) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=Track+not+found');
   const filePath = audioManager.getFilePath(id);
   if (!filePath) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=File+missing+on+disk');
@@ -418,7 +446,7 @@ router.post('/bulk-normalize', (req, res) => {
     ? res.status(400).json({ ok: false, error: msg })
     : res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(msg));
   // Strict id list (see bulk-delete): '1e3' must not normalize 1000.
-  const posted = validatePostedFields(require('../db').db, req.body);
+  const posted = validatePostedFields(require('../db').db, req.body, { req, folderType: 'audio', allowGhostLists: ['ids'] });
   if (posted.error) return fail(posted.error);
   const parsed = parseIdList(req.body.ids);
   if (parsed.error) return fail('Daftar audio tidak valid. Tidak ada audio yang dinormalisasi.');
@@ -441,8 +469,10 @@ router.post('/bulk-normalize', (req, res) => {
 // POST /audio/:id/analyze -> Start background loudness analysis (without normalising/transcoding)
 router.post('/:id/analyze', (req, res) => {
   const id = Number(req.params.id);
-  const track = audioManager.get(id);
   const redirectTo = safeRedirectPath(req.body.redirect, '/audio');
+  const postedAnalyze = validatePostedFields(require('../db').db, req.body || {}, { req, folderType: 'audio' });
+  if (postedAnalyze.error) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedAnalyze.error));
+  const track = audioManager.get(id);
   if (!track) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=Track+not+found');
   const filePath = audioManager.getFilePath(id);
   if (!filePath) return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=File+missing+on+disk');

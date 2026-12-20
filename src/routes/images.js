@@ -274,7 +274,7 @@ router.post('/upload', (req, res) => {
     }
 
     const { db } = require('../db');
-    const postedUp = validatePostedFields(db, req.body || {});
+    const postedUp = validatePostedFields(db, req.body || {}, { req, folderType: 'image' });
     if (postedUp.error) {
       for (const f of files) { try { fs.unlinkSync(f.path); } catch (_) {} }
       if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
@@ -371,6 +371,13 @@ router.post('/upload', (req, res) => {
 router.post('/import-url', (req, res) => {
   const { url, title, folder_id } = req.body;
   const { db: dbFolder } = require('../db');
+  const postedImport = validatePostedFields(dbFolder, req.body || {}, { req, folderType: 'image' });
+  if (postedImport.error) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: postedImport.error });
+    }
+    return res.redirect('/images?error=' + encodeURIComponent(postedImport.error));
+  }
   const folder = assetGuard.resolveFolder(dbFolder, folder_id, 'image');
   if (folder.error) {
     return res.redirect('/images?error=' + encodeURIComponent(folder.error));
@@ -504,7 +511,7 @@ router.post('/:id/delete', (req, res) => {
   const { db } = require('../db');
   const imgId = Number(req.params.id);
   const redirectTo = safeRedirectPath(req.body.redirect || req.query.redirect, '/images');
-  const postedDel = validatePostedFields(db, req.body || {});
+  const postedDel = validatePostedFields(db, req.body || {}, { req, folderType: 'image' });
   if (postedDel.error) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
       return res.status(400).json({ ok: false, error: postedDel.error });
@@ -549,6 +556,13 @@ router.post('/:id/rename', (req, res) => {
   const imgId = Number(req.params.id);
   const newTitle = (req.body.title || '').trim();
   const redirectTo = safeRedirectPath(req.body.redirect || req.query.redirect, '/images');
+  const postedRename = validatePostedFields(db, req.body || {}, { req, folderType: 'image' });
+  if (postedRename.error) {
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: postedRename.error });
+    }
+    return res.redirect(redirectTo + (redirectTo.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedRename.error));
+  }
 
   if (!newTitle) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
@@ -577,6 +591,11 @@ router.post('/:id/move-folder', express.json(), (req, res) => {
   const imgId = Number(req.params.id);
   const back = safeRedirectPath((req.body && (req.body.redirect || req.body.back)) || req.query.redirect || req.query.back, '/images');
   const wantsJson = req.xhr || (req.headers.accept && req.headers.accept.includes('json'));
+  const postedMove = validatePostedFields(db, req.body || {}, { req, folderType: 'image' });
+  if (postedMove.error) {
+    if (wantsJson) return res.status(400).json({ ok: false, error: postedMove.error });
+    return res.redirect(back + (back.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedMove.error));
+  }
   const folder = assetGuard.resolveFolder(db, req.body ? req.body.folder_id : null, 'image');
   if (folder.error) {
     if (wantsJson) return res.status(400).json({ ok: false, error: folder.error });
@@ -598,6 +617,15 @@ router.post('/:id/move-folder', express.json(), (req, res) => {
 // ── POST /images/folders/create ──
 router.post('/folders/create', (req, res) => {
   const { db } = require('../db');
+  const postedCreate = validatePostedFields(db, req.body || {},
+    { req, folderType: 'image', skip: ['type'] });
+  if (postedCreate.error) {
+    const redirect0 = safeRedirectPath(req.body.redirect || req.query.redirect, '/images');
+    if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
+      return res.status(400).json({ ok: false, error: postedCreate.error });
+    }
+    return res.redirect(redirect0 + (redirect0.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(postedCreate.error));
+  }
   const name = (req.body.name || '').trim();
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/images');
   if (!name) {
@@ -630,7 +658,7 @@ router.post('/folders/:id/delete', (req, res) => {
   const { db } = require('../db');
   const folderId = Number(req.params.id);
   const redirect = safeRedirectPath(req.body.redirect || req.query.redirect, '/images');
-  const postedDel = validatePostedFields(db, req.body || {});
+  const postedDel = validatePostedFields(db, req.body || {}, { req, folderType: 'image' });
   if (postedDel.error) {
     if (req.xhr || (req.headers.accept && req.headers.accept.includes('json'))) {
       return res.status(400).json({ ok: false, error: postedDel.error });
@@ -666,7 +694,7 @@ router.post('/bulk-delete', (req, res) => {
     : res.redirect(redirectTo0 + (redirectTo0.includes('?') ? '&' : '?') + 'error=' + encodeURIComponent(msg));
   // Strict id list, rejected whole before any delete: map(Number)
   // turned '1e3' into image 1000 and filtered junk tokens silently.
-  const posted = validatePostedFields(db, req.body);
+  const posted = validatePostedFields(db, req.body, { req, folderType: 'image', allowGhostLists: ['ids'] });
   if (posted.error) return failBulk(posted.error);
   const parsed = parseIdList(req.body.ids);
   if (parsed.error) return failBulk('Daftar gambar tidak valid. Tidak ada gambar yang dihapus.');

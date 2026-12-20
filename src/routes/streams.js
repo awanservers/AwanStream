@@ -374,7 +374,7 @@ router.post('/', (req, res) => {
   // loop_playlist/start_now booleans, playlist_mode/platform/
   // audio_mode/preset enums): junk is rejected, never first-wins
   // or dropped behind a success notice.
-  const posted = validatePostedFields(db, req.body);
+  const posted = validatePostedFields(db, req.body, { req });
   const platformS = (posted.enums && posted.enums.platform) || '';
   const startNowField = boolField(req.body, 'start_now', 'Pilihan mulai sekarang');
   const loopField = boolField(req.body, 'loop_video', 'Pilihan loop video');
@@ -499,7 +499,7 @@ router.post('/', (req, res) => {
     // Playlist looping is playlist_loop (per-stream mode) instead.
     plid ? 0 : (loopField.value === 1 ? 1 : 0),
     reEncodeField.value === 1 ? 1 : 0,
-    /^\d{3,6}[kM]$/.test((scalar(video_bitrate) || '').trim()) ? scalar(video_bitrate).trim() : '4500k',
+    posted.numbers.video_bitrate || '4500k',
     Math.max(1, Math.min(10, Number(keyframe_interval) || 2)),
     posted.enums.preset || 'veryfast',
     audioId,
@@ -536,7 +536,7 @@ router.post('/:id/start', async (req, res) => {
     // Fields posted with a start are not applied, but junk/ghost
     // ones (shuffle=banana, video_id=99999, wrong-type groups)
     // must not be silently ignored either.
-    const posted = validatePostedFields(db, req.body);
+    const posted = validatePostedFields(db, req.body, { req });
     if (posted.error) {
       return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
     }
@@ -584,7 +584,7 @@ router.post('/:id/schedule', (req, res) => {
   }
   // Fields posted here are not applied to the stream, but junk or
   // ghost ones are rejected, not ignored.
-  const posted = validatePostedFields(db, req.body);
+  const posted = validatePostedFields(db, req.body, { req });
   if (posted.error) {
     return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
   }
@@ -626,7 +626,7 @@ router.post('/:id/delete', (req, res) => {
   const id = Number(req.params.id);
   const stream = db.prepare('SELECT playlist_id, status FROM streams WHERE id=?').get(id);
   const back = stream && stream.playlist_id ? '/streams/playlist' : '/streams/single';
-  const posted = validatePostedFields(db, req.body);
+  const posted = validatePostedFields(db, req.body, { req });
   if (posted.error) {
     return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
   }
@@ -670,7 +670,7 @@ router.post('/:id/edit', (req, res) => {
   // Every known field strict, including ones edit does not apply
   // (reuse_stream_id ghost, start_now/shuffle/loop_playlist junk,
   // playlist_mode object/repeated): rejected before any write.
-  const posted = validatePostedFields(db, req.body);
+  const posted = validatePostedFields(db, req.body, { req });
   if (posted.error) {
     return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
   }
@@ -769,7 +769,7 @@ router.post('/:id/edit', (req, res) => {
     // locks ffmpeg onto the first video and blocks playlist advance.
     plid ? 0 : (loopField.value === 1 ? 1 : 0),
     reEncodeField.value === 1 ? 1 : 0,
-    /^\d{3,6}[kM]$/.test((scalar(video_bitrate) || '').trim()) ? scalar(video_bitrate).trim() : '4500k',
+    posted.numbers.video_bitrate || '4500k',
     Math.max(1, Math.min(10, Number(keyframe_interval) || 2)),
     posted.enums.preset || 'veryfast',
     audioId,

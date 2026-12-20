@@ -46,6 +46,14 @@
 //     multer (dead), repeat_days junk tokens dropped, numeric form
 //     junk stored as defaults, move-edge silent no-op, audio cancel
 //     ghost success, YouTube disconnect body id ignored
+//   - reviewer round 6: mutating POSTs without the central validator
+//     (audio/images/videos move/rename/edit/import/folders/chunked,
+//     youtube validate/resume, users/profile/auth), playlist
+//     ownership skipped when the caller passed no checker, ghost
+//     ids/item_ids/id token-only, folder_id wrong type, known fields
+//     in the POST query string, is_ai_content=true stored as 0 and
+//     is_ai_content_present=banana forcing not-AI, category_id=999
+//     and video_bitrate=999999M stored verbatim
 //
 //   node scripts/test-playlist-title-majors.js
 //
@@ -2007,7 +2015,298 @@ async function main() {
   check('youtube disconnect body id=banana rejected',
     /error=/.test(r.location), r.location);
 
+  console.log('\n[31] Round 6: every mutating POST validates known fields');
+  const mkFolder = (name, type) => Number(db.prepare(
+    'INSERT INTO folders (name, type) VALUES (?, ?)').run(name, type).lastInsertRowid);
+  const FVID = mkFolder('Folder Video R6', 'video');
+  const FAUD = mkFolder('Folder Audio R6', 'audio');
+  const FIMG = mkFolder('Folder Gambar R6', 'image');
+  const audioTitle = (id) => db.prepare('SELECT title, folder_id, status FROM audio_tracks WHERE id=?').get(id);
+  const a2Before = audioTitle(A2);
+  r = await post('/audio/' + A2 + '/move-folder',
+    [['folder_id', FAUD], ['shuffle', 'banana']]);
+  check('audio move-folder + shuffle=banana rejected, folder unchanged',
+    /error=/.test(r.location) && audioTitle(A2).folder_id === a2Before.folder_id, r.location);
+  r = await post('/audio/folders/create',
+    [['name', 'Folder Hantu R6'], ['type', 'audio'], ['video_id', '99999']]);
+  check('audio folders/create + ghost video_id rejected, no folder',
+    /error=/.test(r.location)
+    && !db.prepare("SELECT id FROM folders WHERE name='Folder Hantu R6'").get(), r.location);
+  r = await post('/audio/folders/create',
+    [['name', 'Folder Audio Sah R6'], ['type', 'audio']]);
+  check('audio folders/create clean (type=audio skipped) still works',
+    /notice=/.test(r.location)
+    && !!db.prepare("SELECT id FROM folders WHERE name='Folder Audio Sah R6' AND type='audio'").get(), r.location);
+  r = await post('/audio/import-url',
+    [['url', 'https://example.com/a.mp3'], ['shuffle', 'banana']]);
+  check('audio import-url + shuffle=banana rejected before job start',
+    /error=/.test(r.location) && decodeURIComponent(r.location).includes('shuffle'), r.location);
+  r = await post('/audio/' + A2 + '/rename',
+    [['title', 'Nama Junk R6'], ['title_playlist_id', '99999']]);
+  check('audio rename + ghost title group rejected, title unchanged',
+    /error=/.test(r.location) && audioTitle(A2).title === a2Before.title, r.location);
+  r = await post('/audio/' + A2 + '/edit',
+    [['title', 'Nama Junk R6'], ['folder_id', FAUD], ['shuffle', 'banana']]);
+  check('audio edit + shuffle=banana rejected, row unchanged',
+    /error=/.test(r.location) && audioTitle(A2).title === a2Before.title
+    && audioTitle(A2).folder_id === a2Before.folder_id, r.location);
+  r = await post('/audio/' + A2 + '/normalize', [['shuffle', 'banana']]);
+  check('audio normalize + shuffle=banana rejected, status unchanged',
+    /error=/.test(r.location) && audioTitle(A2).status === a2Before.status, r.location);
+  r = await post('/audio/' + A2 + '/analyze', [['video_id', '99999']]);
+  check('audio analyze + ghost video_id rejected, status unchanged',
+    /error=/.test(r.location) && audioTitle(A2).status === a2Before.status, r.location);
+
+  const imgTitle = () => db.prepare('SELECT title, folder_id FROM images WHERE id=?').get(IMG);
+  const imgBefore = imgTitle();
+  r = await post('/images/import-url',
+    [['url', 'https://example.com/a.jpg'], ['shuffle', 'banana']]);
+  check('images import-url + shuffle=banana rejected before job start',
+    /error=/.test(r.location), r.location);
+  r = await post('/images/' + IMG + '/rename',
+    [['title', 'Gambar Junk R6'], ['video_id', '99999']]);
+  check('images rename + ghost video_id rejected, title unchanged',
+    /error=/.test(r.location) && imgTitle().title === imgBefore.title, r.location);
+  r = await post('/images/' + IMG + '/move-folder',
+    [['folder_id', FIMG], ['shuffle', 'banana']]);
+  check('images move-folder + shuffle=banana rejected, folder unchanged',
+    /error=/.test(r.location) && imgTitle().folder_id === imgBefore.folder_id, r.location);
+  r = await post('/images/folders/create',
+    [['name', 'Folder Gambar Hantu R6'], ['type', 'image'], ['audio_id', '99999']]);
+  check('images folders/create + ghost audio_id rejected, no folder',
+    /error=/.test(r.location)
+    && !db.prepare("SELECT id FROM folders WHERE name='Folder Gambar Hantu R6'").get(), r.location);
+
+  const vidRow = () => db.prepare('SELECT title, folder_id FROM videos WHERE id=?').get(V2);
+  const vidBefore = vidRow();
+  diskCheck.ensureSpace = () => {};
+  j = await postJson('/videos/chunked/init',
+    { filename: 'r6.mp4', fileSize: 10, shuffle: 'banana' });
+  check('videos chunked/init + shuffle=banana rejected 400',
+    j.status === 400 && /shuffle/.test(j.text), j.text);
+  j = await postJson('/videos/chunked/init', { filename: 'r6.mp4', fileSize: 10 });
+  check('videos chunked/init clean still works',
+    j.status === 200 && !!(j.json && (j.json.uploadId || j.json.id)), j.text);
+  j = await postJson('/videos/chunked/tidak-ada/finalize',
+    { title: 'R6', shuffle: 'banana' });
+  check('videos chunked/finalize + shuffle=banana rejected before merge',
+    j.status === 400 && /shuffle/.test(j.text), j.text);
+  diskCheck.ensureSpace = realEnsureSpace;
+  r = await post('/videos/import-url',
+    [['url', 'https://example.com/a.mp4'], ['shuffle', 'banana']]);
+  check('videos import-url + shuffle=banana rejected before job start',
+    /error=/.test(r.location), r.location);
+  r = await post('/videos/folders/create',
+    [['name', 'Folder Video Hantu R6'], ['type', 'video'], ['video_id', '99999']]);
+  check('videos folders/create + ghost video_id rejected, no folder',
+    /error=/.test(r.location)
+    && !db.prepare("SELECT id FROM folders WHERE name='Folder Video Hantu R6'").get(), r.location);
+  r = await post('/videos/folders/' + FVID + '/rename',
+    [['name', 'Folder Video Junk R6'], ['shuffle', 'banana']]);
+  check('videos folders rename + shuffle=banana rejected, name unchanged',
+    /error=/.test(r.location)
+    && db.prepare('SELECT name FROM folders WHERE id=?').get(FVID).name === 'Folder Video R6', r.location);
+  r = await post('/videos/' + V2 + '/move-folder',
+    [['folder_id', FVID], ['shuffle', 'banana']]);
+  check('videos move-folder + shuffle=banana rejected, folder unchanged',
+    /error=/.test(r.location) && vidRow().folder_id === vidBefore.folder_id, r.location);
+  r = await post('/videos/' + V2 + '/edit',
+    [['title', 'Video Junk R6'], ['folder_id', FVID], ['video_id', '99999']]);
+  check('videos edit + ghost video_id rejected, row unchanged',
+    /error=/.test(r.location) && vidRow().title === vidBefore.title, r.location);
+
+  r = await post('/youtube/validate/99999', [['shuffle', 'banana']]);
+  check('youtube validate + shuffle=banana rejected by validator',
+    /error=/.test(r.location) && decodeURIComponent(r.location).includes('shuffle'), r.location);
+  r = await post('/youtube/uploads/99999/resume', [['shuffle', 'banana']]);
+  check('youtube uploads resume + shuffle=banana rejected before resume',
+    /error=/.test(r.location) && decodeURIComponent(r.location).includes('shuffle'), r.location);
+  r = await post('/users/me', [['username', 'tester'], ['shuffle', 'banana']]);
+  check('users/me + shuffle=banana rejected',
+    /error=/.test(r.location), r.location);
+
+  console.log('\n[32] Round 6: ownership, ghost ids/id, folder type, query fields');
+  const otherUser = Number(db.prepare(
+    'INSERT INTO users (username, password_hash) VALUES (?, ?)')
+    .run('admin-lain', bcrypt.hashSync('secret123', 4)).lastInsertRowid);
+  const ownedTitle = Number(db.prepare(
+    "INSERT INTO playlists (name, type, user_id) VALUES ('Grup Admin Lain', 'title', ?)")
+    .run(otherUser).lastInsertRowid);
+  r = await post('/audio/bulk-delete',
+    [['ids', A2], ['title_playlist_id', ownedTitle]]);
+  check("audio bulk-delete + other admin's title group rejected, audio intact",
+    /error=/.test(r.location) && !!audioTitle(A2), r.location);
+  r = await post('/images/bulk-delete',
+    [['ids', IMG], ['title_playlist_id', ownedTitle]]);
+  check("images bulk-delete + other admin's title group rejected, image intact",
+    /error=/.test(r.location) && !!imgTitle(), r.location);
+  for (const [label, extra] of [
+    ['ids ghost', [['ids', '99999']]],
+    ['item_ids ghost', [['item_ids', '99999']]],
+    ['id ghost', [['id', '99999']]],
+  ]) {
+    r = await post('/playlists/' + PLV + '/settings',
+      [['loop_playlist', '1'], ['shuffle', '0'], ...extra]);
+    check('playlist settings + ' + label + ' rejected', /error=/.test(r.location), r.location);
+  }
+  r = await post('/playlists/' + PLV + '/settings',
+    [['loop_playlist', '1'], ['shuffle', '0'], ['ids', V1]]);
+  check('playlist settings + real ids still allowed', /notice=/.test(r.location), r.location);
+  r = await post('/audio/' + A2 + '/rename',
+    [['title', a2Before.title], ['folder_id', FVID]]);
+  check('audio rename + video folder (wrong type) rejected',
+    /error=/.test(r.location) && decodeURIComponent(r.location).includes('bukan folder audio'), r.location);
+  r = await post('/images/' + IMG + '/rename',
+    [['title', imgBefore.title], ['folder_id', FAUD]]);
+  check('images rename + audio folder (wrong type) rejected',
+    /error=/.test(r.location) && decodeURIComponent(r.location).includes('bukan folder image'), r.location);
+  r = await post('/videos/' + V2 + '/edit',
+    [['title', vidBefore.title], ['folder_id', FIMG]]);
+  check('videos edit + image folder (wrong type) rejected',
+    /error=/.test(r.location) && decodeURIComponent(r.location).includes('bukan folder video'), r.location);
+  r = await post('/audio/bulk-delete',
+    [['ids', A2], ['folder_id', FVID]]);
+  check('audio bulk-delete + video folder (wrong type) rejected, audio intact',
+    /error=/.test(r.location) && !!audioTitle(A2), r.location);
+  r = await post('/playlists/' + PLV + '/settings?shuffle=banana',
+    [['loop_playlist', '1'], ['shuffle', '0']]);
+  check('POST query shuffle=banana rejected', /error=/.test(r.location), r.location);
+  r = await post('/playlists/' + PLV + '/settings?video_id=99999',
+    [['loop_playlist', '1'], ['shuffle', '0']]);
+  check('POST query ghost video_id rejected', /error=/.test(r.location), r.location);
+  r = await post('/audio/' + A2 + '/rename?title_playlist_id=' + ownedTitle,
+    [['title', a2Before.title]]);
+  check("POST query other admin's title group rejected", /error=/.test(r.location), r.location);
+  r = await post('/audio/bulk-delete?ids=99999', [['ids', A2]]);
+  check('bulk-delete query ghost ids rejected (no ghost allowance in query), audio intact',
+    /error=/.test(r.location) && !!audioTitle(A2), r.location);
+  // Titles bulk-delete keeps its honest count for stale item_ids.
+  const bulkTitleId = Number(db.prepare(
+    'INSERT INTO playlist_title_items (playlist_id, title, position) VALUES (?, ?, 99)')
+    .run(TITLE, 'Judul Bulk R6').lastInsertRowid);
+  r = await post('/playlists/' + TITLE + '/titles/bulk-delete',
+    [['item_ids', bulkTitleId], ['item_ids', '99999']]);
+  check('titles bulk-delete mixed real+ghost deletes real, honest count',
+    /notice=/.test(r.location) && decodeURIComponent(r.location).includes('1 judul')
+    && !db.prepare('SELECT id FROM playlist_title_items WHERE id=?').get(bulkTitleId), r.location);
+
+  console.log('\n[33] Round 6: YouTube AI boolean, category + bitrate ranges');
+  const tplByName = (n) => db.prepare('SELECT * FROM youtube_templates WHERE title=?').get(n);
+  r = await post('/youtube/templates',
+    [['title', 'Tpl AI True R6'], ['category_id', '10'], ['privacy', 'public'],
+     ['is_ai_content', 'true']]);
+  check('template is_ai_content=true stored as 1',
+    /notice=/.test(r.location) && tplByName('Tpl AI True R6')
+    && tplByName('Tpl AI True R6').is_ai_content === 1, r.location);
+  r = await post('/youtube/templates',
+    [['title', 'Tpl AI False R6'], ['category_id', '27'], ['privacy', 'public'],
+     ['is_ai_content', 'false']]);
+  check('template is_ai_content=false stored as 0, category 27 stored',
+    /notice=/.test(r.location) && tplByName('Tpl AI False R6')
+    && tplByName('Tpl AI False R6').is_ai_content === 0
+    && tplByName('Tpl AI False R6').category_id === '27', r.location);
+  r = await post('/youtube/templates',
+    [['title', 'Tpl AI Banana R6'], ['is_ai_content', 'banana']]);
+  check('template is_ai_content=banana rejected, nothing stored',
+    /error=/.test(r.location) && !tplByName('Tpl AI Banana R6'), r.location);
+  r = await post('/youtube/templates',
+    [['title', 'Tpl Kategori 999 R6'], ['category_id', '999']]);
+  check('template category_id=999 rejected, nothing stored',
+    /error=/.test(r.location) && !tplByName('Tpl Kategori 999 R6'), r.location);
+
+  const ytUploader = require(path.join(ROOT, 'src', 'youtubeUploader'));
+  const ytManager = require(path.join(ROOT, 'src', 'youtubeManager'));
+  const realStart = ytUploader.start;
+  const realValidate = ytManager.validateAccount;
+  let capturedUpload = null;
+  ytUploader.start = (videoId, opts) => {
+    capturedUpload = opts;
+    return { jobId: 'r6-job', uploadId: 1 };
+  };
+  ytManager.validateAccount = async () => ({ ok: true });
+  const accR6 = Number(db.prepare(
+    `INSERT INTO youtube_accounts (channel_id, channel_title, refresh_token,
+       validation_state, last_validated_at)
+     VALUES ('UCr6', 'Channel R6', 'x', 'valid', CURRENT_TIMESTAMP)`)
+    .run().lastInsertRowid);
+  r = await post('/youtube/upload/' + V1,
+    [['account_id', accR6], ['is_ai_content_present', 'banana']]);
+  check('upload is_ai_content_present=banana rejected, upload not started',
+    /error=/.test(r.location) && capturedUpload === null, r.location);
+  r = await post('/youtube/upload/' + V1,
+    [['account_id', accR6], ['is_ai_content_present', '1']]);
+  check('upload marker present + unchecked = explicit not-AI',
+    /notice=/.test(r.location) && capturedUpload
+    && capturedUpload.isAiContent === false, r.location);
+  capturedUpload = null;
+  r = await post('/youtube/upload/' + V1,
+    [['account_id', accR6], ['is_ai_content', 'true']]);
+  check('upload is_ai_content=true passed as true',
+    /notice=/.test(r.location) && capturedUpload
+    && capturedUpload.isAiContent === true, r.location);
+  capturedUpload = null;
+  r = await post('/youtube/upload/' + V1,
+    [['account_id', accR6], ['category_id', '999']]);
+  check('upload category_id=999 rejected, upload not started',
+    /error=/.test(r.location) && capturedUpload === null, r.location);
+  ytUploader.start = realStart;
+  ytManager.validateAccount = realValidate;
+
+  for (const [label, bitrate] of [
+    ['999999M', '999999M'], ['51M', '51M'], ['99k', '99k'],
+  ]) {
+    const nm = 'Stream Bitrate ' + label;
+    r = await post('/streams', [
+      ['name', nm], ['video_id', V1], ['platform', 'custom'],
+      ['rtmp_url', 'rtmp://host.example/live'],
+      ['stream_key', 'key-bitrate-' + label], ['video_bitrate', bitrate],
+    ]);
+    check('stream create video_bitrate=' + label + ' rejected, no stream',
+      /error=/.test(r.location) && !streamByName(nm), r.location);
+  }
+  r = await post('/streams', [
+    ['name', 'Stream Bitrate 50M'], ['video_id', V1], ['platform', 'custom'],
+    ['rtmp_url', 'rtmp://host.example/live'],
+    ['stream_key', 'key-bitrate-50m'], ['video_bitrate', '50M'],
+  ]);
+  check('stream create video_bitrate=50M stored exactly',
+    /notice=/.test(r.location) && streamByName('Stream Bitrate 50M')
+    && streamByName('Stream Bitrate 50M').video_bitrate === '50M', r.location);
+
+  console.log('\n[34] Round 6: multipart junk deletes file, safe actions stay safe');
+  diskCheck.ensureSpace = () => {};
+  const audioCountBefore = db.prepare('SELECT COUNT(*) c FROM audio_tracks').get().c;
+  const fdAudio = new FormData();
+  fdAudio.append('audio', new Blob([Buffer.from('ID3r6')], { type: 'audio/mpeg' }), 'r6-junk.mp3');
+  fdAudio.append('shuffle', 'banana');
+  const respAudio = await fetch(base + '/audio/upload', {
+    method: 'POST', redirect: 'manual',
+    headers: { cookie, 'x-csrf-token': csrfToken }, body: fdAudio,
+  });
+  await respAudio.text();
+  check('audio multipart upload + shuffle=banana rejected, no row stored',
+    /error=/.test(respAudio.headers.get('location') || '')
+    && db.prepare('SELECT COUNT(*) c FROM audio_tracks').get().c === audioCountBefore,
+    respAudio.headers.get('location') || '');
+  diskCheck.ensureSpace = realEnsureSpace;
+  r = await post('/audio/' + A2 + '/rename',
+    [['title', a2Before.title], ['type', 'banana']]);
+  check('audio rename + type=banana rejected', /error=/.test(r.location), r.location);
+  r = await post('/audio/folders/create?type=banana',
+    [['name', 'Folder Query Type R6'], ['type', 'audio']]);
+  check('folders/create query type=banana rejected, no folder',
+    /error=/.test(r.location)
+    && !db.prepare("SELECT id FROM folders WHERE name='Folder Query Type R6'").get(), r.location);
+  r = await post('/videos/' + V2 + '/regen-thumb?at_second=banana', []);
+  check('regen-thumb query at_second=banana rejected',
+    /error=/.test(r.location), r.location);
+  r = await post('/streams/' + streamByName('Stream Bitrate 50M').id + '/stop',
+    [['shuffle', 'banana'], ['video_id', '99999']]);
+  check('stream stop with junk fields still allowed (safe action)',
+    /notice=/.test(r.location), r.location);
+
 }
+
 
 main().then(() => finish(), (e) => { console.error('TEST CRASH:', e); failed++; finish(); });
 

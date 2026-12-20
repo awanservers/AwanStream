@@ -27,6 +27,14 @@
 // duration_hours), repeat_days and the schedule time/date fields are
 // strict for the same reason: a filled junk value must never become
 // a silent default or a dropped token.
+// Round 6: ownership is mandatory (options.req/userId/
+// accessiblePlaylist — a filled playlist reference with no ownership
+// context rejects), ghost ids/item_ids/id reject (bulk/disconnect
+// endpoints that report honest counts opt out per-field via
+// allowGhostLists/allowGhostId), folder_id type is checked per
+// endpoint (options.folderType: a type string, or null when the
+// endpoint has no folder), and known fields in the POST query
+// string are validated too (options.req carries req.query).
 // Out of scope here: pola cepat/subset fields (mode_video,
 // mode_audio, subset_*) and free-text fields, which keep their
 // existing scalar handling.
@@ -57,6 +65,7 @@ const BOOLEAN_FIELDS = [
   ['schedule_enabled', 'Pilihan jadwal'],
   ['auto_youtube_event', 'Pilihan event otomatis YouTube'],
   ['is_ai_content', 'Pilihan konten AI'],
+  ['is_ai_content_present', 'Penanda konten AI'],
   ['use_asset_rotation', 'Pilihan rotasi aset'],
   ['use_youtube_api', 'Pilihan API YouTube'],
   ['unlist_replay_after', 'Pilihan unlist replay'],
@@ -84,6 +93,12 @@ const ENUM_FIELDS = [
   ['source_type', 'Sumber live', ['video', 'playlist']],
   ['preset', 'Preset encoder',
     ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']],
+  // `type` is a playlist type on playlist forms and a folder type
+  // on folders/create (which skips it and checks its own); anywhere
+  // else a filled value must still be one of the real types, never
+  // junk swallowed behind success. includeType narrows this to
+  // playlist types only.
+  ['type', 'Tipe', ['video', 'muxing', 'title', 'thumbnail', 'audio', 'image']],
 ];
 
 const PLAYLIST_TYPES = ['video', 'muxing', 'title', 'thumbnail'];
@@ -92,9 +107,9 @@ const PLAYLIST_TYPES = ['video', 'muxing', 'title', 'thumbnail'];
 // nested arrays, empty comma segments are junk, never dropped).
 // video_ids/audio_ids must also name real verified assets, even on
 // paths where the list is not applied (settings + video_ids=99999
-// used to save with a success notice). item_ids/ids are token-only:
-// their rows belong to whichever bulk endpoint received them, and a
-// stale id there is reported by that endpoint's honest count.
+// used to save with a success notice). item_ids/ids must name real
+// rows too, except on their own bulk endpoint (allowGhostLists),
+// where a stale id is reported by that endpoint's honest count.
 const LIST_FIELDS = [
   ['video_ids', 'Video', 'videos', "status IN ('ready', 'uploaded')"],
   ['audio_ids', 'Audio', 'audio_tracks', "status = 'uploaded'"],
@@ -114,6 +129,7 @@ const NUMERIC_FIELDS = [
   ['audio_volume', 'Volume audio', 'decimal', 0, 10],
   ['duration_hours', 'Durasi (jam)', 'decimal', null, 168],
   ['keyframe_interval', 'Interval keyframe', 'integer', 1, 10],
+  ['at_second', 'Waktu thumbnail', 'decimal', 0, 86400],
 ];
 
 function parseNumericField(v, kind, min, max) {
@@ -188,21 +204,61 @@ const TIME_FIELDS = [
 ];
 
 /**
- * Validate every known field present in `body`. Returns { error }
- * with a user-facing message, or { ids, booleans, enums } holding
- * the parsed value per present field (ids null when empty,
- * booleans/enums undefined when absent/empty).
+ * Validate every known field present in `body` — and, when
+ * options.req (or options.query) is given, every known field in the
+ * POST query string too, so ?shuffle=banana / ?video_id=99999 posted
+ * alongside a mutation is never swallowed either. Returns { error }
+ * with a user-facing message, or { ids, booleans, enums, lists,
+ * numbers } holding the parsed BODY values per present field.
  * options.includeType also validates the playlist `type` enum
- * (only meaningful on playlist create/edit/settings).
+ * (only meaningful on playlist create/edit/settings; folders/create
+ * skips `type` because there it is the folder type).
  * options.skip lists fields the caller validates itself with a
  * more specific message (e.g. pull-file's image_id file check).
- * options.accessiblePlaylist(id), when given, is the caller's
- * ownership check for playlist/rotation references.
+ * Ownership of playlist/rotation references is mandatory: pass
+ * options.req (session user + query), options.userId, or
+ * options.accessiblePlaylist(id). A filled reference with no
+ * ownership context, or naming another admin's group, rejects —
+ * round 6 found bulk-delete audio + another admin's
+ * title_playlist_id succeeding because the caller passed none.
+ * options.folderType: 'video'|'audio'|'image' for asset endpoints
+ * (a folder of another type rejects), undefined for existence-only
+ * on endpoints with no asset folder context.
+ * options.allowGhostLists / options.allowGhostId: bulk/disconnect
+ * endpoints whose own ids/item_ids/id may be stale and are reported
+ * by their honest count; every other field still strict.
  */
-function validatePostedFields(db, body, options) {
+const GHOST_ID_TABLES = [
+  'videos', 'audio_tracks', 'images', 'playlists', 'playlist_items',
+  'playlist_audio_items', 'playlist_title_items',
+  'playlist_thumbnail_items', 'streams', 'schedules', 'stream_history',
+  'folders', 'users', 'youtube_accounts', 'youtube_templates',
+  'youtube_uploads',
+];
+
+function rowExistsSomewhere(db, id) {
+  for (const table of GHOST_ID_TABLES) {
+    try {
+      if (db.prepare(`SELECT id FROM ${table} WHERE id=?`).get(id)) {
+        return true;
+      }
+    } catch (_) { /* table absent in a partial schema: keep looking */ }
+  }
+  return false;
+}
+
+// Real YouTube category ids (videoCategories.list): 999 is not one.
+const YOUTUBE_CATEGORY_IDS = new Set([
+  '1', '2', '10', '15', '17', '18', '19', '20', '21', '22', '23',
+  '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34',
+  '35', '36', '37', '38', '39', '40', '41', '42', '43', '44',
+]);
+
+function validateOne(db, body, options, accessible) {
   const b = (body && typeof body === 'object' && !Array.isArray(body))
     ? body : {};
   const skip = new Set((options && options.skip) || []);
+  const allowGhostLists = new Set((options && options.allowGhostLists) || []);
   const ids = {};
   const booleans = {};
   const enums = {};
@@ -240,7 +296,8 @@ function validatePostedFields(db, body, options) {
   }
 
   const enumSpecs = (options && options.includeType)
-    ? [...ENUM_FIELDS, ['type', 'Tipe playlist', PLAYLIST_TYPES]]
+    ? [...ENUM_FIELDS.filter(([f]) => f !== 'type'),
+       ['type', 'Tipe playlist', PLAYLIST_TYPES]]
     : ENUM_FIELDS;
   for (const [field, label, allowed] of enumSpecs) {
     if (b[field] === undefined || skip.has(field)) continue;
@@ -253,15 +310,16 @@ function validatePostedFields(db, body, options) {
 
   // Playlist/rotation references (playlist_id, title_/thumbnail_/
   // rotation_*_playlist_id): junk, ghost, wrong-type, or another
-  // admin's group rejects the whole post, applied or not.
-  const refs = postedPlaylistRefs(db, b,
-    options && options.accessiblePlaylist);
+  // admin's group rejects the whole post, applied or not. The
+  // ownership check is always wired (see validatePostedFields).
+  const refs = postedPlaylistRefs(db, b, accessible);
   if (refs.error) return { error: refs.error };
   Object.assign(ids, refs.ids);
 
   // folder_id: empty/0/'null' is "unfiled" (assetGuard convention);
-  // anything filled must be a digit id naming a real folder. The
-  // type match stays with the endpoint that knows the asset type.
+  // anything filled must be a digit id naming a real folder OF THE
+  // ENDPOINT'S TYPE (options.folderType) — a video folder posted to
+  // an audio endpoint used to ride along behind success.
   if (b.folder_id !== undefined && !skip.has('folder_id')) {
     const raw = b.folder_id;
     const blank = raw === null
@@ -275,17 +333,32 @@ function validatePostedFields(db, body, options) {
           + 'Tidak ada yang disimpan.' };
       }
       ids.folder_id = parsed.id;
-      if (!db.prepare('SELECT id FROM folders WHERE id=?').get(parsed.id)) {
+      const folder = db.prepare('SELECT id, type FROM folders WHERE id=?')
+        .get(parsed.id);
+      if (!folder) {
         return { error: 'Folder tidak ditemukan. Pilih folder yang ada '
           + 'atau kosongkan pilihan itu. Tidak ada yang disimpan.' };
+      }
+      if (options && 'folderType' in options) {
+        if (options.folderType === null) {
+          return { error: 'Folder tidak berlaku di sini. Kosongkan '
+            + 'pilihan folder itu. Tidak ada yang disimpan.' };
+        }
+        if (folder.type !== options.folderType) {
+          return { error: 'Folder itu bukan folder '
+            + options.folderType + '. Pilih folder yang sesuai '
+            + 'atau kosongkan pilihan itu. Tidak ada yang disimpan.' };
+        }
       }
     } else {
       ids.folder_id = null;
     }
   }
 
-  // A bare body `id` (disconnect-style forms) must at least be a
-  // real id shape; which table it names is the endpoint's business.
+  // A bare body `id` must be a real id shape AND name a real row
+  // (somewhere): id=99999 posted alongside a settings save used to
+  // be swallowed. Disconnect-style endpoints that treat a ghost id
+  // idempotently pass allowGhostId.
   if (b.id !== undefined && !skip.has('id')) {
     const parsed = parseOptionalId(b.id);
     if (parsed.error) {
@@ -293,6 +366,10 @@ function validatePostedFields(db, body, options) {
         + 'Tidak ada yang disimpan.' };
     }
     ids.id = parsed.id;
+    if (parsed.id && !(options && options.allowGhostId)
+        && !rowExistsSomewhere(db, parsed.id)) {
+      return { error: 'Id tidak ditemukan. Tidak ada yang disimpan.' };
+    }
   }
 
   const lists = {};
@@ -303,15 +380,26 @@ function validatePostedFields(db, body, options) {
       return { error: `Daftar ${label} tidak valid. Tidak ada yang disimpan.` };
     }
     lists[field] = parsed.ids;
-    if (!table || parsed.ids.length === 0) continue;
-    const placeholders = parsed.ids.map(() => '?').join(',');
-    const existing = new Set(db.prepare(
-      `SELECT id FROM ${table} WHERE id IN (${placeholders}) AND ${status}`
-    ).all(...parsed.ids).map((r) => Number(r.id)));
-    const missing = parsed.ids.filter((id) => !existing.has(id));
-    if (missing.length > 0) {
-      return { error: `${label} tidak ditemukan atau belum terverifikasi `
-        + `(id: ${missing.join(', ')}). Tidak ada yang disimpan.` };
+    if (parsed.ids.length === 0) continue;
+    if (table) {
+      const placeholders = parsed.ids.map(() => '?').join(',');
+      const existing = new Set(db.prepare(
+        `SELECT id FROM ${table} WHERE id IN (${placeholders}) AND ${status}`
+      ).all(...parsed.ids).map((r) => Number(r.id)));
+      const missing = parsed.ids.filter((id) => !existing.has(id));
+      if (missing.length > 0) {
+        return { error: `${label} tidak ditemukan atau belum terverifikasi `
+          + `(id: ${missing.join(', ')}). Tidak ada yang disimpan.` };
+      }
+    } else if (!allowGhostLists.has(field)) {
+      // ids/item_ids outside their own bulk endpoint: every id must
+      // name a real row somewhere — ids=99999 alongside a settings
+      // save used to pass token-only and vanish.
+      const missing = parsed.ids.filter((id) => !rowExistsSomewhere(db, id));
+      if (missing.length > 0) {
+        return { error: `${label} tidak ditemukan `
+          + `(id: ${missing.join(', ')}). Tidak ada yang disimpan.` };
+      }
     }
   }
 
@@ -324,24 +412,28 @@ function validatePostedFields(db, body, options) {
     }
     numbers[field] = parsed.value;
   }
-  // video_bitrate keeps its stored shape (e.g. 4500k / 12M).
+  // video_bitrate keeps its stored shape (e.g. 4500k / 12M) within a
+  // sane range: 100k..50M. 999999M used to be stored verbatim.
   if (b.video_bitrate !== undefined && !skip.has('video_bitrate')) {
     const raw = b.video_bitrate;
     if (!(raw === null || raw === '')) {
-      if (typeof raw !== 'string' || !/^\d{3,6}[kM]$/.test(raw.trim())) {
-        return { error: 'Bitrate video tidak valid (contoh: 4500k). '
-          + 'Tidak ada yang disimpan.' };
+      const m = typeof raw === 'string'
+        ? /^(\d{1,6})([kM])$/.exec(raw.trim()) : null;
+      const kbps = m ? Number(m[1]) * (m[2] === 'M' ? 1000 : 1) : 0;
+      if (!m || kbps < 100 || kbps > 50000) {
+        return { error: 'Bitrate video tidak valid (contoh: 4500k, '
+          + 'maks 50M). Tidak ada yang disimpan.' };
       }
       numbers.video_bitrate = raw.trim();
     }
   }
-  // YouTube category id: 1-3 digits when filled.
+  // YouTube category id: whitelist of real category ids only.
   if (b.category_id !== undefined && !skip.has('category_id')) {
     const raw = b.category_id;
     if (!(raw === null || raw === '')) {
       const s = typeof raw === 'number' ? String(raw)
         : typeof raw === 'string' ? raw.trim() : '';
-      if (!/^\d{1,3}$/.test(s)) {
+      if (!YOUTUBE_CATEGORY_IDS.has(s)) {
         return { error: 'Kategori YouTube tidak valid. Tidak ada yang disimpan.' };
       }
       numbers.category_id = s;
@@ -369,8 +461,50 @@ function validatePostedFields(db, body, options) {
   return { ids, booleans, enums, lists, numbers };
 }
 
+function validatePostedFields(db, body, options) {
+  const opts = options || {};
+  // Mandatory ownership: explicit checker wins; else the session
+  // user (options.req / options.userId) — legacy NULL-owner groups
+  // stay shared, another admin's group rejects, and with no
+  // ownership context at all a filled reference rejects (fail
+  // closed) instead of silently skipping the check.
+  let accessible = opts.accessiblePlaylist || null;
+  if (!accessible) {
+    const uid = opts.userId !== undefined && opts.userId !== null
+      ? Number(opts.userId)
+      : (opts.req && opts.req.session && opts.req.session.userId
+        ? Number(opts.req.session.userId) : null);
+    const hasContext = uid !== null && Number.isFinite(uid);
+    accessible = (id) => {
+      if (!hasContext) return false;
+      const row = db.prepare('SELECT user_id FROM playlists WHERE id=?')
+        .get(id);
+      if (!row) return false;
+      return row.user_id === null || row.user_id === undefined
+        || Number(row.user_id) === uid;
+    };
+  }
+  const checked = validateOne(db, body, opts, accessible);
+  if (checked.error) return checked;
+  // Known fields in the POST query string get the same strict
+  // treatment (parsed values are the body's; query only errors).
+  const query = opts.query !== undefined ? opts.query
+    : (opts.req ? opts.req.query : undefined);
+  if (query && typeof query === 'object' && !Array.isArray(query)
+      && Object.keys(query).length > 0) {
+    // Caller skips/ghost allowances cover the BODY field the caller
+    // handles itself; a query-string copy is never handled, so it
+    // gets no skip and no ghost allowance.
+    const checkedQuery = validateOne(db, query,
+      { ...opts, skip: [], allowGhostLists: [], allowGhostId: false },
+      accessible);
+    if (checkedQuery.error) return { error: checkedQuery.error };
+  }
+  return checked;
+}
+
 module.exports = {
   validatePostedFields, ID_FIELDS, BOOLEAN_FIELDS, ENUM_FIELDS,
   LIST_FIELDS, NUMERIC_FIELDS, parseNumericField, parseRepeatDaysField,
-  YOUTUBE_CATEGORIES, PLAYLIST_TYPES,
+  YOUTUBE_CATEGORIES, PLAYLIST_TYPES, YOUTUBE_CATEGORY_IDS,
 };

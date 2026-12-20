@@ -121,6 +121,10 @@ router.get('/callback', asyncHandler(async (req, res) => {
 
 // Explicit forced re-validation (ignores TTL) for one channel.
 router.post('/validate/:id', async (req, res) => {
+  const postedValidate = validatePostedFields(db, req.body || {}, { req });
+  if (postedValidate.error) {
+    return res.redirect('/youtube?error=' + encodeURIComponent(postedValidate.error));
+  }
   audit(req, 'youtube.validate', 'id=' + req.params.id);
   try {
     const v = await youtubeManager.validateAccount(Number(req.params.id));
@@ -152,7 +156,7 @@ router.post('/disconnect/:id?', async (req, res) => {
     }
     targetId = parsed.id;
   }
-  const posted = validatePostedFields(db, req.body || {}, { skip: ['id'] });
+  const posted = validatePostedFields(db, req.body || {}, { req, skip: ['id'], allowGhostId: true });
   if (posted.error) {
     return res.redirect('/youtube?error=' + encodeURIComponent(posted.error));
   }
@@ -182,29 +186,29 @@ router.post('/disconnect/:id?', async (req, res) => {
 
 // Template management
 router.post('/templates', (req, res) => {
-  const postedTpl = validatePostedFields(db, req.body || {});
+  const postedTpl = validatePostedFields(db, req.body || {}, { req });
   if (postedTpl.error) {
     return res.redirect('/youtube?error=' + encodeURIComponent(postedTpl.error));
   }
   try {
-    const { title, description, tags, category_id, privacy, is_ai_content } = req.body;
+    const { title, description, tags, privacy } = req.body;
     if (!title || !title.trim()) {
       return res.redirect('/youtube?error=' + encodeURIComponent('Nama template wajib diisi'));
     }
     if (privacy && !['private', 'unlisted', 'public'].includes(privacy)) {
       return res.redirect('/youtube?error=' + encodeURIComponent('Privasi template tidak valid'));
     }
-    if (category_id && !/^\d{1,3}$/.test(String(category_id))) {
-      return res.redirect('/youtube?error=' + encodeURIComponent('Kategori template tidak valid'));
-    }
+    // category_id / is_ai_content were strict-validated above
+    // (whitelist + boolean); store the parsed values, never a
+    // re-interpretation ('true' used to be stored as 0).
     db.prepare(`INSERT INTO youtube_templates (title, description, tags, category_id, privacy, is_ai_content)
       VALUES (?, ?, ?, ?, ?, ?)`).run(
       title.trim(),
       description || null,
       tags || null,
-      category_id || '10',
+      postedTpl.numbers.category_id || '10',
       privacy || 'public',
-      is_ai_content === '1' ? 1 : 0
+      postedTpl.booleans.is_ai_content === 1 ? 1 : 0
     );
     res.redirect('/youtube?notice=' + encodeURIComponent('Template YouTube berhasil disimpan'));
   } catch (e) {
@@ -213,7 +217,7 @@ router.post('/templates', (req, res) => {
 });
 
 router.post('/templates/:id/delete', (req, res) => {
-  const postedTplDel = validatePostedFields(db, req.body || {});
+  const postedTplDel = validatePostedFields(db, req.body || {}, { req });
   if (postedTplDel.error) {
     return res.redirect('/youtube?error=' + encodeURIComponent(postedTplDel.error));
   }
@@ -236,7 +240,7 @@ router.post('/upload/:videoId', parseFieldsIfMultipart, async (req, res) => {
   audit(req, 'youtube.upload', 'videoId=' + videoId + ' accountId=' + (body.account_id || '-'));
   const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json');
   try {
-    const postedUpload = validatePostedFields(db, body);
+    const postedUpload = validatePostedFields(db, body, { req });
     if (postedUpload.error) throw new Error(postedUpload.error);
     for (const field of ['account_id', 'template_id']) {
       if (body[field] !== undefined && body[field] !== ''
@@ -268,12 +272,16 @@ router.post('/upload/:videoId', parseFieldsIfMultipart, async (req, res) => {
       description: opt(body.description),
       tags: opt(body.tags),
       privacy: opt(body.privacy),
-      categoryId: opt(body.category_id),
-      // Checkbox semantics: marker present => unchecked means explicit
-      // "bukan konten AI"; no marker => template/default decides.
-      isAiContent: body.is_ai_content_present !== undefined
-        ? body.is_ai_content === '1'
-        : (body.is_ai_content !== undefined ? body.is_ai_content === '1' : undefined),
+      categoryId: body.category_id !== undefined
+        ? postedUpload.numbers.category_id : undefined,
+      // Checkbox semantics: marker present (strict boolean, junk
+      // rejected above) => unchecked means explicit "bukan konten
+      // AI"; no marker => template/default decides. The stored
+      // value is the validator-parsed boolean: 'true' means 1.
+      isAiContent: postedUpload.booleans.is_ai_content_present === 1
+        ? postedUpload.booleans.is_ai_content === 1
+        : (body.is_ai_content !== undefined
+          ? postedUpload.booleans.is_ai_content === 1 : undefined),
     });
     if (wantsJson) {
       return res.json({ ok: true, jobId: result.jobId, uploadId: result.uploadId });
@@ -291,6 +299,11 @@ router.post('/upload/:videoId', parseFieldsIfMultipart, async (req, res) => {
 
 router.post('/uploads/:uploadId/resume', async (req, res) => {
   const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json');
+  const postedResume = validatePostedFields(db, req.body || {}, { req });
+  if (postedResume.error) {
+    if (wantsJson) return res.status(400).json({ ok: false, error: postedResume.error });
+    return res.redirect('/videos?error=' + encodeURIComponent(postedResume.error));
+  }
   audit(req, 'youtube.resume', 'uploadId=' + req.params.uploadId);
   try {
     // resume() re-validates the target account before continuing.

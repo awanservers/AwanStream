@@ -18,6 +18,7 @@
 // upload interrupted by a server restart can resume the same session
 // (until YouTube expires it, which surfaces as an honest 404 error).
 const fs = require('fs');
+const { YOUTUBE_CATEGORY_IDS } = require('./postedFields');
 const path = require('path');
 const { db } = require('./db');
 const { encryptSecret, decryptSecret } = require('./secretBox');
@@ -373,7 +374,9 @@ function resolveOptions(video, opts) {
   }
 
   const categoryId = String(pick(opts.categoryId, template && template.category_id, '10'));
-  if (!/^\d{1,3}$/.test(categoryId)) throw new Error('Kategori YouTube tidak valid: ' + categoryId);
+  if (!YOUTUBE_CATEGORY_IDS.has(categoryId)) {
+    throw new Error('Kategori YouTube tidak valid: ' + categoryId);
+  }
 
   const isAiContent = !!pick(
     opts.isAiContent,

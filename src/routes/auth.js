@@ -4,6 +4,7 @@ const { db } = require('../db');
 const { hasAnyUser, sessionUser } = require('../auth');
 const rateLimit = require('../rateLimit');
 const { audit } = require('../audit');
+const { validatePostedFields } = require('../postedFields');
 
 const router = express.Router();
 
@@ -32,6 +33,8 @@ router.post('/setup', setupLimiter, (req, res) => {
     req.rateLimit && req.rateLimit.recordFailure();
     return res.status(400).render('setup', { error: msg, username });
   };
+  const postedSetup = validatePostedFields(db, req.body || {}, { req });
+  if (postedSetup.error) return renderErr(postedSetup.error);
 
   if (username.length < 3) return renderErr('Username minimal 3 karakter.');
   if (!/^[a-zA-Z0-9_.-]+$/.test(username)) {
@@ -68,6 +71,11 @@ router.get('/login', (req, res) => {
 router.post('/login', loginLimiter, (req, res) => {
   if (!hasAnyUser()) return res.redirect('/setup');
   const { username, password } = req.body;
+  const postedLogin = validatePostedFields(db, req.body || {}, { req });
+  if (postedLogin.error) {
+    req.rateLimit && req.rateLimit.recordFailure();
+    return res.status(400).render('login', { error: postedLogin.error });
+  }
   // Second bucket per username (higher threshold): rotating source IPs
   // must not give unlimited guesses at one account. 10 failures / 15 min.
   const userKey = 'user:' + String(username || '').trim().toLowerCase();

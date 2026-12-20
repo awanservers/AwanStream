@@ -21,7 +21,7 @@ router.get('/', (req, res) => {
 });
 
 router.post('/:id/delete', (req, res) => {
-  const postedDel = validatePostedFields(db, req.body || {});
+  const postedDel = validatePostedFields(db, req.body || {}, { req });
   if (postedDel.error) {
     return res.redirect('/history?error=' + encodeURIComponent(postedDel.error));
   }
@@ -33,7 +33,7 @@ router.post('/:id/delete', (req, res) => {
 });
 
 router.post('/clear', (req, res) => {
-  const postedDel = validatePostedFields(db, req.body || {});
+  const postedDel = validatePostedFields(db, req.body || {}, { req });
   if (postedDel.error) {
     return res.redirect('/history?error=' + encodeURIComponent(postedDel.error));
   }

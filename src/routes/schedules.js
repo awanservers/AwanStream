@@ -384,7 +384,7 @@ router.post('/', (req, res) => {
   // playlist_mode, platform, privacy, asset_rotation_mode, ...)
   // posted alongside an existing stream are rejected, not
   // swallowed behind a success notice.
-  const posted = validatePostedFields(db, body);
+  const posted = validatePostedFields(db, body, { req });
   if (posted.error) return fail(encodeURIComponent(posted.error));
   const refs = postedRefs(req);
   if (refs.error) return fail(encodeURIComponent(refs.error));
@@ -634,7 +634,7 @@ router.post('/:id/toggle', (req, res) => {
   // Playlist/rotation fields posted with a resume are not applied,
   // but junk/wrong-type ones reject the resume instead of being
   // ignored. (Pausing above stays always allowed, fields or not.)
-  const posted = validatePostedFields(db, req.body);
+  const posted = validatePostedFields(db, req.body, { req });
   if (posted.error) return fail(posted.error + ' Jadwal tetap di-pause.');
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error + ' Jadwal tetap di-pause.');
@@ -706,7 +706,7 @@ router.post('/:id/edit', (req, res) => {
   // with it must still be valid ids of the right type: junk or a
   // wrong-type group rejects the edit (timing unchanged) instead of
   // being silently ignored while reporting success.
-  const posted = validatePostedFields(db, req.body);
+  const posted = validatePostedFields(db, req.body, { req });
   if (posted.error) return fail(posted.error);
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error);
@@ -761,7 +761,7 @@ router.post('/:id/duplicate', (req, res) => {
   if (dupRefError) return fail(dupRefError + '. Perbaiki stream asalnya dulu sebelum menduplikasi jadwal.');
   // Playlist/rotation fields posted with a duplicate are not applied
   // to the copy, but junk/wrong-type ones reject it, not ignored.
-  const posted = validatePostedFields(db, req.body);
+  const posted = validatePostedFields(db, req.body, { req });
   if (posted.error) return fail(posted.error);
   const refs = postedRefs(req);
   if (refs.error) return fail(refs.error);
@@ -863,7 +863,7 @@ router.post('/:id/cancel', (req, res) => {
 });
 
 router.post('/:id/delete', (req, res) => {
-  const posted = validatePostedFields(db, req.body);
+  const posted = validatePostedFields(db, req.body, { req });
   if (posted.error) {
     return res.redirect('/schedules?error=' + encodeURIComponent(posted.error));
   }
