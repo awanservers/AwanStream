@@ -9,6 +9,8 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+## [0.2.29] - 2026-12-20
+
 ### Fixed
 - **Upload YouTube diperbaiki menyeluruh** (QA mayor 2026-12-18): tombol upload di kartu/list video kini benar-benar membuka modal (sebelumnya tidak ada pemicu), dan form mengirim title/deskripsi/tag/privasi/kategori/channel/template/deklarasi Konten AI sebagai urlencoded (server juga menerima multipart lama) — sebelumnya field hilang karena multipart vs urlencoded sehingga pilihan user tidak pernah diterapkan. Privasi dikirim persis (private tetap private, public langsung publish, tidak diam-diam jadi unlisted) dan bila YouTube menerapkan privasi berbeda, panel menampilkan peringatan. Template kini diterapkan (deskripsi/tag/kategori/privasi/deklarasi AI; nama template bukan judul video) dan upload pergi ke channel yang dipilih, bukan channel terakhir; bila ada beberapa channel, pilihan wajib eksplisit.
 - Upload kini resumable sungguhan mengikuti protokol YouTube (session URI + chunk Content-Range + query offset): koneksi putus atau server restart melanjutkan dari byte terakhir yang dikonfirmasi YouTube (sesi tersimpan terenkripsi), bukan mengulang dari nol; sesi kedaluwarsa dilaporkan jujur. Batal upload ikut membatalkan sesi di YouTube. Error kuota/batas upload/rate-limit dipetakan ke pesan jelas (429 di-retry backoff terbatas; rate-limit 403 dan kuota tidak di-retry); error file log tidak lagi bisa menjatuhkan proses.
