@@ -22,6 +22,7 @@ const {
   resolveRowIdentity, encodeRowToken, matchRowToken,
 } = require('../rowIdentity');
 const { parseExactId, normalizeRow } = require('../exactId');
+const stopFailedMark = require('../stopFailedMark');
 
 const router = express.Router();
 
@@ -398,27 +399,8 @@ function hasStopFailedMark(sch) {
     && sch.last_error.startsWith(STOP_FAILED_MARK);
 }
 function streamLiveState(sch) {
-  const exact = parseExactId(sch && sch.stream_id);
-  const safe = exact !== null
-    && exact <= BigInt(Number.MAX_SAFE_INTEGER)
-    && exact >= BigInt(Number.MIN_SAFE_INTEGER);
-  let dbRunning = false;
-  let dbKnown = true;
-  try {
-    dbRunning = db.prepare(
-      'SELECT status FROM streams WHERE id IS ?')
-      .all(exact !== null ? exact : (sch && sch.stream_id))
-      .some((r) => r.status === 'running');
-  } catch (_) { dbKnown = false; }
-  const managerRunning = safe
-    && streamManager.isRunning(Number(exact));
-  const live = dbRunning || managerRunning;
-  return {
-    exact, safe, live,
-    // An unsafe/garbage stream_id can never prove the
-    // Number-keyed manager is not pushing that stream.
-    provenStopped: safe && dbKnown && !live,
-  };
+  return stopFailedMark.streamLiveState(
+    db, streamManager, sch && sch.stream_id);
 }
 function stopFailedLive(sch) {
   return hasStopFailedMark(sch)
@@ -436,31 +418,33 @@ function stopFailedBlockMessage(action) {
 // Another schedule carrying the mark for the same stream, or
 // for a different stream row with the same RTMP url+key (a
 // duplicate made before the mark), whose stream is not proven
-// stopped: resuming this row could push the same key twice.
+// stopped: resuming/creating/duplicating/editing this row
+// could push the same key twice. Round 25: one shared check
+// (src/stopFailedMark.js) for scheduler + both routers. A
+// failed check refuses (true) instead of proceeding blind.
 function markedLiveConflict(sch, rowIdentity, stream) {
-  const rows = db.prepare(
-    'SELECT ' + (rowIdentity ? rowIdentity.selectSql('sc.') + ', ' : '')
-    + 'sc.*, st.rtmp_url AS _rtmp_url, '
-    + 'st.stream_key AS _stream_key_enc '
-    + 'FROM schedules sc JOIN streams st ON st.id = sc.stream_id '
-    + 'WHERE sc.last_error LIKE ?')
-    .safeIntegers(true).all(STOP_FAILED_MARK + '%')
-    .map(normalizeRow);
-  const selfKey = rowIdentity ? rowIdentity.rowKey(sch) : null;
-  const myStreamId = parseExactId(sch.stream_id);
-  const myKey = stream ? decryptSecret(stream.stream_key) : null;
-  return rows.some((row) => {
-    if (selfKey && rowIdentity
-      && rowIdentity.rowKey(row) === selfKey) return false;
-    const rowStreamId = parseExactId(row.stream_id);
-    const sameStream = myStreamId !== null && rowStreamId !== null
-      && myStreamId === rowStreamId;
-    const sameTarget = myKey
-      && decryptSecret(row._stream_key_enc) === myKey
-      && normUrl(row._rtmp_url) === normUrl(stream.rtmp_url);
-    return (sameStream || sameTarget)
-      && !streamLiveState(row).provenStopped;
-  });
+  try {
+    return !!stopFailedMark.markedLiveConflict(db, streamManager, {
+      streamId: sch && sch.stream_id,
+      rtmpUrl: stream && stream.rtmp_url,
+      plainKey: stream ? decryptSecret(stream.stream_key) : null,
+    }, { identity: rowIdentity, row: sch });
+  } catch (e) {
+    console.error('[schedules] marked-live check failed:', e.message);
+    return true;
+  }
+}
+// Candidate form for create paths (no schedule row yet):
+// existing stream, or a brand-new stream carrying the same
+// url+key as a marked live row.
+function markedLiveCandidate(candidate) {
+  try {
+    return !!stopFailedMark.markedLiveConflict(
+      db, streamManager, candidate);
+  } catch (e) {
+    console.error('[schedules] marked-live check failed:', e.message);
+    return true;
+  }
 }
 
 router.get('/', (req, res) => {
@@ -778,6 +762,17 @@ router.post('/', (req, res) => {
   // jam stop kosong mode tetap, sekali jalan lampau) — no silent defaults.
   const timing = parseScheduleTiming(body, tz);
   if (timing.error) return fail(encodeURIComponent(timing.error));
+
+  // Round 25 mayor: creating a schedule (existing stream, or
+  // a new stream with the same url+key) while a marked row's
+  // stream is not proven stopped armed a second push over
+  // the stream that failed to stop. Reject with the resume
+  // wording, insert nothing (stream row included). A
+  // proven-stopped mark does not block.
+  if (markedLiveCandidate(identity)) {
+    return fail(encodeURIComponent(
+      stopFailedMark.markedLiveMessage('Tidak ada yang disimpan.')));
+  }
 
   // Overlap: never two active schedules live at once on the same stream or
   // the same RTMP url + stream key.
@@ -1335,12 +1330,8 @@ function toggleSchedule(req, res) {
   const stream = streamForSchedule(sch);
   if (!stream) return fail('Stream terkait tidak ditemukan');
   if (markedLiveConflict(sch, rowIdentity, stream)) {
-    return fail('Ada jadwal lain untuk stream/stream key yang '
-      + 'sama yang stream-nya masih live karena gagal '
-      + 'dihentikan. Hentikan stream itu dulu (tombol Coba '
-      + 'Hentikan Lagi pada jadwal tersebut atau manual di '
-      + 'Sesi Aktif), baru aktifkan jadwal ini. '
-      + 'Jadwal tetap di-pause.');
+    return fail(stopFailedMark.markedLiveMessage(
+      'Jadwal tetap di-pause.'));
   }
   // Resuming re-arms the schedule, so a legacy stream with a
   // mismatched stored playlist combination is rejected here too and
@@ -1482,6 +1473,14 @@ function editSchedule(req, res) {
   if (stopFailedLive(sch)) {
     return fail(stopFailedBlockMessage('edit jadwal ini'));
   }
+  // Round 25: an explicit edit of a twin (same stream/key as
+  // a marked row not proven stopped) must not re-arm it over
+  // the still-pushing stream either; unchanged saves already
+  // returned above and stay untouched.
+  if (markedLiveConflict(sch, rowIdentity, stream)) {
+    return fail(stopFailedMark.markedLiveMessage(
+      'Tidak ada yang disimpan.'));
+  }
 
   // A paused schedule may be edited into a conflicting slot (resume is the
   // guard); an active one must not be edited into a conflict.
@@ -1525,7 +1524,7 @@ function duplicateSchedule(req, res) {
     return res.redirect('/schedules?error='
       + encodeURIComponent(resolved.error));
   }
-  const { sch } = resolved;
+  const { sch, identity: rowIdentity } = resolved;
   const fail = (msg) => res.redirect('/schedules?error=' + encodeURIComponent(msg));
 
   const stream = streamForSchedule(sch);
@@ -1535,6 +1534,14 @@ function duplicateSchedule(req, res) {
   // twice. Finish the stop first.
   if (stopFailedLive(sch)) {
     return fail(stopFailedBlockMessage('duplikasi jadwal ini'));
+  }
+  // Round 25: duplicating an unmarked twin while another
+  // marked row (same stream/key) is not proven stopped made
+  // the same clean same-key copy round 24 rejected for the
+  // marked row itself. Reject, insert nothing.
+  if (markedLiveConflict(sch, rowIdentity, stream)) {
+    return fail(stopFailedMark.markedLiveMessage(
+      'Tidak ada yang disimpan.'));
   }
   // Never propagate a legacy mismatched playlist combination into a copy.
   const dupRefError = playlistRefError(db, stream);

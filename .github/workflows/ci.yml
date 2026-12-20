@@ -114,6 +114,9 @@ jobs:
       - name: Round 24 regression tests (stop-failed mark persistent across edit/delete/resume/scheduler, retry-stop UI)
         run: node scripts/test-round24-stop-failed-mark.js
 
+      - name: Round 25 regression tests (stop-failed mark gates scheduler start, schedule create/insert, manual start)
+        run: node scripts/test-round25-marked-start-create.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

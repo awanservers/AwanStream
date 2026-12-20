@@ -11,6 +11,9 @@ const { decryptSecret } = require('./secretBox');
 const { resolveRowIdentity } = require('./rowIdentity');
 const { parseExactId, isSafeId, formatIdForLog, normalizeRow } = require('./exactId');
 const { parseScheduleTime } = require('./scheduleTime');
+const {
+  markedLiveConflict: markedLiveConflictRow,
+} = require('./stopFailedMark');
 
 const POLL_MS = 15 * 1000; // 15 seconds — good balance between accuracy and load
 const ERROR_RETENTION_MS = 30 * 60 * 1000; // 30 minutes retention for recurring error schedules without stop_at
@@ -546,6 +549,55 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
           && parseExactId(t.streamId) === parseExactId(sch.stream_id))
         || (myKey && t.key === myKey && t.url === myUrl)));
     if (busy) continue;
+
+    // Round 25 mayor: the busy gate above only sees a live
+    // started/stopping/finishing owner or the manager. A
+    // stop-failed mark is neither: pause moved the marked
+    // row to cancelled while its stream kept pushing, so a
+    // same-stream/same-key twin pending row started over it
+    // (double-push), and a marked pending row itself started
+    // over its own not-yet-stopped stream (DB running,
+    // manager idle) and overwrote the mark's meaning. Defer
+    // (stay pending, mark untouched, no claim) while the
+    // marked stream — own row included, no exclusion — is
+    // not proven stopped on BOTH sides (manager idle AND no
+    // stream row running). A proven-stopped mark is cleared
+    // at the top of tick and never reaches this gate; the
+    // window logic (step 0) still closes/advances a deferred
+    // row whose stop_at passes, preserving the mark.
+    let markedRow = null;
+    let markedCheckFailed = false;
+    try {
+      markedRow = markedLiveConflictRow(activeDb, sm, {
+        streamId: sch.stream_id,
+        rtmpUrl: myUrl,
+        plainKey: myKey,
+      });
+    } catch (err) {
+      // A failed check proves nothing: defer, never start blind.
+      markedCheckFailed = true;
+      logOnce('markcheck:' + scheduleRowKey(sch, identity),
+        '[scheduler] Jadwal id=' + formatIdForLog(sch.id)
+        + ' ditunda: pemeriksaan tanda gagal-stop gagal ('
+        + (err && err.message ? err.message : String(err))
+        + '), jadi tidak bisa dibuktikan stream/stream key '
+        + 'yang sama sudah berhenti. Jadwal dibiarkan pending.');
+    }
+    if (markedCheckFailed) continue;
+    if (markedRow) {
+      logOnce('markedlive:' + scheduleRowKey(sch, identity)
+        + ':' + scheduleRowKey(markedRow, identity)
+        + ':' + String(markedRow.last_error || ''),
+        '[scheduler] Jadwal id=' + formatIdForLog(sch.id)
+        + ' ditunda: ada jadwal stream/stream key yang sama '
+        + 'dengan tanda stream gagal dihentikan dan stream-nya '
+        + 'belum terbukti berhenti (mungkin masih live), jadi '
+        + 'memulainya bisa mendorong stream key yang sama dua '
+        + 'kali. Jadwal dibiarkan pending dan tanda '
+        + 'dipertahankan; hentikan stream itu manual di Sesi '
+        + 'Aktif atau lewat tombol Coba Hentikan Lagi.');
+      continue;
+    }
 
     // Resolve the stream row exactly: a duplicate stream id
     // must never start whichever copy .get() happens to return

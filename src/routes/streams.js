@@ -12,7 +12,8 @@ const {
 } = require('../inputUtils');
 const { validatePostedFields } = require('../postedFields');
 const { toClientStream } = require('../streamKeyMask');
-const { encryptSecret } = require('../secretBox');
+const { encryptSecret, decryptSecret } = require('../secretBox');
+const stopFailedMark = require('../stopFailedMark');
 const { assertValidRtmpUrl, redactRtmpCredentials } = require('../rtmpUrl');
 const { parsePlaylistMode, playlistModeName } = require('../playlistMode');
 const { playlistRefError, postedPlaylistRefs } = require('../playlistTypes');
@@ -482,6 +483,27 @@ function insertSchedule(streamId, schedule) {
   return true;
 }
 
+// Round 25 mayor: a marked schedule (stop failed, stream not
+// proven stopped) for the same stream or the same RTMP
+// url+key blocks every path here that could push again —
+// create with schedule/start_now, manual start,
+// /:id/schedule insert, Edit Stream schedule insert/update
+// (or retargeting a pending schedule onto the marked key).
+// Same wording as schedule resume; nothing is inserted or
+// started. A proven-stopped mark does not block. A failed
+// check refuses instead of proceeding blind.
+function markedLiveCandidate(candidate, exclude) {
+  try {
+    return !!stopFailedMark.markedLiveConflict(
+      db, streamManager, candidate, exclude);
+  } catch (e) {
+    console.error('[streams] marked-live check failed:', e.message);
+    return true;
+  }
+}
+const markedLiveError = (tail) => encodeURIComponent(
+  stopFailedMark.markedLiveMessage(tail));
+
 router.get('/', (req, res) => {
   const activeStreams = db.prepare(`
     SELECT s.*, 
@@ -734,6 +756,19 @@ router.post('/', (req, res) => {
   if (schedule.error) {
     return res.redirect(back + '?error=' + schedule.error);
   }
+  // Round 25: a new stream carrying a marked live row's
+  // url+key must not be created already armed (schedule
+  // enabled or start_now) over the stream that failed to
+  // stop. A plain unarmed copy stays allowed; its schedule
+  // insert / manual start is gated the same way.
+  if ((schedule.enabled || startNow) && markedLiveCandidate({
+    streamId: null,
+    rtmpUrl: effectiveRtmpUrl,
+    plainKey: decryptSecret(effectiveStreamKey),
+  })) {
+    return res.redirect(back + '?error='
+      + markedLiveError('Tidak ada yang disimpan.'));
+  }
   const titlePlid = refs.ids.title_playlist_id;
   const thumbPlid = refs.ids.thumbnail_playlist_id;
   const channelName = (scalar(channel_name) || '').trim() || null;
@@ -788,7 +823,7 @@ router.post('/', (req, res) => {
 });
 
 router.post('/:id/start', async (req, res) => {
-  const existing = db.prepare('SELECT playlist_id FROM streams WHERE id=?').get(req.params.id);
+  const existing = db.prepare('SELECT * FROM streams WHERE id=?').get(req.params.id);
   const back = refererPath(req, existing && existing.playlist_id ? '/streams/playlist' : '/streams');
   try {
     if (!existing) return res.redirect(back + '?error=Stream+not+found');
@@ -802,6 +837,18 @@ router.post('/:id/start', async (req, res) => {
     const refs = postedRefs(req);
     if (refs.error) {
       return res.redirect(back + '?error=' + encodeURIComponent(refs.error));
+    }
+    // Round 25: manual start of the marked stream itself or
+    // a same url+key twin double-pushes over the stream that
+    // failed to stop. Reject before codec validation/spawn;
+    // proven stopped may start.
+    if (markedLiveCandidate({
+      streamId: existing.id,
+      rtmpUrl: existing.rtmp_url,
+      plainKey: decryptSecret(existing.stream_key),
+    })) {
+      return res.redirect(back + '?error='
+        + markedLiveError('Stream tidak dimulai.'));
     }
     const { stream, video } = await validateStreamForStart(Number(req.params.id));
     startValidatedStream(stream, video);
@@ -879,6 +926,16 @@ router.post('/:id/schedule', (req, res) => {
     return res.redirect(back + '?error=Stop+time+must+be+after+start+time');
   }
 
+  // Round 25: same marked-live gate as schedule create.
+  if (markedLiveCandidate({
+    streamId: stream.id,
+    rtmpUrl: stream.rtmp_url,
+    plainKey: decryptSecret(stream.stream_key),
+  })) {
+    return res.redirect(back + '?error='
+      + markedLiveError('Tidak ada yang disimpan.'));
+  }
+
   db.prepare(`INSERT INTO schedules (stream_id, start_at, stop_at, status, schedule_type)
     VALUES (?, ?, ?, 'pending', 'once')`).run(stream.id, startIso, stopIso);
 
@@ -905,10 +962,44 @@ router.post('/:id/delete', (req, res) => {
   }
   // status='running' with no process means a playlist advance is pending;
   // stopStream cancels that timer so the stream cannot resurrect post-delete.
-  if (streamManager.isRunning(id) || (stream && stream.status === 'running')) {
-    streamManager.stopStream(id);
+  // Round 25 minor: a stop that throws (or leaves the stream
+  // running) used to bubble as a bare 500 with the row still
+  // there and no explanation. Report the partial truth and
+  // keep the row: deleting it would also cascade away any
+  // stop-failed mark while RTMP may still push.
+  const wasRunning = streamManager.isRunning(id)
+    || (stream && stream.status === 'running');
+  let stopped = false;
+  if (wasRunning) {
+    try {
+      streamManager.stopStream(id);
+    } catch (e) {
+      console.error('[streams] stop before delete failed:', e.message);
+    }
+    const after = db.prepare('SELECT status FROM streams WHERE id=?')
+      .get(id);
+    stopped = !streamManager.isRunning(id)
+      && !(after && after.status === 'running');
+    if (!stopped) {
+      return res.redirect(back + '?error=' + encodeURIComponent(
+        'Stream tidak dihapus: stream yang sedang live gagal '
+        + 'dihentikan dan mungkin masih pushing. Baris stream '
+        + 'dipertahankan. Hentikan manual di Sesi Aktif, baru '
+        + 'coba hapus lagi.'));
+    }
   }
-  const deleted = db.prepare('DELETE FROM streams WHERE id=?').run(id);
+  let deleted;
+  try {
+    deleted = db.prepare('DELETE FROM streams WHERE id=?').run(id);
+  } catch (e) {
+    console.error('[streams] delete failed:', e.message);
+    return res.redirect(back + '?error=' + encodeURIComponent(
+      'Stream tidak dihapus: penghapusan gagal dan baris '
+      + 'stream dipertahankan'
+      + (stopped
+        ? '; stream-nya sudah berhasil dihentikan, coba hapus lagi.'
+        : '. Coba lagi.')));
+  }
   if (deleted.changes === 0) {
     return res.redirect(back + '?error=' + encodeURIComponent('Stream tidak ditemukan'));
   }
@@ -976,6 +1067,36 @@ router.post('/:id/edit', (req, res) => {
     return res.redirect(back + '?error=' + encodeURIComponent('Mode playlist tidak valid'));
   }
   const nextStreamKey = scalar(stream_key).trim() || stream.stream_key;
+  // Round 25 mayor: Edit Stream with an empty schedule token
+  // (form saw no pending row) inserted a fresh pending
+  // schedule over a marked live twin (same stream/key), and
+  // updating/retargeting a pending schedule onto the marked
+  // key armed the same double-push. Gate insert/update, and
+  // an unchanged pending schedule whose target is being
+  // changed onto the marked key; a plain rename with the
+  // schedule untouched stays allowed (scheduler defers the
+  // pending row while the mark is live). The pending row
+  // itself is excluded: its own mark is planScheduleEdit's
+  // round-24 guard above.
+  {
+    const action = schedulePlan.action;
+    const targetChanged = stopFailedMark.normUrl(rtmpUrlS)
+        !== stopFailedMark.normUrl(stream.rtmp_url)
+      || decryptSecret(nextStreamKey)
+        !== decryptSecret(stream.stream_key);
+    if ((action === 'insert' || action === 'update'
+        || (action === 'unchanged' && targetChanged))
+      && markedLiveCandidate({
+        streamId: id,
+        rtmpUrl: rtmpUrlS.trim(),
+        plainKey: decryptSecret(nextStreamKey),
+      }, schedulePlan.pending
+        ? { identity: schedulePlan.identity, row: schedulePlan.pending }
+        : undefined)) {
+      return res.redirect(back + '?error='
+        + markedLiveError('Tidak ada yang disimpan.'));
+    }
+  }
   const vid = videoField.id;
   const plid = refs.ids.playlist_id;
   if (vid && !db.prepare('SELECT id FROM videos WHERE id=?').get(vid)) {
