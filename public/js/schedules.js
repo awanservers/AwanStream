@@ -328,12 +328,17 @@ function confirmDeleteSchedule(id, name, status, scheduleToken) {
     if (result.isConfirmed) {
       const f = document.createElement('form');
       f.method = 'POST';
-      f.action = '/schedules/' + id + '/delete';
+      f.action = '/schedules/by-token/delete';
       var tokenInput = document.createElement('input');
       tokenInput.type = 'hidden';
       tokenInput.name = 'schedule_token';
       tokenInput.value = scheduleToken || '';
       f.appendChild(tokenInput);
+      var tzInput = document.createElement('input');
+      tzInput.type = 'hidden';
+      tzInput.name = 'schedule_tz';
+      tzInput.value = (typeof APP_TZ !== 'undefined' && APP_TZ) ? APP_TZ : 'Asia/Jakarta';
+      f.appendChild(tzInput);
       document.body.appendChild(f);
       f.submit();
     }
@@ -439,13 +444,49 @@ function editSyncSections() {
   document.getElementById('edit-repeat-days-val').value = days.join(',');
 }
 
+// Honest garbage note (round 23): stored values the browser
+// cannot show prefill blank/default/subset, but saving
+// untouched does not clean/convert them; blank stop here is
+// not "manual stop" when the stored stop is unreadable.
+function scheduleEditNote(btn) {
+  var parts = [];
+  var attr = function (n) { return btn.getAttribute(n) || ''; };
+  var badTime = function (v) { return v && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v); };
+  var badDate = function (v) {
+    if (!v) return false;
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+    if (!m) return true;
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    return d.getUTCFullYear() !== +m[1]
+      || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3];
+  };
+  if (attr('data-type-invalid') === '1') parts.push('Tipe jadwal tersimpan tidak terbaca, jadi kolom tipe kosong.');
+  if (attr('data-mode-invalid') === '1') parts.push('Mode durasi tersimpan tidak terbaca, jadi kolom mode kosong.');
+  if (badTime(attr('data-daily-time-start'))) parts.push('Jam mulai harian tersimpan tidak terbaca sebagai HH:MM.');
+  if (badTime(attr('data-daily-time-stop'))) parts.push('Jam stop harian tersimpan tidak terbaca sebagai HH:MM.');
+  var dur = attr('data-duration-hours');
+  if (dur && !(Number(dur) > 0 && Number(dur) <= 168)) parts.push('Durasi tersimpan tidak terbaca/valid.');
+  var repeat = attr('data-repeat-days');
+  if (repeat && repeat.split(',').some(function (t) { return !/^[0-6]$/.test(t); })) parts.push('Pilihan hari tersimpan mengandung nilai tidak terbaca; hanya hari valid yang ditandai.');
+  if (badDate(attr('data-date-range-start')) || badDate(attr('data-date-range-end'))) parts.push('Rentang tanggal tersimpan tidak terbaca, jadi tampil kosong (bukan tanpa batas).');
+  if (attr('data-start-invalid') === '1') parts.push('Waktu mulai tersimpan tidak terbaca, jadi kolom mulai kosong.');
+  if (attr('data-stop-invalid') === '1') parts.push('Waktu berhenti tersimpan tidak terbaca, jadi kolom selesai kosong (bukan stop manual).');
+  if (!parts.length) return '';
+  return parts.join(' ') + ' Menyimpan tanpa mengubah tidak '
+    + 'menghapus/mengubah nilai itu; isi atau pilih nilai baru '
+    + 'untuk memperbaikinya. Perubahan lain bisa ditolak sampai '
+    + 'field tidak terbaca itu diperbaiki.';
+}
+
 function openScheduleEditModal(btn) {
   var modal = document.getElementById('modal-schedule-edit');
   var form = document.getElementById('form-schedule-edit');
   if (!modal || !form || !btn) return;
-  form.action = '/schedules/' + btn.getAttribute('data-schedule-id') + '/edit';
+  form.action = '/schedules/by-token/edit';
   document.getElementById('edit-schedule-token').value = btn.getAttribute('data-schedule-token') || '';
   document.getElementById('edit-schedule-name').textContent = btn.getAttribute('data-stream-name') || '';
+  var noteEl = document.getElementById('edit-schedule-note');
+  if (noteEl) noteEl.textContent = scheduleEditNote(btn);
   document.getElementById('edit-schedule-type').value = btn.getAttribute('data-schedule-type') || 'daily';
   document.getElementById('edit-daily-start').value = btn.getAttribute('data-daily-time-start') || '';
   document.getElementById('edit-daily-stop').value = btn.getAttribute('data-daily-time-stop') || '';

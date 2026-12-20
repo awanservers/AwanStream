@@ -108,6 +108,9 @@ jobs:
       - name: Round 22 regression tests (edit-stream prefill unchanged, physical schedule identity)
         run: node scripts/test-round22-edit-schedule-identity.js
 
+      - name: Round 23 regression tests (stale empty token, edit-schedule prefill unchanged, by-token legacy-id actions)
+        run: node scripts/test-round23-stale-prefill-token-actions.js
+
       - name: Batch 2 regression tests (graceful shutdown, orphan processes)
         run: node scripts/test-batch2.js
 

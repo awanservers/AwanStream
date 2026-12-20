@@ -221,13 +221,19 @@ function rowFingerprint(identity, row) {
   return crypto.createHash('sha256')
     .update(JSON.stringify(parts)).digest('hex');
 }
-function encodeRowToken(identity, row) {
+function encodeRowToken(identity, row, context) {
   if (!identity || !identity.hasValues(row)) return '';
   const payload = {
     k: identity.kind,
     v: identity.values(row).map(tagValue),
     f: rowFingerprint(identity, row),
   };
+  // Round 23 minor: bind the prefill context (app timezone) the
+  // form was rendered in. A token issued before a TZ change +
+  // restart must not let the stale form reinterpret its wall
+  // times in the new zone and convert/shift the row; matching
+  // with an expected context rejects it for a reload instead.
+  if (context !== undefined) payload.c = context;
   return 'v1.' + Buffer.from(JSON.stringify(payload), 'utf8')
     .toString('base64url');
 }
@@ -240,7 +246,10 @@ function decodeRowToken(token) {
     if (!payload || typeof payload.k !== 'string'
       || !Array.isArray(payload.v) || typeof payload.f !== 'string'
       || !payload.v.every((t) => Array.isArray(t) && t.length === 2
-        && typeof t[0] === 'string' && typeof t[1] === 'string')) {
+        && typeof t[0] === 'string' && typeof t[1] === 'string')
+      || (payload.c !== undefined
+        && (typeof payload.c !== 'object' || payload.c === null
+          || Array.isArray(payload.c)))) {
       return null;
     }
     return payload;
@@ -252,11 +261,17 @@ function decodeRowToken(token) {
 // of them / the row's snapshot changed since the token was
 // issued (fingerprint mismatch). `changed` distinguishes the
 // two for an honest error message.
-function matchRowToken(identity, rows, token) {
+function matchRowToken(identity, rows, token, expectedContext) {
   const payload = decodeRowToken(token);
   if (!identity || !payload || payload.k !== identity.kind
     || payload.v.length !== identity.cols.length) {
     return { row: null, changed: false, invalid: true };
+  }
+  if (expectedContext !== undefined
+    && JSON.stringify(payload.c) !== JSON.stringify(expectedContext)) {
+    // Issued under another prefill context (or before context
+    // binding existed): stale form, reload — never reinterpret.
+    return { row: null, changed: true, invalid: false };
   }
   const wanted = JSON.stringify(payload.v);
   const row = (rows || []).find((r) => identity.hasValues(r)

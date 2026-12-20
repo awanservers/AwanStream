@@ -421,7 +421,7 @@ async function scenarioHttp() {
     + 'FROM schedules WHERE stream_id=? ORDER BY start_at')
     .safeIntegers(true).all(I)[0];
   r = await post('/schedules/104/delete', [
-    ['schedule_token', encodeRowToken(identity, janRow)]]);
+    ['schedule_token', encodeRowToken(identity, janRow, { tz: 'Asia/Jakarta' })]]);
   const iRows = rowsOf(I);
   check('schedules delete with token removes Jan only',
     /notice=/.test(r.location) && iRows.length === 1

@@ -6,7 +6,7 @@ const streamManager = require('../streamManager');
 const videoProbe = require('../videoProbe');
 const mediaProbe = require('../mediaProbe');
 const audioManager = require('../audioManager');
-const { parseLocalToUTC, formatUTCToLocalInput } = require('../timezone');
+const { parseLocalToUTC, formatUTCToLocalInput, safeTz, isValidTz } = require('../timezone');
 const {
   scalar, parseOptionalId, parseBooleanField, refererPath, guardNumericParams,
 } = require('../inputUtils');
@@ -100,7 +100,7 @@ function attachNextSchedules(streams, statuses) {
     stream.next_schedule_type = target
       ? (target.schedule_type || 'once') : null;
     stream.next_schedule_token = target
-      ? encodeRowToken(identity, target) : '';
+      ? encodeRowToken(identity, target, { tz: safeTz(process.env.TZ) }) : '';
   }
   return streams;
 }
@@ -299,6 +299,21 @@ function startValidatedStream(stream, video) {
 }
 
 
+function appTz() { return safeTz(process.env.TZ); }
+// Round 23 minor: forms carry the timezone they were rendered
+// in (schedule_tz). A stale form submitted after a TZ change +
+// restart must reload instead of reinterpreting its wall times
+// in the new zone. Absent field = legacy post, allowed.
+function scheduleTzError(body) {
+  if (!body || body.schedule_tz === undefined) return null;
+  const tz = body.schedule_tz;
+  if (typeof tz !== 'string' || !isValidTz(tz) || tz !== appTz()) {
+    return 'Zona waktu aplikasi berubah sejak halaman ini dimuat. '
+      + 'Muat ulang halaman lalu coba lagi. Tidak ada yang disimpan.';
+  }
+  return null;
+}
+
 // Round 22: decide what an Edit Stream save does to the
 // pending schedule BEFORE any write, comparing the posted
 // fields against the PREFILL representation (minute precision
@@ -325,20 +340,38 @@ function planScheduleEdit(streamId, body) {
     return { error: 'Penanda jadwal tidak valid. Muat ulang '
       + 'halaman lalu coba lagi. Tidak ada yang disimpan.' };
   }
+  const tzError = scheduleTzError(body);
+  if (tzError) return { error: tzError };
   const token = typeof tokenRaw === 'string' ? tokenRaw.trim() : '';
   const { candidates, identity } = pendingScheduleCandidates(streamId);
   let pending = null;
   if (token) {
     // The form saw a specific physical row; act on that row
     // only, and only if it is still pending and unchanged.
-    const matched = matchRowToken(identity, candidates, token);
+    const matched = matchRowToken(identity, candidates, token,
+      { tz: appTz() });
     if (!matched.row) {
       return { error: 'Jadwal yang ditampilkan sudah berubah '
         + 'atau tidak ada lagi. Muat ulang halaman untuk melihat '
         + 'jadwal terbaru. Tidak ada yang disimpan.' };
     }
     pending = matched.row;
+  } else if (tokenRaw !== undefined) {
+    // Round 23 Mayor A: the field is PRESENT but empty — the
+    // form saw NO pending schedule. That is not the legacy
+    // no-token post: if a pending schedule appeared since GET,
+    // this stale form must not delete it (unchecked) or convert
+    // it (checked with times). Fail honestly for a reload,
+    // stream rename included, so nothing half-applies.
+    if (candidates.length > 0) {
+      return { error: 'Jadwal baru muncul untuk stream ini sejak '
+        + 'halaman dimuat, jadi formulir ini sudah basi. Muat ulang '
+        + 'halaman untuk melihat jadwal terbaru. '
+        + 'Tidak ada yang disimpan.' };
+    }
+    pending = null;
   } else {
+    // Legacy post without the field: epoch-next target as before.
     pending = pickScheduleTarget(candidates, identity);
   }
   const ambiguous = () => ({ error: 'Jadwal ini tidak bisa '
@@ -357,7 +390,7 @@ function planScheduleEdit(streamId, body) {
   const postedStart = scalar(body.start_at).trim();
   const postedStop = scalar(body.stop_at).trim();
   if (pending) {
-    const tz = process.env.TZ || 'Asia/Jakarta';
+    const tz = appTz();
     const prefill = (v) => (parseScheduleTime(v) === null
       ? '' : formatUTCToLocalInput(v, tz));
     const sameField = (posted, stored) => {
@@ -398,7 +431,7 @@ function parseScheduleInput(body) {
     return { enabled: true, error: 'Start+time+is+required+when+scheduling' };
   }
 
-  const tz = process.env.TZ || 'Asia/Jakarta';
+  const tz = appTz();
   const startIso = parseLocalToUTC(start_at, tz);
   if (!startIso) {
     return { enabled: true, error: 'Invalid+start+time' };
@@ -489,7 +522,7 @@ router.get('/', (req, res) => {
     youtubeAccount,
     youtubeConnected,
     activeTab: 'active',
-    tzLabel: tzLabel(process.env.TZ),
+    tzLabel: tzLabel(process.env.TZ), appTz: appTz(),
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
@@ -513,7 +546,7 @@ router.get('/single', (req, res) => {
   res.render('streams-single', {
     streams, videos, audioFiles, presets: PRESETS,
     titlePlaylists, thumbnailPlaylists,
-    tzLabel: tzLabel(process.env.TZ),
+    tzLabel: tzLabel(process.env.TZ), appTz: appTz(),
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
@@ -549,7 +582,7 @@ router.get('/playlist', (req, res) => {
   res.render('streams-playlist', {
     streams, playlists, audioFiles, presets: PRESETS,
     titlePlaylists, thumbnailPlaylists,
-    tzLabel: tzLabel(process.env.TZ),
+    tzLabel: tzLabel(process.env.TZ), appTz: appTz(),
     error: req.query.error || null,
     notice: req.query.notice || null,
   });
@@ -579,6 +612,10 @@ router.post('/', (req, res) => {
   }
   if (posted.error) {
     return res.redirect(back + '?error=' + encodeURIComponent(posted.error));
+  }
+  const createTzError = scheduleTzError(req.body);
+  if (createTzError) {
+    return res.redirect(back + '?error=' + encodeURIComponent(createTzError));
   }
 
   // Playlist/rotation (and video/audio/reuse) ids: filled-but-junk is
@@ -792,12 +829,16 @@ router.post('/:id/schedule', (req, res) => {
     return res.redirect(back + '?error=' + encodeURIComponent(storedAudioError));
   }
 
+  const schedTzError = scheduleTzError(req.body);
+  if (schedTzError) {
+    return res.redirect(back + '?error=' + encodeURIComponent(schedTzError));
+  }
   const { start_at, stop_at } = req.body;
   if (!start_at) {
     return res.redirect(back + '?error=Start+time+is+required');
   }
 
-  const tz = process.env.TZ || 'Asia/Jakarta';
+  const tz = appTz();
   const startIso = parseLocalToUTC(start_at, tz);
   if (!startIso) {
     return res.redirect(back + '?error=Invalid+start+time');

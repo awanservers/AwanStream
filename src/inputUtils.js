@@ -149,9 +149,22 @@ function parseBooleanField(v) {
  * or null. `allowZero` is for 0-based indexes (chunkIndex).
  */
 function parsePathId(v, opts) {
+  // Round 23: exactSigned is the opt-in for routes whose handlers
+  // bind ids exactly (schedule actions): a legacy negative/zero/
+  // int64 id names its row precisely, while junk ('1e3', '+5',
+  // ' 5', out-of-int64) is still not an id. Canonical form only.
+  if (opts && opts.exactSigned) {
+    if (typeof v !== 'string' || !/^-?\d+$/.test(v)) return null;
+    const exact = BigInt(v);
+    if (exact < -(2n ** 63n) || exact > 2n ** 63n - 1n) return null;
+    return exact >= BigInt(Number.MIN_SAFE_INTEGER)
+      && exact <= BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number(exact) : exact.toString();
+  }
   if (typeof v !== 'string' || !/^\d+$/.test(v)) return null;
   if (opts && opts.exact) {
     const exact = BigInt(v);
+    if (exact > 2n ** 63n - 1n) return null;
     if (exact === 0n) return opts.allowZero ? 0 : null;
     return exact <= BigInt(Number.MAX_SAFE_INTEGER)
       ? Number(exact) : exact.toString();
@@ -197,6 +210,8 @@ function guardNumericParams(router, names, options) {
         // Exact names keep a decimal-string int64 canonical;
         // only routes whose handlers bind ids exactly opt in.
         exact: !!(opts.exact && opts.exact.includes(name)),
+        exactSigned: !!(opts.exactSigned
+          && opts.exactSigned.includes(name)),
       });
       if (id !== null) {
         req.params[name] = String(id);

@@ -137,7 +137,7 @@
         <%
           const isDaily = sc.schedule_type === 'daily';
           const isDays = sc.schedule_type === 'days';
-          const pillText = isDaily ? 'SETIAP HARI' : (isDays ? 'HARI TERTENTU' : 'SEKALI JALAN');
+          const pillText = sc.type_invalid ? 'TIPE TIDAK TERBACA' : (isDaily ? 'SETIAP HARI' : (isDays ? 'HARI TERTENTU' : 'SEKALI JALAN'));
           const isPaused = sc.paused === 1;
           const badgeText = isPaused ? 'JEDA'
             : (sc.status === 'started' ? 'LIVE'
@@ -155,8 +155,8 @@
             startTimeText = formatScheduleTime(sc.start_at);
           }
 
-          let stopTimeText = 'Manual';
-          if (sc.stop_at || sc.daily_time_stop) {
+          let stopTimeText = sc.stop_invalid ? 'Tidak terbaca' : 'Manual';
+          if (!sc.stop_invalid && (sc.stop_at || sc.daily_time_stop)) {
             if (isDaily) {
               stopTimeText = 'Berakhir pukul ' + (sc.daily_time_stop || formatTimeOnly(sc.stop_at) || '-');
             } else {
@@ -236,7 +236,7 @@
           <!-- Bottom Action Row -->
           <div class="schedule-action-row">
             <!-- Toggle Pause/Resume -->
-            <form method="POST" action="/schedules/<%= sc.id %>/toggle" style="margin: 0;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %><input type="hidden" name="schedule_token" value="<%= sc.schedule_token || '' %>">
+            <form method="POST" action="/schedules/by-token/toggle" style="margin: 0;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %><input type="hidden" name="schedule_token" value="<%= sc.schedule_token || '' %>"><input type="hidden" name="schedule_tz" value="<%= _appTz %>">
               <button type="submit" class="schedule-icon-btn" title="<%= isPaused ? 'Lanjutkan Jadwal (Resume)' : 'Hentikan Sementara (Pause)' %>">
                 <% if (isPaused) { %>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
@@ -259,12 +259,12 @@
               data-date-range-start="<%= sc.date_range_start || '' %>"
               data-date-range-end="<%= sc.date_range_end || '' %>"
               data-start-local="<%= sc.start_local || '' %>"
-              data-stop-local="<%= sc.stop_local || '' %>">
+              data-stop-local="<%= sc.stop_local || '' %>" data-start-invalid="<%= sc.start_invalid ? '1' : '0' %>" data-stop-invalid="<%= sc.stop_invalid ? '1' : '0' %>" data-type-invalid="<%= sc.type_invalid ? '1' : '0' %>" data-mode-invalid="<%= sc.mode_invalid ? '1' : '0' %>">
               Edit
             </button>
 
             <!-- Duplicate Button -->
-            <form method="POST" action="/schedules/<%= sc.id %>/duplicate" style="margin: 0;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %><input type="hidden" name="schedule_token" value="<%= sc.schedule_token || '' %>">
+            <form method="POST" action="/schedules/by-token/duplicate" style="margin: 0;"><%- typeof csrfField !== 'undefined' ? csrfField : '' %><input type="hidden" name="schedule_token" value="<%= sc.schedule_token || '' %>"><input type="hidden" name="schedule_tz" value="<%= _appTz %>">
               <button type="submit" class="schedule-icon-btn" title="Duplikasi Jadwal">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="13" height="13" x="9" y="9" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               </button>
@@ -314,7 +314,7 @@
       </div>
     </header>
 
-    <form method="POST" action="/schedules" id="form-schedule-new"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
+    <form method="POST" action="/schedules" id="form-schedule-new"><input type="hidden" name="schedule_tz" value="<%= _appTz %>"><%- typeof csrfField !== 'undefined' ? csrfField : '' %>
       <input type="hidden" name="source_type" id="sch-source-type-val" value="video">
       <input type="hidden" name="loop_video" id="sch-loop-video-val" value="1">
       <input type="hidden" name="schedule_type" id="sch-schedule-type-val" value="daily">
@@ -925,7 +925,7 @@
         <button type="button" class="sh-modal-close" data-close-modal aria-label="Close">×</button>
       </div>
     </header>
-    <form method="POST" id="form-schedule-edit" action=""><%- typeof csrfField !== 'undefined' ? csrfField : '' %><input type="hidden" name="schedule_token" id="edit-schedule-token" value="">
+    <form method="POST" id="form-schedule-edit" action=""><%- typeof csrfField !== 'undefined' ? csrfField : '' %><input type="hidden" name="schedule_token" id="edit-schedule-token" value=""><input type="hidden" name="schedule_tz" value="<%= _appTz %>">
       <div class="sh-modal-body">
         <div class="sh-field-group">
           <label class="sh-label">SESI</label>
@@ -934,6 +934,7 @@
             Yang diubah hanya waktunya. Nama, video/playlist, dan stream key diubah di Sesi Aktif.
             Semua jam dalam zona aplikasi (<%= typeof tzLabel !== 'undefined' ? tzLabel : 'WIB' %>).
           </div>
+          <div id="edit-schedule-note" style="font-size: 11px; color: #fbbf24; margin-top: 4px;"></div>
         </div>
 
         <div class="sh-field-group">

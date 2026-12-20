@@ -189,6 +189,7 @@
             <div class="grid-2">
               <label class="full inline-check">
                 <input type="checkbox" name="schedule_enabled" value="1" data-schedule-toggle="new-playlist">
+                <input type="hidden" name="schedule_tz" value="<%= typeof appTz !== 'undefined' && appTz ? appTz : 'Asia/Jakarta' %>">
                 Jadwalkan stream ini
               </label>
               <label>Start at <input type="datetime-local" name="start_at" data-schedule-field="new-playlist" disabled></label>
@@ -305,6 +306,7 @@
           <label>Stop at <input type="datetime-local" name="stop_at" id="edit-pl-stream-stop-at" data-schedule-field="edit-playlist" disabled></label>
           <div class="full small muted">Timezone: <%= streamTzLabel %></div>
           <input type="hidden" name="schedule_token" id="edit-pl-stream-schedule-token" value="">
+          <input type="hidden" name="schedule_tz" value="<%= typeof appTz !== 'undefined' && appTz ? appTz : 'Asia/Jakarta' %>">
           <div class="full small muted" id="edit-pl-stream-schedule-note"></div>
         </div>
       </div>
