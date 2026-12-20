@@ -13,6 +13,7 @@
 // decrypted: decryptSecret returns null and logs a clear error instead
 // of crashing, so the operator knows to re-enter the secret.
 const crypto = require('crypto');
+const { unusedIdentityKey } = require('./rowIdentity');
 
 const PREFIX = 'enc:v1:';
 let cachedKey = null;
@@ -223,13 +224,13 @@ function migrateSecrets(db) {
         + 'manual.');
       continue;
     }
-    if (secretCol.hidden === 2 || secretCol.hidden === 3) {
-      fail('dilewati: kolom ' + col + ' adalah kolom GENERATED dan '
-        + 'tidak bisa di-UPDATE; secret plaintext yang dihasilkannya '
-        + 'tetap plaintext (risiko plaintext at-rest) sampai skema '
-        + 'diperbaiki manual.');
-      continue;
-    }
+    // Round 19: a GENERATED secret column is judged by its
+    // actual values below, not by its mere existence. The old
+    // early check logged "plaintext at-rest" on every boot even
+    // when the generated value was ciphertext derived from an
+    // encrypted source column (access_token AS (refresh_token)
+    // after refresh_token was migrated) — a false alarm that
+    // trained operators to ignore the real one.
     const idColumn = findCol(idCol);
     const withoutRowid = sqlIsWithoutRowid(obj.sql || '');
     const colNames = new Set(xinfo.map((c) => String(c.name).toLowerCase()));
@@ -241,7 +242,7 @@ function migrateSecrets(db) {
       const alias = ['rowid', '_rowid_', 'oid']
         .find((a) => !colNames.has(a));
       if (alias) {
-        identityCols = [{ name: alias, key: '__rid' }];
+        identityCols = [{ name: alias, key: unusedIdentityKey(colNames, '__awan_rid') }];
         identityKind = 'rowid';
       }
     }
@@ -249,13 +250,16 @@ function migrateSecrets(db) {
       const pk = xinfo.filter((c) => c.pk > 0)
         .sort((a, b) => a.pk - b.pk);
       if (pk.length && pk.every((c) => c.hidden !== 2 && c.hidden !== 3)) {
-        identityCols = pk.map((c, i) => ({ name: c.name, key: '__pk' + i }));
+        identityCols = pk.map((c, i) => ({
+          name: c.name,
+          key: unusedIdentityKey(colNames, '__awan_pk' + i),
+        }));
         identityKind = 'pk';
       }
     }
     if (!identityCols && idColumn
       && idColumn.hidden !== 2 && idColumn.hidden !== 3) {
-      identityCols = [{ name: idColumn.name, key: '__idmatch' }];
+      identityCols = [{ name: idColumn.name, key: unusedIdentityKey(colNames, '__awan_idmatch') }];
       identityKind = 'id-unique';
     }
     const selectCols = [];
@@ -264,9 +268,12 @@ function migrateSecrets(db) {
         selectCols.push(quoteIdent(ic.name) + ' AS ' + quoteIdent(ic.key));
       }
     }
+    const idKey = unusedIdentityKey(colNames, '__awan_id');
+    const vKey = unusedIdentityKey(colNames, '__awan_v');
     selectCols.push(idColumn
-      ? quoteIdent(idColumn.name) + ' AS __id' : 'NULL AS __id');
-    selectCols.push(quoteIdent(secretCol.name) + ' AS __v');
+      ? quoteIdent(idColumn.name) + ' AS ' + quoteIdent(idKey)
+      : 'NULL AS ' + quoteIdent(idKey));
+    selectCols.push(quoteIdent(secretCol.name) + ' AS ' + quoteIdent(vKey));
     let rows;
     try {
       rows = db.prepare('SELECT ' + selectCols.join(', ') + ' FROM '
@@ -278,8 +285,20 @@ function migrateSecrets(db) {
         + 'diperbaiki manual lalu app direstart.');
       continue;
     }
-    const plaintext = rows.filter((r) => r.__v && !isEncrypted(r.__v));
+    const plaintext = rows.filter((r) => r[vKey] && !isEncrypted(r[vKey]));
     if (!plaintext.length) continue;
+    if (secretCol.hidden === 2 || secretCol.hidden === 3) {
+      // Generated column holding actual plaintext (string/
+      // number/blob that is not our ciphertext): it cannot be
+      // UPDATEd, so warn — but only now that a plaintext value
+      // was really read. Encrypted/empty/NULL generated values
+      // never reach here and stay silent across boots.
+      fail('dilewati: kolom ' + col + ' adalah kolom GENERATED dan '
+        + 'tidak bisa di-UPDATE; ' + plaintext.length + ' secret '
+        + 'plaintext yang dihasilkannya tetap plaintext (risiko '
+        + 'plaintext at-rest) sampai skema diperbaiki manual.');
+      continue;
+    }
     if (!hasKey) {
       fail('tidak jalan: ' + plaintext.length + ' secret masih '
         + 'plaintext dan tidak bisa dienkripsi karena '
@@ -309,7 +328,7 @@ function migrateSecrets(db) {
         + quoteIdent(secretCol.name) + ' = ? WHERE ' + identityWhere
         + ' AND ' + quoteIdent(secretCol.name) + ' IS ?');
       reread = db.prepare('SELECT ' + quoteIdent(secretCol.name)
-        + ' AS __v FROM ' + quoteIdent(actual) + ' WHERE ' + identityWhere)
+        + ' AS ' + quoteIdent(vKey) + ' FROM ' + quoteIdent(actual) + ' WHERE ' + identityWhere)
         .safeIntegers(true);
       countMatch = db.prepare('SELECT COUNT(*) AS c FROM '
         + quoteIdent(actual) + ' WHERE ' + identityWhere)
@@ -321,9 +340,9 @@ function migrateSecrets(db) {
       continue;
     }
     const rowLabel = (row) => {
-      let text = 'id=' + formatIdValue(row.__id);
+      let text = 'id=' + formatIdValue(row[idKey]);
       if (identityKind === 'rowid') {
-        text += ', rowid=' + formatIdValue(row.__rid);
+        text += ', rowid=' + formatIdValue(row[identityCols[0].key]);
       } else if (identityKind === 'pk') {
         text += ', pk=(' + identityCols
           .map((ic) => formatIdValue(row[ic.key])).join(', ') + ')';
@@ -341,7 +360,7 @@ function migrateSecrets(db) {
       if (bucket.samples.length < 10) bucket.samples.push(rowLabel(row));
     };
     for (const row of plaintext) {
-      const original = row.__v;
+      const original = row[vKey];
       if (typeof original !== 'string' && typeof original !== 'number'
         && typeof original !== 'bigint') {
         noteFailure('blob', row, 'nilai secret bukan teks/angka '
@@ -410,7 +429,7 @@ function migrateSecrets(db) {
           + 'tidak bisa dipastikan satu per satu');
         continue;
       }
-      const after = afterRows[0].__v;
+      const after = afterRows[0][vKey];
       if (isEncrypted(after) && decryptSecret(after) === originalText) {
         if (changes !== 1) {
           noteFailure('changes-odd', row, 'secret terenkripsi dan '

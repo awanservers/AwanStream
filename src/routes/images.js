@@ -7,7 +7,8 @@ const diskCheck = require('../diskCheck');
 const { safeRedirectPath, parsePathId, guardNumericParams, parseIdList } = require('../inputUtils');
 const { validatePostedFields } = require('../postedFields');
 const assetGuard = require('../assetGuard');
-const { scheduleReprobe, cancelReprobe } = require('../reprobe');
+const { scheduleReprobe, cancelReprobe, planBootReprobe } = require('../reprobe');
+const { isSafeId } = require('../exactId');
 
 const router = express.Router();
 // Path ids digit-only: /images/1e3/delete must not delete image 1000.
@@ -163,27 +164,31 @@ async function verifyImageRow(id, attempt = 0, opts = {}) {
 }
 
 function scheduleImageReprobe(id, attempt = 0) {
-  scheduleReprobe(`image:${id}`, attempt, (a) => verifyImageRow(id, a));
+  if (!isSafeId(id)) {
+    console.error('[images] Reprobe gambar tidak dijadwalkan: id '
+      + String(id) + ' bukan integer aman dan bisa menunjuk '
+      + 'gambar lain.');
+    return false;
+  }
+  return scheduleReprobe(`image:${Number(id)}`, attempt,
+    (a) => verifyImageRow(Number(id), a));
 }
 
 function reconcileOnBoot() {
   try {
     const { db } = require('../db');
     const rows = db.prepare(
-      "SELECT id FROM images WHERE status='unverified'",
+      "SELECT id, (SELECT COUNT(*) FROM images t2 "
+      + "WHERE t2.id IS images.id) AS dupCount "
+      + "FROM images WHERE status='unverified'",
     ).safeIntegers(true).all();
-    for (const r of rows) {
-      if (typeof r.id === 'bigint'
-        && (r.id > BigInt(Number.MAX_SAFE_INTEGER)
-          || r.id < BigInt(Number.MIN_SAFE_INTEGER))) {
-        console.error('[images] Gambar unverified id=' + r.id.toString()
-          + ' tidak di-reprobe saat boot: id melewati batas aman '
-          + 'Number dan bisa menunjuk gambar lain; perbaiki id '
-          + 'gambar itu manual.');
-        continue;
-      }
-      scheduleImageReprobe(Number(r.id), 0);
+    const plan = planBootReprobe(rows);
+    for (const skip of plan.skipped) {
+      console.error('[images] Gambar unverified tidak di-reprobe '
+        + 'saat boot: ' + skip.reason + '; perbaiki id gambar '
+        + 'itu manual. Gambar dibiarkan unverified.');
     }
+    for (const id of plan.ids) scheduleImageReprobe(id, 0);
   } catch (err) {
     console.error('[images] Penjadwalan reprobe gambar unverified '
       + 'saat boot gagal: '

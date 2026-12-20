@@ -11,9 +11,52 @@
 const path = require('path');
 const fs = require('fs');
 const Database = require('better-sqlite3');
+const { resolveRowIdentity } = require('./rowIdentity');
 
 const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+
+// Round 19: legacy `expired` values are not always INTEGER.
+// A no-affinity/TEXT column can hold the epoch as text, a BLOB
+// column as digit bytes, and hand-edited/restored rows can
+// hold garbage ('abc', NULL, negative, Inf). SQL comparison
+// expired > <integer> ranks every TEXT/BLOB above every
+// INTEGER, so such sessions NEVER expired and cleanup never
+// removed them — silently. Expiry is therefore judged in JS
+// from the stored value itself:
+//   - integer/BigInt/real: the number (finite only)
+//   - text/blob: a strict decimal number ('1797748121204',
+//     '1797748121204.0', digit bytes); anything else garbage
+//   - NULL/garbage/Inf: not a valid expiry at all
+// A garbage expiry is treated as expired: get refuses the
+// session, cleanup deletes the row, and both log it. A valid
+// future expiry in any representation stays valid.
+const EXPIRY_TEXT_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+function parseStoredExpiry(value) {
+  if (typeof value === 'bigint') return value; // exact int64
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  let text = null;
+  if (typeof value === 'string') text = value.trim();
+  else if (Buffer.isBuffer(value)) {
+    // Digit bytes only; arbitrary binary is garbage, and a
+    // lossy utf8 decode must not invent a number.
+    text = value.toString('utf8').trim();
+    if (!/^[\x20-\x7e]*$/.test(text)) return null;
+  }
+  if (text === null || !EXPIRY_TEXT_RE.test(text)) return null;
+  const numeric = Number(text);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+// 'valid' (future), 'expired' (real epoch in the past), or
+// 'garbage' (no readable epoch). BigInt compares exactly.
+function expiryState(value, now) {
+  const parsed = parseStoredExpiry(value);
+  if (parsed === null) return 'garbage';
+  if (typeof parsed === 'bigint') return parsed > BigInt(now) ? 'valid' : 'expired';
+  return parsed > now ? 'valid' : 'expired';
+}
 
 function createSessionStore(session, options = {}) {
   const Store = session.Store;
@@ -221,7 +264,7 @@ function createSessionStore(session, options = {}) {
         }
       };
       this.stmtGet = prepare('get',
-        'SELECT sess FROM sessions WHERE sid = ? AND expired > ?');
+        'SELECT sess, expired FROM sessions WHERE sid = ?');
       this.stmtSet = this.hasUniqueSid
         ? prepare('set',
           'INSERT INTO sessions (sid, expired, sess) VALUES (?, ?, ?) ' +
@@ -244,8 +287,11 @@ function createSessionStore(session, options = {}) {
         'DELETE FROM sessions WHERE sid = ?');
       this.stmtTouch = prepare('touch',
         'UPDATE sessions SET expired = ? WHERE sid = ?');
+      // Cleanup scans stored expiries and deletes per physical
+      // row (see cleanup()); this statement only proves the
+      // table is readable/deletable at prepare time.
       this.stmtCleanup = prepare('cleanup',
-        'DELETE FROM sessions WHERE expired <= ?');
+        'SELECT expired FROM sessions LIMIT 0');
       this.cleanup();
       this.cleanupTimer = setInterval(() => this.cleanup(), CLEANUP_INTERVAL_MS);
       if (this.cleanupTimer.unref) this.cleanupTimer.unref();
@@ -261,14 +307,14 @@ function createSessionStore(session, options = {}) {
       // Broken store: already logged loudly at construction.
       if (!this.stmtCleanup) return;
       const now = Date.now();
+      let rows;
+      let identity = null;
       try {
-        this.stmtCleanup.run(now);
+        identity = resolveRowIdentity(this.db, 'sessions');
+        rows = this.db.prepare(
+          'SELECT ' + (identity ? identity.selectSql() + ', ' : '')
+          + 'expired FROM sessions').safeIntegers(true).all();
       } catch (err) {
-        // Round 18: a RAISE(ABORT) trigger (or any SQL error)
-        // used to be swallowed whole — expired sessions survived
-        // with no log at all, while the RAISE(IGNORE) path below
-        // was logged. Periodic cleanup must never crash the app,
-        // but it must say so.
         console.error('[session] Pembersihan sesi kedaluwarsa gagal: '
           + (err && err.message ? err.message : String(err))
           + '. Sesi kedaluwarsa bisa tetap tersimpan sampai '
@@ -276,12 +322,64 @@ function createSessionStore(session, options = {}) {
           + 'dicoba lagi berkala dan app tetap jalan.');
         return;
       }
+      const doomed = [];
+      let garbage = 0;
+      for (const row of rows) {
+        const state = expiryState(row.expired, now);
+        if (state === 'valid') continue;
+        if (state === 'garbage') garbage++;
+        doomed.push(row);
+      }
+      if (!doomed.length) return;
       try {
-        // Round 17: a RAISE(IGNORE) trigger makes the DELETE a
-        // silent no-op; expired sessions would survive forever.
-        const left = this.db.prepare(
-          'SELECT COUNT(*) AS c FROM sessions WHERE expired <= ?')
-          .get(now).c;
+        if (identity && identity.kind !== 'id-unique') {
+          // Delete per physical row identity, chunked. A user
+          // column named like our alias cannot shadow it
+          // (dynamic alias, round 19).
+          const del = this.db.prepare('DELETE FROM sessions WHERE '
+            + identity.whereSql());
+          const runAll = this.db.transaction((list) => {
+            for (const row of list) del.run(...identity.values(row));
+          });
+          runAll(doomed);
+        } else {
+          // No row identity: every row sharing one exact
+          // expired value shares its validity, so deleting by
+          // that value can never take a valid session.
+          const seen = new Set();
+          const del = this.db.prepare(
+            'DELETE FROM sessions WHERE expired IS ?');
+          for (const row of doomed) {
+            const key = (row.expired === null ? 'null'
+              : Buffer.isBuffer(row.expired)
+                ? 'blob:' + row.expired.toString('hex')
+                : typeof row.expired + ':' + String(row.expired));
+            if (seen.has(key)) continue;
+            seen.add(key);
+            del.run(row.expired);
+          }
+        }
+      } catch (err) {
+        // Round 18: a RAISE(ABORT) trigger (or any SQL error)
+        // must be said out loud; periodic cleanup never
+        // crashes the app. (Accepted: this logs each run
+        // while the trigger persists.)
+        console.error('[session] Pembersihan sesi kedaluwarsa gagal: '
+          + (err && err.message ? err.message : String(err))
+          + '. Sesi kedaluwarsa bisa tetap tersimpan sampai '
+          + 'trigger/skema sessions diperbaiki manual; pembersihan '
+          + 'dicoba lagi berkala dan app tetap jalan.');
+        return;
+      }
+      let verifiedGone = false;
+      try {
+        // Round 17/19: a RAISE(IGNORE) trigger makes DELETE a
+        // silent no-op; verify by re-judging what remains.
+        const leftRows = this.db.prepare(
+          'SELECT expired FROM sessions').safeIntegers(true).all();
+        const left = leftRows
+          .filter((r) => expiryState(r.expired, now) !== 'valid').length;
+        verifiedGone = left === 0;
         if (left > 0) {
           console.error('[session] Pembersihan sesi kedaluwarsa tidak '
             + 'tuntas: ' + left + ' sesi kedaluwarsa masih ada sesudah '
@@ -297,6 +395,18 @@ function createSessionStore(session, options = {}) {
           + '; tidak bisa dipastikan apakah sesi kedaluwarsa sudah '
           + 'terhapus.');
       }
+      if (garbage > 0 && verifiedGone) {
+        console.error('[session] ' + garbage + ' sesi dengan nilai '
+          + 'expired tidak terbaca sebagai epoch (teks sampah/'
+          + 'blob/NULL) diperlakukan sebagai kedaluwarsa dan '
+          + 'dihapus; sesi seperti itu tidak pernah berlaku '
+          + 'selamanya lagi. Pengguna terkait harus login ulang.');
+      } else if (garbage > 0) {
+        console.error('[session] ' + garbage + ' sesi dengan nilai '
+          + 'expired tidak terbaca sebagai epoch diperlakukan '
+          + 'sebagai kedaluwarsa dan ditolak, tetapi penghapusannya '
+          + 'tidak terverifikasi tuntas (lihat log di atas).');
+      }
     }
 
     expiryOf(sess) {
@@ -310,16 +420,66 @@ function createSessionStore(session, options = {}) {
     get(sid, callback) {
       if (!this.stmtGet) return callback(this.brokenError());
       try {
-        const row = this.stmtGet.get(sid, Date.now());
-        if (!row) return callback(null, null);
-        let sess;
-        try {
-          sess = JSON.parse(row.sess);
-        } catch (_) {
-          if (this.stmtDestroy) this.stmtDestroy.run(sid);
-          return callback(null, null);
+        const now = Date.now();
+        const rows = this.stmtGet.safeIntegers(true).all(sid);
+        let garbage = 0;
+        let expiredCount = 0;
+        const invalid = [];
+        let found = null;
+        for (const row of rows) {
+          const state = expiryState(row.expired, now);
+          if (state !== 'valid') {
+            if (state === 'garbage') garbage++;
+            else expiredCount++;
+            invalid.push(row);
+            continue;
+          }
+          if (found) continue;
+          try {
+            found = JSON.parse(row.sess);
+          } catch (_) {
+            // Corrupt JSON copy: drop exactly that copy
+            // (sid+expired+sess), a healthy duplicate copy
+            // of the same sid must survive.
+            invalid.push(row);
+            garbage++;
+          }
         }
-        return callback(null, sess);
+        if (invalid.length) {
+          // Remove the dead copies now so they cannot be
+          // resurrected by a later touch; failure to delete
+          // (trigger) is logged, the session is refused
+          // either way — never valid by accident.
+          try {
+            const del = this.db.prepare('DELETE FROM sessions '
+              + 'WHERE sid = ? AND expired IS ? AND sess IS ?');
+            for (const row of invalid) del.run(sid, row.expired, row.sess);
+            const left = this.stmtGet.safeIntegers(true).all(sid)
+              .filter((r) => expiryState(r.expired, now) !== 'valid'
+                || (() => { try { JSON.parse(r.sess); return false; }
+                  catch (_) { return true; } })()).length;
+            if (left > 0) {
+              console.error('[session] ' + left + ' salinan sesi '
+                + 'kedaluwarsa/rusak tidak terhapus sesudah DELETE '
+                + '(mungkin diabaikan trigger RAISE(IGNORE)); sesi '
+                + 'itu tetap ditolak sampai skema sessions '
+                + 'diperbaiki manual.');
+            }
+          } catch (err) {
+            console.error('[session] Penghapusan sesi '
+              + 'kedaluwarsa/rusak gagal: '
+              + (err && err.message ? err.message : String(err))
+              + '; sesi itu tetap ditolak dan pembersihan berkala '
+              + 'akan mencobanya lagi.');
+          }
+          if (garbage > 0) {
+            console.error('[session] Sesi dengan nilai expired '
+              + 'tidak terbaca sebagai epoch atau isi rusak '
+              + 'ditolak (' + garbage + ' salinan); '
+              + 'pengguna terkait harus login ulang.');
+          }
+        }
+        return callback(null, found);
       } catch (err) {
         return callback(err);
       }
@@ -389,7 +549,7 @@ function createSessionStore(session, options = {}) {
         const expired = this.expiryOf(sess);
         this.stmtTouch.run(expired, sid);
         const rows = this.db.prepare(
-          'SELECT expired FROM sessions WHERE sid = ?').all(sid);
+          'SELECT expired FROM sessions WHERE sid = ?').safeIntegers(true).all(sid);
         // Round 18: a legacy expired TEXT column stores the
         // epoch-ms number as "1797748121204.0"; strict !==
         // against the numeric value reported a false
@@ -402,12 +562,11 @@ function createSessionStore(session, options = {}) {
         // equalled the new expiry, the stored state is correct
         // either way.
         const sameExpiry = (stored) => {
-          if (stored === expired) return true;
-          if (stored === null || stored === undefined) return false;
-          if (typeof stored === 'string' && !stored.trim()) return false;
-          if (Buffer.isBuffer(stored)) return false;
-          const numeric = Number(stored);
-          return Number.isFinite(numeric) && numeric === expired;
+          const parsed = parseStoredExpiry(stored);
+          if (parsed === null) return false;
+          return typeof parsed === 'bigint'
+            ? parsed === BigInt(expired)
+            : parsed === expired;
         };
         if (rows.some((row) => !sameExpiry(row.expired))) {
           return done(new Error('Perpanjangan sesi tidak tersimpan: '

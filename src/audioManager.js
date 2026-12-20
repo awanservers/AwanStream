@@ -22,7 +22,8 @@ const { terminateProcess } = require('./processUtils');
 const assetGuard = require('./assetGuard');
 const mediaProbe = require('./mediaProbe');
 const { createQueue } = require('./jobQueue');
-const { scheduleReprobe, cancelReprobe } = require('./reprobe');
+const { scheduleReprobe, cancelReprobe, planBootReprobe } = require('./reprobe');
+const { parseExactId, isSafeId, normalizeRow } = require('./exactId');
 
 const audioDir = path.join(__dirname, '..', 'public', 'uploads', 'audio');
 if (!fs.existsSync(audioDir)) fs.mkdirSync(audioDir, { recursive: true });
@@ -38,12 +39,16 @@ let isShuttingDown = false;
 const loudnessQueue = createQueue({ name: 'analisis loudness', concurrency: 2, maxQueue: 100 });
 
 function getActiveJob(id) {
+  // Jobs are Number-keyed; an unsafe id has no job and must
+  // not alias the job of the rounded id.
+  if (!isSafeId(id)) return null;
   return activeJobs.get(Number(id)) || null;
 }
 
 // Acquire the per-track lock. Returns false when another job (upload
 // analysis, analyze, normalize) already owns this track.
 function acquireJob(id, jobState) {
+  if (!isSafeId(id)) return false;
   const numId = Number(id);
   if (activeJobs.has(numId)) return false;
   activeJobs.set(numId, jobState);
@@ -51,6 +56,7 @@ function acquireJob(id, jobState) {
 }
 
 function releaseJob(id, jobState) {
+  if (!isSafeId(id)) return;
   const numId = Number(id);
   // Only the owner releases; a stale finally must not drop a newer job.
   if (!jobState || activeJobs.get(numId) === jobState) activeJobs.delete(numId);
@@ -58,7 +64,8 @@ function releaseJob(id, jobState) {
 
 // Running stream using this track, directly or via a muxing playlist.
 function runningStreamUsing(audioId) {
-  const id = Number(audioId);
+  const id = parseExactId(audioId);
+  if (id === null) return null;
   return db.prepare(`
     SELECT s.id, s.name FROM streams s
     LEFT JOIN playlist_audio_items pai ON pai.playlist_id = s.playlist_id AND pai.audio_id = ?
@@ -531,7 +538,14 @@ function register({ title, filename, size, folderId }) {
 }
 
 function scheduleAudioReprobe(id, attempt) {
-  scheduleReprobe(`audio:${id}`, attempt, (a) => processRegisteredAudio(id, a));
+  if (!isSafeId(id)) {
+    console.error('[audio] Reprobe track tidak dijadwalkan: id '
+      + String(id) + ' bukan integer aman dan bisa menunjuk '
+      + 'track lain.');
+    return false;
+  }
+  return scheduleReprobe(`audio:${Number(id)}`, attempt,
+    (a) => processRegisteredAudio(Number(id), a));
 }
 
 // Validate + analyze one unverified track. Also the re-probe entry point
@@ -753,11 +767,14 @@ function listReady() {
 }
 
 function get(audioId) {
-  return db.prepare('SELECT * FROM audio_tracks WHERE id=?').get(Number(audioId));
+  const id = parseExactId(audioId);
+  if (id === null) return undefined;
+  return normalizeRow(db.prepare('SELECT * FROM audio_tracks WHERE id IS ?')
+    .safeIntegers(true).get(id));
 }
 
 function cancel(id) {
-  const job = activeJobs.get(Number(id));
+  const job = getActiveJob(id);
   if (!job) return false;
   job.cancelled = true;
   if (job.controller) { try { job.controller.abort(); } catch (_) {} }
@@ -774,13 +791,19 @@ function cancel(id) {
 function normalizeActiveForStream(stream) {
   if (!stream) return null;
   const ids = new Set();
-  if (stream.audio_id) ids.add(Number(stream.audio_id));
-  if (stream.playlist_id) {
+  // Only safe ids can own a Number-keyed job; an unsafe
+  // audio_id must not alias another track's normalize job.
+  if (stream.audio_id && isSafeId(stream.audio_id)) {
+    ids.add(Number(stream.audio_id));
+  }
+  if (stream.playlist_id && parseExactId(stream.playlist_id) !== null) {
     try {
       const rows = db.prepare(
-        'SELECT audio_id FROM playlist_audio_items WHERE playlist_id=?',
-      ).all(stream.playlist_id);
-      for (const r of rows) ids.add(Number(r.audio_id));
+        'SELECT audio_id FROM playlist_audio_items WHERE playlist_id IS ?',
+      ).safeIntegers(true).all(parseExactId(stream.playlist_id));
+      for (const r of rows) {
+        if (isSafeId(r.audio_id)) ids.add(Number(r.audio_id));
+      }
     } catch (_) {}
   }
   for (const audioId of ids) {
@@ -825,22 +848,17 @@ function reconcileOnBoot() {
   // get re-probed instead of sitting outside the picker forever.
   try {
     const rows = db.prepare(
-      "SELECT id FROM audio_tracks WHERE status='unverified'",
+      "SELECT id, (SELECT COUNT(*) FROM audio_tracks t2 "
+      + "WHERE t2.id IS audio_tracks.id) AS dupCount "
+      + "FROM audio_tracks WHERE status='unverified'",
     ).safeIntegers(true).all();
-    for (const r of rows) {
-      // Round 18: Number() of an int64 id is lossy and would
-      // re-probe the wrong track; skip + log precisely.
-      if (typeof r.id === 'bigint'
-        && (r.id > BigInt(Number.MAX_SAFE_INTEGER)
-          || r.id < BigInt(Number.MIN_SAFE_INTEGER))) {
-        console.error('[audio] Track unverified id=' + r.id.toString()
-          + ' tidak di-reprobe saat boot: id melewati batas aman '
-          + 'Number dan bisa menunjuk track lain; perbaiki id track '
-          + 'itu manual.');
-        continue;
-      }
-      scheduleAudioReprobe(Number(r.id), 0);
+    const plan = planBootReprobe(rows);
+    for (const skip of plan.skipped) {
+      console.error('[audio] Track unverified tidak di-reprobe '
+        + 'saat boot: ' + skip.reason + '; perbaiki id track '
+        + 'itu manual. Track dibiarkan unverified.');
     }
+    for (const id of plan.ids) scheduleAudioReprobe(id, 0);
   } catch (err) {
     console.error('[audio] Penjadwalan reprobe track unverified saat '
       + 'boot gagal: ' + (err && err.message ? err.message : String(err))

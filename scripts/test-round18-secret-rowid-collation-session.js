@@ -490,17 +490,22 @@ async function scenarioSessionTouchText() {
     touch2.err && touch2.err.message);
   two.store.close();
 
-  // expired NULL (nullable legacy column): touch fills it.
+  // expired NULL (nullable legacy column): round 19 treats a
+  // NULL/garbage expiry as expired — cleanup at store
+  // creation removes it (logged) instead of letting it live
+  // forever; touch afterwards is a harmless no-op success.
   const dir3 = path.join(TMP_DIR, 'touch-null');
   seedSessions(dir3,
     'CREATE TABLE sessions(sid TEXT PRIMARY KEY, expired TEXT, sess TEXT)',
     ["INSERT INTO sessions VALUES ('s3', NULL, '{}')"]);
   const three = makeStoreIn(dir3);
   const touch3 = await call((cb) => three.store.touch('s3', sess, cb));
-  check('touch expired NULL: success and value stored', !touch3.err
-    && Number(three.store.db.prepare(
-      'SELECT expired FROM sessions WHERE sid=?').get('s3').expired) === future,
-    touch3.err && touch3.err.message);
+  check('touch expired NULL: garbage session cleaned, touch ok',
+    !touch3.err
+      && !three.store.db.prepare(
+        'SELECT expired FROM sessions WHERE sid=?').get('s3')
+      && three.logs.some((l) => /expired tidak terbaca/.test(l)),
+    (touch3.err && touch3.err.message) + ' ' + three.logs.join(' | '));
   three.store.close();
 
   // RAISE(IGNORE) really keeping the old value: still an error.

@@ -621,8 +621,8 @@ async function runChecks() {
           // Orphan-row query vs the root sweep's referenced-names query
           // (run after those rows are deleted, so only keep.mp4 remains).
           const stmt = { all: () => (sql.includes('status IN') ? [
-            { __rid: '1', id: 1, filename: 'orphan-downloading.mp4', thumbnail: null },
-            { __rid: '2', id: 2, filename: 'orphan-error.mp4', thumbnail: null },
+            { __awan_rid: '1', id: 1, filename: 'orphan-downloading.mp4', thumbnail: null },
+            { __awan_rid: '2', id: 2, filename: 'orphan-error.mp4', thumbnail: null },
           ] : [{ filename: 'keep.mp4' }]) };
           stmt.safeIntegers = () => stmt;
           return stmt;

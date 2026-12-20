@@ -10,6 +10,8 @@
 const { google } = require('googleapis');
 const { db } = require('./db');
 const { encryptSecret, decryptSecret } = require('./secretBox');
+const { parseExactId, displayId, normalizeRow } = require('./exactId');
+const { resolveRowIdentity } = require('./rowIdentity');
 
 // OAuth2 scopes — minimum needed for upload & live streaming.
 const SCOPES = [
@@ -297,8 +299,13 @@ async function exchangeCodeAndStore(code) {
 
   const f = channelFields(channel);
   let existing;
+  let existingIdentity = null;
   try {
-    existing = db.prepare('SELECT * FROM youtube_accounts WHERE channel_id=?').get(f.channelId);
+    existingIdentity = resolveRowIdentity(db, 'youtube_accounts');
+    existing = normalizeRow(db.prepare(
+      'SELECT ' + (existingIdentity ? existingIdentity.selectSql() + ', ' : '')
+      + '* FROM youtube_accounts WHERE channel_id=?')
+      .safeIntegers(true).get(f.channelId));
   } catch (err) {
     await revokeQuietly(oauth2, tokens.refresh_token || tokens.access_token);
     throw new Error('Koneksi YouTube gagal disimpan (' + apiErrorLabel(err) +
@@ -325,7 +332,8 @@ async function exchangeCodeAndStore(code) {
       video_count=?, view_count=?, custom_url=?, hidden_subscriber_count=?,
       validation_state='valid', last_validated_at=CURRENT_TIMESTAMP, validation_error=NULL,
       updated_at=CURRENT_TIMESTAMP
-      WHERE id=?`).run(
+      WHERE ` + (existingIdentity && existingIdentity.hasValues(existing)
+        ? existingIdentity.whereSql() : 'id IS ?')).run(
       f.channelTitle,
       encryptSecret(tokens.access_token) || null,
       encryptSecret(tokens.refresh_token) || null,
@@ -338,16 +346,19 @@ async function exchangeCodeAndStore(code) {
       f.viewCount,
       f.customUrl,
       f.hiddenSubscriberCount ? 1 : 0,
-      existing.id
+      ...(existingIdentity && existingIdentity.hasValues(existing)
+        ? existingIdentity.values(existing)
+        : [parseExactId(existing.id)])
     );
-    return { accountId: existing.id, channelId: f.channelId, channelTitle: f.channelTitle };
+    return { accountId: displayId(existing.id), channelId: f.channelId, channelTitle: f.channelTitle };
   }
 
   const info = db.prepare(`INSERT INTO youtube_accounts
     (channel_id, channel_title, access_token, refresh_token, token_type, scope, expiry_date,
      thumbnail_url, subscriber_count, video_count, view_count, custom_url, hidden_subscriber_count,
      validation_state, last_validated_at, validation_error)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', CURRENT_TIMESTAMP, NULL)`).run(
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', CURRENT_TIMESTAMP, NULL)`)
+    .safeIntegers(true).run(
     f.channelId,
     f.channelTitle,
     encryptSecret(tokens.access_token) || null,
@@ -362,7 +373,7 @@ async function exchangeCodeAndStore(code) {
     f.customUrl,
     f.hiddenSubscriberCount ? 1 : 0
   );
-  return { accountId: Number(info.lastInsertRowid), channelId: f.channelId, channelTitle: f.channelTitle };
+  return { accountId: displayId(info.lastInsertRowid), channelId: f.channelId, channelTitle: f.channelTitle };
   } catch (err) {
     // The just-issued token must not live on outside the panel's
     // control when persisting it failed.
@@ -380,13 +391,17 @@ function getAccounts() {
       hidden_subscriber_count,
       validation_state, last_validated_at, validation_error, created_at, updated_at,
       refresh_token
-      FROM youtube_accounts ORDER BY id DESC`).all();
+      FROM youtube_accounts ORDER BY id DESC`).safeIntegers(true).all();
     // `verified` is the single label/choice criterion everywhere
     // (badge, dot, analytics, upload dropdown): valid AND fresh AND
     // token still decryptable. The token itself is stripped here and
     // never leaves the server; only the boolean does.
     return rows.map((row) => {
+      normalizeRow(row);
       const { refresh_token, ...safe } = row;
+      for (const key of Object.keys(safe)) {
+        if (typeof safe[key] === 'bigint') safe[key] = displayId(safe[key]);
+      }
       return { ...safe, verified: isValidated(row) };
     });
   } catch (e) {
@@ -401,11 +416,21 @@ function getAccounts() {
  */
 function getAccount(id) {
   if (id !== undefined && id !== null && id !== '') {
-    const n = Number(id);
-    if (!Number.isInteger(n) || n <= 0) return null;
-    return db.prepare('SELECT * FROM youtube_accounts WHERE id=?').get(n) || null;
+    // Round 19: exact int64 only. A Number conversion turned
+    // account 9007199254740993 into ...992 (another channel's
+    // token); an unsafe/garbage id now matches nothing, and a
+    // duplicate id matches nothing either — never guess which
+    // channel's token to use.
+    const exact = parseExactId(id);
+    if (exact === null || exact <= 0n) return null;
+    const rows = db.prepare('SELECT * FROM youtube_accounts WHERE id IS ?')
+      .safeIntegers(true).all(exact);
+    if (rows.length !== 1) return null;
+    return normalizeRow(rows[0]);
   }
-  return db.prepare('SELECT * FROM youtube_accounts ORDER BY id DESC LIMIT 1').get() || null;
+  return normalizeRow(db.prepare(
+    'SELECT * FROM youtube_accounts ORDER BY id DESC LIMIT 1')
+    .safeIntegers(true).get()) || null;
 }
 
 function isRowUsable(acc) {
@@ -523,7 +548,7 @@ async function getAccessToken(id, { forceRefresh = false, timeoutMs, signal } = 
       try {
         db.prepare(`UPDATE youtube_accounts SET access_token=?,
           expiry_date=COALESCE(?, expiry_date), updated_at=CURRENT_TIMESTAMP WHERE id=?`)
-          .run(encryptSecret(creds.access_token), creds.expiry_date || null, Number(id));
+          .run(encryptSecret(creds.access_token), creds.expiry_date || null, parseExactId(id));
       } catch (_) {}
       return creds.access_token;
     }
@@ -538,7 +563,7 @@ function markValidation(id, state, errorLabel) {
   try {
     db.prepare(`UPDATE youtube_accounts SET validation_state=?, validation_error=?,
       last_validated_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?`)
-      .run(state, errorLabel || null, id);
+      .run(state, errorLabel || null, parseExactId(id) ?? id);
   } catch (_) {}
 }
 
@@ -604,7 +629,8 @@ async function validateAccount(id, { ifStale = false } = {}) {
  */
 async function refreshValidationIfStale({ force = false } = {}) {
   if (!isConfigured()) return;
-  const rows = db.prepare('SELECT * FROM youtube_accounts').all();
+  const rows = db.prepare('SELECT * FROM youtube_accounts')
+    .safeIntegers(true).all().map(normalizeRow);
   const targets = rows.filter((acc) => force || validationIsStale(acc));
   await Promise.allSettled(targets.map((acc) => validateAccount(acc.id)));
 }
@@ -629,7 +655,7 @@ function getStatus() {
   return {
     connected: true,
     configured: true,
-    accountId: valid.id,
+    accountId: displayId(valid.id),
     channelId: valid.channel_id,
     channelTitle: valid.channel_title,
     connectedAt: valid.created_at,
@@ -653,7 +679,16 @@ async function tryRevoke(token) {
   }
 }
 
-async function disconnectOne(acc) {
+async function disconnectOne(acc, identity = null) {
+  const deleteRow = () => {
+    if (identity && identity.hasValues(acc)) {
+      db.prepare('DELETE FROM youtube_accounts WHERE '
+        + identity.whereSql()).run(...identity.values(acc));
+    } else {
+      db.prepare('DELETE FROM youtube_accounts WHERE id IS ?')
+        .run(parseExactId(acc.id) ?? acc.id);
+    }
+  };
   const storedRefresh = acc.refresh_token || null;
   const storedAccess = acc.access_token || null;
   const refresh = storedRefresh ? decryptSecret(storedRefresh) : null;
@@ -670,7 +705,7 @@ async function disconnectOne(acc) {
       markValidation(acc.id, 'unknown', 'Revoke gagal: ' + r.error);
       return { id: acc.id, ok: false, error: r.error };
     }
-    db.prepare('DELETE FROM youtube_accounts WHERE id=?').run(acc.id);
+    deleteRow();
     return { id: acc.id, ok: true };
   }
 
@@ -691,7 +726,7 @@ async function disconnectOne(acc) {
       markValidation(acc.id, 'unknown', 'Revoke gagal: ' + r.error);
       return { id: acc.id, ok: false, error: r.error };
     }
-    db.prepare('DELETE FROM youtube_accounts WHERE id=?').run(acc.id);
+    deleteRow();
     return { id: acc.id, ok: true };
   }
 
@@ -707,7 +742,7 @@ async function disconnectOne(acc) {
   }
 
   // No token stored at all — nothing to revoke, local removal is safe.
-  db.prepare('DELETE FROM youtube_accounts WHERE id=?').run(acc.id);
+  deleteRow();
   return { id: acc.id, ok: true };
 }
 
@@ -724,21 +759,25 @@ async function disconnect(id) {
     const r = await disconnectOne(acc);
     return {
       ok: r.ok,
-      disconnectedIds: r.ok ? [r.id] : [],
-      failed: r.ok ? [] : [{ id: r.id, error: r.error }],
+      disconnectedIds: r.ok ? [displayId(r.id)] : [],
+      failed: r.ok ? [] : [{ id: displayId(r.id), error: r.error }],
       revokeError: r.ok ? null : r.error,
     };
   }
-  const rows = db.prepare('SELECT * FROM youtube_accounts ORDER BY id ASC').all();
+  const identity = resolveRowIdentity(db, 'youtube_accounts');
+  const rows = db.prepare(
+    'SELECT ' + (identity ? identity.selectSql() + ', ' : '')
+    + '* FROM youtube_accounts ORDER BY id ASC')
+    .safeIntegers(true).all().map(normalizeRow);
   if (rows.length === 0) return { ok: true, alreadyDisconnected: true, disconnectedIds: [], failed: [] };
   // Parallel + per-revoke timeout: one hung revoke can neither
   // block the other channels nor hang disconnect-all forever.
-  const results = await Promise.all(rows.map((acc) => disconnectOne(acc)));
+  const results = await Promise.all(rows.map((acc) => disconnectOne(acc, identity)));
   const disconnectedIds = [];
   const failed = [];
   for (const r of results) {
-    if (r.ok) disconnectedIds.push(r.id);
-    else failed.push({ id: r.id, error: r.error });
+    if (r.ok) disconnectedIds.push(displayId(r.id));
+    else failed.push({ id: displayId(r.id), error: r.error });
   }
   return {
     ok: failed.length === 0,

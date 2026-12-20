@@ -14,8 +14,30 @@
 // tables with none of the above: callers must skip and log
 // instead of guessing. src/db.js and src/secretBox.js carry
 // their own copies tuned to their call sites.
+//
+// Round 19: the identity SELECT alias must never collide with
+// a real user column. With a fixed '__rid' alias and
+// SELECT <identity>, * the user's own __rid column (later in
+// the result) overwrote the physical identity, so scheduler/
+// uploader transitions hit the wrong row or none. Aliases are
+// now chosen dynamically against the table's actual columns
+// (__awan_rid, then __awan_rid_1, ...), so a user column of
+// any of those names is preserved and identity stays exact.
 
 const quoteIdent = (name) => '"' + String(name).replace(/"/g, '""') + '"';
+
+// First alias derived from `base` that no column in `names`
+// (a Set of lowercase column names) already uses. Comparison
+// is case-insensitive: SQLite identifiers fold case, and the
+// result object key must differ from every user column key.
+function unusedIdentityKey(names, base) {
+  let key = base;
+  for (let n = 1; names.has(key.toLowerCase()); n++) {
+    key = base + '_' + n;
+  }
+  names.add(key.toLowerCase());
+  return key;
+}
 
 function blankSqlQuoted(sql) {
   let out = '';
@@ -97,20 +119,23 @@ function resolveRowIdentity(db, table) {
     const alias = ['rowid', '_rowid_', 'oid'].find((a) => !names.has(a));
     if (alias) {
       kind = 'rowid';
-      cols = [{ name: alias, key: '__rid' }];
+      cols = [{ name: alias, key: unusedIdentityKey(names, '__awan_rid') }];
     }
   } else {
     const pk = xinfo.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk);
     if (pk.length && pk.every((c) => c.hidden < 2)) {
       kind = 'pk';
-      cols = pk.map((c, i) => ({ name: c.name, key: '__pk' + i }));
+      cols = pk.map((c, i) => ({
+        name: c.name,
+        key: unusedIdentityKey(names, '__awan_pk' + i),
+      }));
     }
   }
   if (!cols) {
     const idCol = xinfo.find((c) => String(c.name).toLowerCase() === 'id');
     if (idCol && idCol.hidden < 2) {
       kind = 'id-unique';
-      cols = [{ name: idCol.name, key: '__idmatch' }];
+      cols = [{ name: idCol.name, key: unusedIdentityKey(names, '__awan_idmatch') }];
     }
   }
   if (!cols) return null;
@@ -135,6 +160,17 @@ function resolveRowIdentity(db, table) {
     hasValues(row) {
       return !!row && cols.every((c) => row[c.key] !== undefined);
     },
+    // Stable per-physical-row key for busy/just-started sets.
+    // Type-tagged so id 1 and id '1' (different rows under a
+    // no-affinity column) never share a key.
+    rowKey(row) {
+      if (!identity.hasValues(row)) return null;
+      return kind + ':' + cols.map((c) => {
+        const v = row[c.key];
+        if (Buffer.isBuffer(v)) return 'blob:' + v.toString('hex');
+        return (v === null ? 'null' : typeof v) + ':' + String(v);
+      }).join('|');
+    },
     // Only meaningful for kind 'id-unique'; rowid/PK identities
     // are unique by construction.
     isUnique(dbHandle, row) {
@@ -148,4 +184,4 @@ function resolveRowIdentity(db, table) {
   return identity;
 }
 
-module.exports = { resolveRowIdentity, quoteIdent };
+module.exports = { resolveRowIdentity, quoteIdent, unusedIdentityKey };

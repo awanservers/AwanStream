@@ -1,6 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const Database = require('better-sqlite3');
+const { unusedIdentityKey } = require('./rowIdentity');
 
 const dbDir = path.join(__dirname, '..', 'db');
 if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
@@ -357,13 +358,26 @@ function ensureSchemaInner() {
     if (current.trim()) segments.push(current);
     return segments;
   };
+  // Round 19: a quoted column name needs no following
+  // whitespace in SQLite — "id"TEXT, [id]TEXT, `id`TEXT and
+  // 'id'TEXT are all legal, and a bare segment may be just
+  // the name (CREATE TABLE t(id, name)). The old patterns all
+  // demanded trailing whitespace, so such an id column was
+  // invisible here: its declared collation read as BINARY,
+  // redundant unique indexes were created, a false "not
+  // installed" log printed, and AUTOINCREMENT went unseen.
+  // Quoted forms are tried first (the quote terminates the
+  // name unambiguously, whatever follows); a bare name must
+  // end at whitespace, '(' or the segment end so idTEXT is
+  // not mistaken for id.
   const segmentColumnName = (segment) => {
-    const m = /^\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s/.exec(segment)
-      || /^\s*\[([^\]]+)\]\s/.exec(segment)
-      || /^\s*`([^`]+)`\s/.exec(segment)
-      || /^\s*"((?:[^"]|"")+)"\s/.exec(segment)
-      || /^\s*'((?:[^']|'')+)'\s/.exec(segment);
-    return m ? m[1].replace(/""/g, '"').replace(/''/g, "'").toLowerCase()
+    const m = /^\s*"((?:[^"]|"")+)"/.exec(segment)
+      || /^\s*\[([^\]]+)\]/.exec(segment)
+      || /^\s*`((?:[^`]|``)+)`/.exec(segment)
+      || /^\s*'((?:[^']|'')+)'/.exec(segment)
+      || /^\s*([A-Za-z_][A-Za-z0-9_$]*)(?=$|[\s(])/.exec(segment);
+    return m ? m[1].replace(/""/g, '"').replace(/``/g, '`')
+      .replace(/''/g, "'").toLowerCase()
       : null;
   };
   // Round 18: collation names may be quoted identifiers in every
@@ -714,6 +728,18 @@ function ensureSchemaInner() {
       // collation matches the id column's collation (DESC order
       // is fine). Search every index on the table first — a
       // differently named full unique index is just as valid.
+      // Round 19 note: a table-level UNIQUE(id COLLATE
+      // NOCASE) autoindex DOES prevent duplicates (NOCASE
+      // equality is a superset of BINARY), but it is NOT a
+      // valid FK parent key for a BINARY id column — SQLite
+      // raises "foreign key mismatch" on child inserts
+      // (verified; same for RTRIM and for a NOCASE index on
+      // an INTEGER id, round 17). The exact-collation index
+      // created below is therefore not redundant: without it
+      // every FK child referencing this table breaks. Only
+      // an exact collation match counts as the FK parent key.
+      const indexCollationCovers = (indexColl, columnColl) =>
+        indexColl === columnColl;
       const idCollation = (() => {
         const obj = knownObjects.get(table);
         const sql = obj && obj.sql ? obj.sql : '';
@@ -732,8 +758,9 @@ function ensureSchemaInner() {
             .filter((c) => c.key === 1);
           if (keyCols.length === 1 && keyCols[0].cid >= 0
             && String(keyCols[0].name).toLowerCase() === 'id'
-            && String(keyCols[0].coll || 'BINARY').toUpperCase()
-              === idCollation) {
+            && indexCollationCovers(
+              String(keyCols[0].coll || 'BINARY').toUpperCase(),
+              idCollation)) {
             return idx;
           }
         }
@@ -1414,20 +1441,23 @@ function ensureSchemaInner() {
     if (!withoutRowidTables.has(table)) {
       const alias = ['rowid', '_rowid_', 'oid'].find((a) => !names.has(a));
       if (alias) {
-        return { kind: 'rowid', cols: [{ name: alias, key: '__rid' }] };
+        return { kind: 'rowid', cols: [{ name: alias, key: unusedIdentityKey(names, '__awan_rid') }] };
       }
     } else {
       const pk = xinfo.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk);
       if (pk.length && pk.every((c) => c.hidden < 2)) {
         return {
           kind: 'pk',
-          cols: pk.map((c, i) => ({ name: c.name, key: '__pk' + i })),
+          cols: pk.map((c, i) => ({
+            name: c.name,
+            key: unusedIdentityKey(names, '__awan_pk' + i),
+          })),
         };
       }
     }
     const idCol = xinfo.find((c) => String(c.name).toLowerCase() === 'id');
     if (idCol && idCol.hidden < 2) {
-      return { kind: 'id-unique', cols: [{ name: idCol.name, key: '__idmatch' }] };
+      return { kind: 'id-unique', cols: [{ name: idCol.name, key: unusedIdentityKey(names, '__awan_idmatch') }] };
     }
     return null;
   };

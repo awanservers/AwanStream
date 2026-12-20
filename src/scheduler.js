@@ -7,6 +7,7 @@ const { computeNextOccurrence } = require('./scheduler/occurrence');
 const { safeTz } = require('./timezone');
 const { decryptSecret } = require('./secretBox');
 const { resolveRowIdentity } = require('./rowIdentity');
+const { parseExactId, isSafeId, formatIdForLog, normalizeRow } = require('./exactId');
 
 const POLL_MS = 15 * 1000; // 15 seconds — good balance between accuracy and load
 const ERROR_RETENTION_MS = 30 * 60 * 1000; // 30 minutes retention for recurring error schedules without stop_at
@@ -33,16 +34,106 @@ let timer = null;
 // identity values; a bare {id} caller falls back to an id
 // that provably matches exactly one row. Ambiguous rows are
 // skipped and logged, never guessed.
-function scheduleRowKey(sch) {
-  if (sch && sch.__rid !== undefined) return 'rid:' + sch.__rid;
-  if (sch && sch.__pk0 !== undefined) {
-    const parts = [];
-    for (let i = 0; sch['__pk' + i] !== undefined; i++) {
-      parts.push(String(sch['__pk' + i]));
-    }
-    return 'pk:' + parts.join('|');
+function scheduleRowKey(sch, identity) {
+  if (identity) {
+    const key = identity.rowKey(sch);
+    if (key) return key;
   }
-  return 'id:' + String(sch && sch.id);
+  // Bare {id} caller: type-tagged so id 1 and id '1' differ.
+  const id = sch && sch.id;
+  return 'id:' + (id === null || id === undefined ? 'null' : typeof id)
+    + ':' + String(id);
+}
+
+// Round 19: tick rows are read with safeIntegers so id /
+// stream_id stay exact BigInt. The stream manager is keyed
+// by Number, so a schedule whose id/stream_id (or its
+// stream's video/playlist/audio id) is not a safe integer
+// cannot be started/stopped without risking the WRONG row:
+// skip that action and log precisely, once per row state
+// per process (tick runs every 15s; repeating the same log
+// would bury everything else). Identity-addressed status
+// transitions that need no manager (closing an expired
+// pending window, advancing a recurring error) still run.
+const loggedOnce = new Set();
+function logOnce(key, message) {
+  if (loggedOnce.has(key)) return;
+  if (loggedOnce.size > 10000) loggedOnce.clear();
+  loggedOnce.add(key);
+  console.error(message);
+}
+function unsafeScheduleReason(sch) {
+  if (!isSafeId(sch && sch.id)) {
+    return 'id jadwal ' + formatIdForLog(sch && sch.id)
+      + ' bukan integer aman';
+  }
+  if (!isSafeId(sch && sch.stream_id)) {
+    return 'stream_id ' + formatIdForLog(sch && sch.stream_id)
+      + ' bukan integer aman';
+  }
+  return null;
+}
+function skipUnsafe(sch, identity, action) {
+  const reason = unsafeScheduleReason(sch);
+  if (!reason) return false;
+  logOnce('unsafe:' + scheduleRowKey(sch, identity) + ':' + action,
+    '[scheduler] Jadwal id=' + formatIdForLog(sch.id) + ' tidak '
+    + action + ': ' + reason + ' (melewati batas aman Number '
+    + 'atau bukan integer), jadi menjalankannya bisa menunjuk '
+    + 'stream/baris lain. Jadwal dibiarkan apa adanya sampai '
+    + 'id itu diperbaiki manual.');
+  return true;
+}
+
+// Round 19: legacy start_at/stop_at are not always ISO text.
+// A BLOB/numeric/garbage value compares greater than every
+// ISO string in SQL, so the schedule silently never fired
+// (or a garbage '0...' fired immediately). Only a real
+// date-time string may drive start/stop; anything else is
+// logged once per row state and the row is left alone.
+const SCHEDULE_TIME_RE =
+  /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+function isValidScheduleTime(value) {
+  if (typeof value !== 'string' || !SCHEDULE_TIME_RE.test(value)) {
+    return false;
+  }
+  const normalized = value.includes('T') ? value
+    : value.replace(' ', 'T');
+  const withZone = /(Z|[+-]\d{2}:?\d{2})$/.test(normalized)
+    ? normalized
+    : normalized + (normalized.includes('T') ? 'Z' : 'T00:00:00Z');
+  return Number.isFinite(Date.parse(withZone));
+}
+function scheduleTimesValid(sch, identity) {
+  const startOk = isValidScheduleTime(sch.start_at);
+  const stopOk = sch.stop_at === null || sch.stop_at === undefined
+    || isValidScheduleTime(sch.stop_at);
+  if (startOk && stopOk) return true;
+  logOnce('badtime:' + scheduleRowKey(sch, identity) + ':'
+    + formatIdForLog(sch.start_at) + ':' + formatIdForLog(sch.stop_at),
+    '[scheduler] Jadwal id=' + formatIdForLog(sch.id)
+    + ' punya start_at/stop_at tidak terbaca sebagai waktu '
+    + '(start_at=' + formatIdForLog(sch.start_at) + ', stop_at='
+    + formatIdForLog(sch.stop_at) + '); jadwal itu tidak '
+    + 'dijalankan/dihentikan otomatis sampai waktunya '
+    + 'diperbaiki manual, agar tidak jalan di waktu yang salah '
+    + 'atau diam selamanya tanpa penjelasan.');
+  return false;
+}
+function scanInvalidScheduleTimes(activeDb, identity) {
+  try {
+    const rows = activeDb.prepare(
+      'SELECT ' + (identity ? identity.selectSql() + ', ' : '')
+      + `id, start_at, stop_at FROM schedules
+         WHERE status IN ('pending', 'started', 'stopping',
+                          'finishing', 'error')`
+    ).safeIntegers(true).all().map(normalizeRow);
+    for (const sch of rows) scheduleTimesValid(sch, identity);
+  } catch (err) {
+    console.error('[scheduler] Pemeriksaan waktu jadwal gagal: '
+      + (err && err.message ? err.message : String(err))
+      + '; jadwal dengan waktu rusak bisa tidak terdeteksi.');
+  }
 }
 
 function scheduleUpdateTarget(activeDb, sch) {
@@ -85,7 +176,7 @@ function handleScheduleCompletion(sch, customDb = db, customTz, now = new Date()
   const tz = safeTz(customTz);
 
   // If schedule was explicitly paused by user, do not advance occurrence
-  if (sch.paused === 1) {
+  if (Number(sch.paused) === 1) {
     const changes = updateScheduleRow(activeDb, sch,
       "status = 'cancelled'");
     if (!changes) {
@@ -177,10 +268,10 @@ function liveTargets(activeDb) {
     + `sc.id AS schedule_id, sc.stream_id, st.rtmp_url, st.stream_key
     FROM schedules sc JOIN streams st ON st.id = sc.stream_id
     WHERE sc.status IN ('started', 'stopping', 'finishing')
-  `).all();
+  `).safeIntegers(true).all().map(normalizeRow);
   return rows.map((r) => ({
     scheduleId: r.schedule_id,
-    scheduleKey: scheduleRowKey(r),
+    scheduleKey: scheduleRowKey(r, identity),
     streamId: r.stream_id,
     url: String(r.rtmp_url || '').trim().replace(/\/+$/, ''),
     key: decryptSecret(r.stream_key) || '',
@@ -196,6 +287,7 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   const tz = safeTz(customTz);
   const now = customNow || new Date();
   const nowIso = now.toISOString();
+  scanInvalidScheduleTimes(activeDb, identity);
 
   // 0. Close/advance pending schedules whose whole window already passed.
   // They used to stay 'pending' forever (zombie): the start query below
@@ -209,8 +301,9 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
       AND stop_at IS NOT NULL
       AND stop_at <= ?
     ORDER BY start_at ASC
-  `).all(nowIso);
+  `).safeIntegers(true).all(nowIso).map(normalizeRow);
   for (const sch of expiredPending) {
+    if (!isValidScheduleTime(sch.stop_at)) continue; // logged by scan
     const claimChanges = updateScheduleRow(activeDb, sch,
       "status = 'finishing'", [], " AND status = 'pending'");
     if (!claimChanges) continue;
@@ -228,12 +321,14 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   // any other way, so RTMP never keeps pushing without a live schedule.
   const pausedStarted = activeDb.prepare(`
     SELECT ${idSel}* FROM schedules WHERE status = 'started' AND paused = 1
-  `).all();
+  `).safeIntegers(true).all().map(normalizeRow);
   for (const sch of pausedStarted) {
+    if (!scheduleTimesValid(sch, identity)) continue;
+    if (skipUnsafe(sch, identity, 'dihentikan otomatis')) continue;
     const claimChanges = updateScheduleRow(activeDb, sch,
       "status = 'stopping'", [], " AND status = 'started'");
     if (!claimChanges) continue;
-    try { sm.stopStream(sch.stream_id); } catch (err) {
+    try { sm.stopStream(Number(sch.stream_id)); } catch (err) {
       console.error('[scheduler] Gagal menghentikan stream jadwal '
         + 'paused id=' + String(sch.id) + ': '
         + (err && err.message ? err.message : String(err))
@@ -254,11 +349,13 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
       AND s.start_at <= ?
       AND (s.stop_at IS NULL OR s.stop_at > ?)
     ORDER BY s.start_at ASC, s.id ASC
-  `).all(nowIso, nowIso);
+  `).safeIntegers(true).all(nowIso, nowIso).map(normalizeRow);
 
   const justStartedIds = new Set();
 
   for (const sch of toStart) {
+    if (!scheduleTimesValid(sch, identity)) continue;
+    if (skipUnsafe(sch, identity, 'dijalankan')) continue;
     // Never steal a stream that is already live (started manually or by
     // another schedule, incl. another stream row with the same RTMP
     // url+key). Leave the schedule pending: it starts if the stream frees
@@ -268,9 +365,11 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     const live = liveTargets(activeDb);
     const myUrl = String(sch.stream_rtmp_url || '').trim().replace(/\/+$/, '');
     const myKey = decryptSecret(sch.stream_key_enc) || '';
-    const busy = sm.isRunning(sch.stream_id) || live.some((t) =>
-      t.scheduleKey !== scheduleRowKey(sch) &&
-      (t.streamId === sch.stream_id || (myKey && t.key === myKey && t.url === myUrl)));
+    const busy = sm.isRunning(Number(sch.stream_id)) || live.some((t) =>
+      t.scheduleKey !== scheduleRowKey(sch, identity) &&
+      ((parseExactId(t.streamId) !== null
+          && parseExactId(t.streamId) === parseExactId(sch.stream_id))
+        || (myKey && t.key === myKey && t.url === myUrl)));
     if (busy) continue;
 
     // Defer (stay pending) while a normalize is active/queued for any
@@ -280,14 +379,34 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     // unchecked file. The window logic above closes the schedule if
     // the wait outlasts stop_at.
     try {
-      const streamRow = activeDb.prepare('SELECT * FROM streams WHERE id=?').get(sch.stream_id);
+      const streamRow = normalizeRow(activeDb.prepare(
+        'SELECT * FROM streams WHERE id=?')
+        .safeIntegers(true).get(parseExactId(sch.stream_id)));
+      if (streamRow) {
+        const badRef = ['video_id', 'playlist_id', 'audio_id'].find(
+          (col) => streamRow[col] !== null
+            && streamRow[col] !== undefined
+            && !isSafeId(streamRow[col]));
+        if (badRef) {
+          logOnce('badref:' + scheduleRowKey(sch, identity) + ':' + badRef
+            + ':' + formatIdForLog(streamRow[badRef]),
+            '[scheduler] Jadwal id=' + formatIdForLog(sch.id)
+            + ' tidak dijalankan: ' + badRef + ' stream-nya '
+            + formatIdForLog(streamRow[badRef]) + ' bukan integer '
+            + 'aman dan bisa menunjuk baris lain; jadwal dibiarkan '
+            + 'pending sampai id itu diperbaiki manual.');
+          continue;
+        }
+      }
       const audioManager = require('./audioManager');
       const normBusy = streamRow ? audioManager.normalizeActiveForStream(streamRow) : null;
-      const vidRow = streamRow
-        ? activeDb.prepare('SELECT status FROM videos WHERE id=?').get(streamRow.video_id)
+      const vidRow = streamRow && streamRow.video_id != null
+        ? activeDb.prepare('SELECT status FROM videos WHERE id=?')
+          .get(parseExactId(streamRow.video_id))
         : null;
       const audRow = streamRow && streamRow.audio_id
-        ? activeDb.prepare('SELECT status FROM audio_tracks WHERE id=?').get(streamRow.audio_id)
+        ? activeDb.prepare('SELECT status FROM audio_tracks WHERE id=?')
+          .get(parseExactId(streamRow.audio_id))
         : null;
       const deferReason = normBusy
         ? `Menunggu normalize audio "${normBusy.title}" selesai`
@@ -315,15 +434,20 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
       continue;
     }
 
-    justStartedIds.add(scheduleRowKey(sch));
+    justStartedIds.add(scheduleRowKey(sch, identity));
 
-    const stream = activeDb.prepare('SELECT * FROM streams WHERE id=?').get(sch.stream_id);
+    const stream = normalizeRow(activeDb.prepare(
+      'SELECT * FROM streams WHERE id=?')
+      .safeIntegers(true).get(parseExactId(sch.stream_id)));
     if (!stream) {
       updateScheduleRow(activeDb, sch,
         "status='error', last_error='stream not found'");
       continue;
     }
-    const video = activeDb.prepare('SELECT * FROM videos WHERE id=?').get(stream.video_id);
+    const video = stream.video_id != null
+      ? activeDb.prepare('SELECT * FROM videos WHERE id=?')
+        .safeIntegers(true).get(parseExactId(stream.video_id))
+      : null;
     if (!video) {
       updateScheduleRow(activeDb, sch,
         "status='error', last_error='video not found'");
@@ -335,7 +459,12 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
       let audioPath = null;
       if (stream.audio_id) {
         const audioManager = require('./audioManager');
-        audioPath = audioManager.getFilePath(stream.audio_id);
+        audioPath = audioManager.getFilePath(Number(stream.audio_id));
+      }
+      // Manager is Number-keyed; every id here was proven a
+      // safe integer above, so this conversion is exact.
+      for (const col of ['id', 'video_id', 'playlist_id', 'audio_id']) {
+        if (typeof stream[col] === 'bigint') stream[col] = Number(stream[col]);
       }
       sm.startStream(
         stream,
@@ -352,17 +481,19 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
   const toStop = activeDb.prepare(`
     SELECT ${idSel}* FROM schedules
     WHERE status='started' AND stop_at IS NOT NULL AND stop_at <= ?
-  `).all(nowIso);
+  `).safeIntegers(true).all(nowIso).map(normalizeRow);
 
   for (const sch of toStop) {
-    if (justStartedIds.has(scheduleRowKey(sch))) continue;
+    if (justStartedIds.has(scheduleRowKey(sch, identity))) continue;
+    if (!scheduleTimesValid(sch, identity)) continue;
+    if (skipUnsafe(sch, identity, 'dihentikan otomatis')) continue;
     // Atomic claim for stopping
     const claimChanges = updateScheduleRow(activeDb, sch,
       "status = 'stopping'", [], " AND status = 'started'");
     if (!claimChanges) continue;
 
     try {
-      sm.stopStream(sch.stream_id);
+      sm.stopStream(Number(sch.stream_id));
     } catch (err) {
       console.error('[scheduler] Gagal menghentikan stream jadwal '
         + 'id=' + String(sch.id) + ': '
@@ -380,13 +511,15 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
     JOIN streams st ON st.id = s.stream_id
     WHERE s.status = 'started'
       AND st.status != 'running'
-  `).all();
+  `).safeIntegers(true).all().map(normalizeRow);
 
   for (const sch of finishedStarted) {
-    if (justStartedIds.has(scheduleRowKey(sch))) continue;
+    if (justStartedIds.has(scheduleRowKey(sch, identity))) continue;
+    if (!scheduleTimesValid(sch, identity)) continue;
+    if (skipUnsafe(sch, identity, 'diselesaikan otomatis')) continue;
     // Stream may be running in the manager while its DB status lags; only
     // finish when the manager agrees it is not running.
-    if (sm.isRunning && sm.isRunning(sch.stream_id)) continue;
+    if (sm.isRunning && sm.isRunning(Number(sch.stream_id))) continue;
     const claimChanges = updateScheduleRow(activeDb, sch,
       "status = 'finishing'", [], " AND status = 'started'");
     if (!claimChanges) continue;
@@ -403,10 +536,14 @@ function tickInner(customDb, customStreamManager, customTz, customNow) {
       AND (schedule_type = 'daily' OR schedule_type = 'days')
       AND daily_time_start IS NOT NULL
       AND (paused = 0 OR paused IS NULL)
-  `).all();
+  `).safeIntegers(true).all().map(normalizeRow);
 
   for (const sch of errorRecurring) {
-    const stream = activeDb.prepare('SELECT status FROM streams WHERE id=?').get(sch.stream_id);
+    if (sch.stop_at != null && !isValidScheduleTime(sch.stop_at)) continue;
+    const stream = parseExactId(sch.stream_id) !== null
+      ? activeDb.prepare('SELECT status FROM streams WHERE id=?')
+        .get(parseExactId(sch.stream_id))
+      : null;
     if (stream && stream.status === 'running') continue;
 
     let stopTimePassed = false;
@@ -466,6 +603,7 @@ function reconcileInner(customDb, customTz, customNow) {
   const tz = safeTz(customTz);
   const now = customNow || new Date();
   const nowIso = now.toISOString();
+  scanInvalidScheduleTimes(activeDb, resolveRowIdentity(activeDb, 'schedules'));
 
   // Round 17: verify boot UPDATEs landed (RAISE(IGNORE) trigger
   // = silent no-op; the schedule would look started/pending in a
@@ -506,14 +644,19 @@ function reconcileInner(customDb, customTz, customNow) {
     last_error = 'missed scheduled window during server downtime'
     WHERE status = 'pending'
       AND (schedule_type = 'once' OR daily_time_start IS NULL)
-      AND stop_at IS NOT NULL
+      AND typeof(stop_at) = 'text'
+      AND stop_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+      AND date(stop_at) IS NOT NULL
       AND stop_at <= ?
   `).run(nowIso);
   verifyReconcile('jendela sekali jalan terlewat',
     `SELECT COUNT(*) AS c FROM schedules
      WHERE status = 'pending'
        AND (schedule_type = 'once' OR daily_time_start IS NULL)
-       AND stop_at IS NOT NULL AND stop_at <= ?`, [nowIso]);
+       AND typeof(stop_at) = 'text'
+       AND stop_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+      AND date(stop_at) IS NOT NULL
+       AND stop_at <= ?`, [nowIso]);
 
   // 3. Active recurring schedules that were 'started', 'stopping', or 'finishing' when server restarted -> reschedule.
   // Paused ones land in 'cancelled' via handleScheduleCompletion.
@@ -524,7 +667,7 @@ function reconcileInner(customDb, customTz, customNow) {
     WHERE status IN ('started', 'stopping', 'finishing')
       AND (schedule_type = 'daily' OR schedule_type = 'days')
       AND daily_time_start IS NOT NULL
-  `).all();
+  `).safeIntegers(true).all().map(normalizeRow);
 
   for (const sch of activeRecurring) {
     handleScheduleCompletion(sch, activeDb, tz, now);
@@ -544,10 +687,14 @@ function reconcileInner(customDb, customTz, customNow) {
       AND (schedule_type = 'daily' OR schedule_type = 'days')
       AND daily_time_start IS NOT NULL
       AND (paused = 0 OR paused IS NULL)
+      AND typeof(start_at) = 'text'
+      AND start_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+      AND date(start_at) IS NOT NULL
       AND start_at <= ?
-  `).all(nowIso);
+  `).safeIntegers(true).all(nowIso).map(normalizeRow);
 
   for (const sch of missedPending) {
+    if (!scheduleTimesValid(sch, identity)) continue;
     handleScheduleCompletion(sch, activeDb, tz, now);
   }
   if (missedPending.length) {
@@ -557,6 +704,9 @@ function reconcileInner(customDb, customTz, customNow) {
          AND (schedule_type = 'daily' OR schedule_type = 'days')
          AND daily_time_start IS NOT NULL
          AND (paused = 0 OR paused IS NULL)
+         AND typeof(start_at) = 'text'
+         AND start_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+      AND date(start_at) IS NOT NULL
          AND start_at <= ?`, [nowIso]);
   }
 }

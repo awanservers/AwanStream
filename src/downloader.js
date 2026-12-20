@@ -16,7 +16,8 @@ const diskCheck = require('./diskCheck');
 const { parseImportUrl, safeGet } = require('./urlGuard');
 const assetGuard = require('./assetGuard');
 const { resolveRowIdentity } = require('./rowIdentity');
-const { scheduleReprobe, cancelReprobe } = require('./reprobe');
+const { scheduleReprobe, cancelReprobe, planBootReprobe } = require('./reprobe');
+const { isSafeId } = require('./exactId');
 
 const uploadDir = path.join(__dirname, '..', 'public', 'uploads');
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
@@ -567,8 +568,14 @@ function cancelVideoReprobe(videoId) {
 }
 
 function scheduleVideoReprobe(videoId, attempt = 0, progress = null, filePath = null) {
-  scheduleReprobe(`video:${videoId}`, attempt,
-    (a) => probeUploadedVideo(videoId, filePath, a, progress));
+  if (!isSafeId(videoId)) {
+    console.error('[downloader] Reprobe video tidak dijadwalkan: '
+      + 'id ' + String(videoId) + ' bukan integer aman dan bisa '
+      + 'menunjuk video lain.');
+    return false;
+  }
+  return scheduleReprobe(`video:${Number(videoId)}`, attempt,
+    (a) => probeUploadedVideo(Number(videoId), filePath, a, progress));
 }
 
 async function probeUploadedVideo(videoId, filePath, attempt = 0, progress = null) {
@@ -1073,20 +1080,18 @@ function reconcileOnBoot(options = {}) {
   if (dbHandle === db && videoDir === uploadDir) {
     try {
       const unverified = db.prepare(
-        "SELECT id FROM videos WHERE status='unverified'",
+        "SELECT id, (SELECT COUNT(*) FROM videos t2 "
+        + "WHERE t2.id IS videos.id) AS dupCount "
+        + "FROM videos WHERE status='unverified'",
       ).safeIntegers(true).all();
-      for (const r of unverified) {
-        if (typeof r.id === 'bigint'
-          && (r.id > BigInt(Number.MAX_SAFE_INTEGER)
-            || r.id < BigInt(Number.MIN_SAFE_INTEGER))) {
-          console.error('[downloader] Video unverified id='
-            + r.id.toString() + ' tidak di-reprobe saat boot: id '
-            + 'melewati batas aman Number dan bisa menunjuk video '
-            + 'lain; perbaiki id video itu manual.');
-          continue;
-        }
-        scheduleVideoReprobe(Number(r.id), 0);
+      const plan = planBootReprobe(unverified);
+      for (const skip of plan.skipped) {
+        console.error('[downloader] Video unverified tidak '
+          + 'di-reprobe saat boot: ' + skip.reason
+          + '; perbaiki id video itu manual. Video dibiarkan '
+          + 'unverified.');
       }
+      for (const id of plan.ids) scheduleVideoReprobe(id, 0);
     } catch (err) {
       console.error('[downloader] Penjadwalan reprobe video '
         + 'unverified saat boot gagal: '
