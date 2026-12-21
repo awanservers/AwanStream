@@ -14,6 +14,7 @@ require('../src/youtubeLive');
 require('../src/bandwidthManager');
 require('../src/auth');
 require('../src/routes/auth');
+require('../src/routes/publicPages');
 require('../src/routes/videos');
 require('../src/routes/streams');
 require('../src/routes/schedules');

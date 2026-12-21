@@ -1,0 +1,116 @@
+<%- include('partials/header', { title: 'Kebijakan Privasi', currentUser: null }) %>
+<div class="public-page">
+  <%- include('partials/public-nav', { activePage: 'privacy' }) %>
+
+  <section class="public-card public-doc">
+    <h1>Kebijakan Privasi AwanStream</h1>
+    <p>
+      AwanStream adalah aplikasi <strong>self-hosted</strong>: aplikasi ini
+      dipasang dan dijalankan oleh operator instalasi ini di servernya
+      sendiri. Tidak ada server pusat AwanStream yang menerima atau
+      menyimpan data Anda. Seluruh data aplikasi tersimpan di server
+      operator tersebut, dan operator itulah yang bertanggung jawab atas
+      instalasi ini.
+    </p>
+
+    <h2>Data yang tersimpan di server operator</h2>
+    <ul class="public-list">
+      <li>Akun panel operator (nama pengguna dan hash kata sandi, bukan kata sandi asli).</li>
+      <li>File media yang diunggah operator (video, audio, gambar) beserta judul dan pengaturannya.</li>
+      <li>Pengaturan siaran: playlist, jadwal, tujuan RTMP, dan riwayat siaran.</li>
+      <li>
+        Bila operator menghubungkan channel YouTube: identitas channel
+        (ID, nama, gambar profil, dan statistik publik channel seperti
+        jumlah subscriber, video, dan penayangan) serta token OAuth Google
+        untuk channel itu.
+      </li>
+      <li>Log aktivitas panel dan log teknis siaran untuk keperluan operasional dan penelusuran masalah.</li>
+    </ul>
+
+    <h2>Data Google/YouTube yang diakses</h2>
+    <p>
+      Akses ke akun Google hanya terjadi bila operator sendiri
+      menghubungkan channel YouTube lewat login Google (OAuth) di panel.
+      Izin (scope) yang diminta adalah:
+    </p>
+    <ul class="public-list">
+      <li>
+        <code>youtube.readonly</code> — membaca informasi channel yang
+        terhubung (nama, ID, gambar profil, statistik) untuk menampilkan
+        status koneksi di panel.
+      </li>
+      <li>
+        <code>youtube.upload</code> — mengunggah video dari panel ke
+        channel yang terhubung, atas perintah operator.
+      </li>
+      <li>
+        <code>youtube.force-ssl</code> — membuat dan mengelola event live
+        YouTube dari jadwal siaran: membuat broadcast dan stream, memasang
+        judul, deskripsi, tag, kategori, dan thumbnail event, memulai dan
+        menutup siaran.
+      </li>
+    </ul>
+    <p>
+      Data Google tersebut hanya dipakai untuk menjalankan fungsi di atas
+      di dalam instalasi ini. AwanStream tidak mengakses email, kontak,
+      file Drive, atau data Google lain di luar izin tersebut.
+    </p>
+
+    <h2>Penyimpanan dan pembagian data</h2>
+    <ul class="public-list">
+      <li>
+        Token OAuth Google disimpan <strong>terenkripsi</strong> di
+        database pada server operator, sama seperti kredensial OAuth
+        aplikasi dan stream key siaran. Token tidak pernah ditampilkan di
+        panel dan tidak ditulis ke log.
+      </li>
+      <li>
+        Data tidak dijual dan tidak dibagikan ke pihak ketiga mana pun,
+        kecuali pengiriman yang memang diperlukan untuk fungsi aplikasi:
+        video, metadata, dan perintah event live dikirim ke Google/YouTube
+        saat operator mengunggah video atau menjalankan jadwal event live,
+        dan siaran RTMP dikirim ke platform tujuan yang dipilih operator.
+      </li>
+      <li>
+        Pengembang AwanStream tidak menerima data dari instalasi ini;
+        aplikasi tidak mengirim telemetri atau laporan penggunaan.
+      </li>
+    </ul>
+
+    <h2>Memutuskan koneksi dan menghapus data</h2>
+    <ul class="public-list">
+      <li>
+        Operator dapat memutuskan koneksi channel kapan saja dari halaman
+        YouTube di panel. Memutuskan koneksi mencabut token OAuth ke
+        Google dan menghapus token serta data channel itu dari database
+        instalasi.
+      </li>
+      <li>
+        Izin aplikasi juga dapat dicabut langsung dari akun Google pemilik
+        channel melalui halaman izin akun Google
+        (<a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">myaccount.google.com/permissions</a>);
+        sesudah itu AwanStream tidak dapat lagi mengakses channel tersebut.
+      </li>
+      <li>
+        Data lain (media, jadwal, riwayat) dapat dihapus operator dari
+        panel, dan seluruh instalasi beserta databasenya berada sepenuhnya
+        dalam kendali operator server.
+      </li>
+    </ul>
+
+    <h2>Kontak</h2>
+    <p>
+      Pertanyaan tentang privasi instalasi ini ditujukan ke operator yang
+      menjalankan server ini. Untuk aplikasi Google yang terhubung,
+      alamat email dukungan (support email) operator tercantum pada layar
+      persetujuan Google saat menghubungkan channel.
+    </p>
+    <p>
+      Lihat juga <a href="/about">halaman Tentang</a> dan
+      <a href="/terms">Syarat Pakai</a>.
+    </p>
+  </section>
+
+  <%- include('partials/public-footer') %>
+</div>
+<%- include('partials/footer') %>

@@ -25,6 +25,21 @@ const pages = [
     locals: { ...common, currentUser: null, error: null, username: '' },
   },
   {
+    name: 'about',
+    file: 'about.ejs',
+    locals: { ...common, currentUser: null },
+  },
+  {
+    name: 'privacy',
+    file: 'privacy.ejs',
+    locals: { ...common, currentUser: null },
+  },
+  {
+    name: 'terms',
+    file: 'terms.ejs',
+    locals: { ...common, currentUser: null },
+  },
+  {
     name: 'dashboard',
     file: 'dashboard.ejs',
     locals: {

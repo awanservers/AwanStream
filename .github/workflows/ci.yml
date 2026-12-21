@@ -39,6 +39,9 @@ jobs:
       - name: Security regression tests
         run: node scripts/test-security.js
 
+      - name: Public pages (about/privacy/terms) regression tests
+        run: node scripts/test-public-pages.js
+
       - name: Import cap/timeout/cancel + chunked resume regression tests
         run: node scripts/test-import-chunk.js
 

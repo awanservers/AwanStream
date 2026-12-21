@@ -46,6 +46,13 @@
   };
   const _defaultRedirectUri = (typeof defaultRedirectUri !== 'undefined' && defaultRedirectUri)
     ? defaultRedirectUri : 'http://localhost:8080/youtube/callback';
+  // Origin panel untuk URL Branding Google; fallback diturunkan dari
+  // redirect URI supaya render tanpa variabel baru tetap masuk akal.
+  const _panelOrigin = (typeof panelOrigin !== 'undefined' && panelOrigin)
+    ? panelOrigin : _defaultRedirectUri.replace(/\/youtube\/callback$/, '');
+  const _panelDomain = (typeof panelDomain !== 'undefined' && panelDomain)
+    ? panelDomain
+    : _panelOrigin.replace(/^[a-z]+:\/\//i, '').replace(/:\d+$/, '');
   const _validAccounts = _accounts.filter(_isFreshValid);
   const _subsKnown = _validAccounts.filter((c) => !c.hidden_subscriber_count);
   const _subsHidden = _validAccounts.filter((c) => c.hidden_subscriber_count);
@@ -208,12 +215,24 @@
       <details class="yt-cred-help">
         <summary>Belum punya Client ID &amp; Secret? Cara membuatnya di Google Cloud</summary>
         <ol>
-          <li>Buka <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a>, buat project.</li>
+          <li>Buka <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a>, buat project, lalu pilih project itu.</li>
           <li>Aktifkan <strong>YouTube Data API v3</strong> (menu APIs &amp; Services → Library).</li>
-          <li>Atur OAuth consent screen (External), tambahkan email Anda sebagai test user bila statusnya Testing.</li>
-          <li>Buat OAuth client ID tipe <strong>Web application</strong> (menu Credentials).</li>
-          <li>Di Authorized redirect URIs, tambahkan persis: <code><%= _defaultRedirectUri %></code></li>
-          <li>Salin Client ID dan Client Secret ke form di atas, simpan, lalu klik Login dengan YouTube.</li>
+          <li>Menu <strong>Google Auth Platform → Get started</strong>: isi nama app (mis. AwanStream) dan email dukungan, <strong>Audience</strong> pilih <strong>External</strong>, isi email kontak, setujui kebijakan, lalu <strong>Create</strong>.</li>
+          <li>Menu <strong>Data access → Add or remove scopes</strong>, centang <code>youtube.upload</code>, <code>youtube.readonly</code>, dan <code>youtube.force-ssl</code>, lalu klik <strong>Update</strong>. (Scope hanya muncul bila YouTube Data API v3 sudah aktif.)</li>
+          <li>Menu <strong>Clients → Create Client</strong>, tipe <strong>Web application</strong>. Di <strong>Authorized redirect URIs</strong>, tambahkan persis: <code><%= _defaultRedirectUri %></code></li>
+          <li><strong>Client Secret hanya ditampilkan sekali</strong> saat client dibuat: langsung salin atau klik Download JSON.</li>
+          <li>
+            Menu <strong>Branding</strong>, isi App domain dengan alamat panel ini:
+            <ul>
+              <li>Authorized domains: <code><%= _panelDomain %></code></li>
+              <li>Application home page: <code><%= _panelOrigin %>/about</code></li>
+              <li>Application privacy policy link: <code><%= _panelOrigin %>/privacy</code></li>
+              <li>Application terms of service link: <code><%= _panelOrigin %>/terms</code></li>
+            </ul>
+            Domain itu harus domain milik Anda sendiri dan kepemilikannya diverifikasi di <a href="https://search.google.com/search-console" target="_blank" rel="noopener">Google Search Console</a> dengan akun yang menjadi owner/editor project ini. Homepage dan privacy policy harus bisa dibuka tanpa login — halaman di atas memang publik.
+          </li>
+          <li>Menu <strong>Audience → Publish app</strong> sampai statusnya <strong>In production</strong>. <strong>Jangan biarkan status Testing</strong>: di status itu izin channel kedaluwarsa dalam 7 hari, jadi koneksi YouTube akan putus tiap minggu.</li>
+          <li>Salin Client ID dan Client Secret ke form di atas, simpan, lalu klik Login dengan YouTube. Peringatan &ldquo;Google hasn't verified this app&rdquo; itu normal untuk app sendiri yang belum melewati verifikasi Google — klik Advanced lalu lanjutkan. Publish tidak sama dengan verifikasi: verifikasi brand/scope Google tidak wajib untuk pemakaian sendiri, tetapi app yang belum terverifikasi dibatasi total 100 pengguna.</li>
         </ol>
       </details>
     </div>

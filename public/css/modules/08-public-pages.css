@@ -1,0 +1,150 @@
+/* Halaman publik tanpa login (/about, /privacy, /terms): homepage app,
+   kebijakan privasi, dan syarat pakai untuk kebutuhan Branding OAuth
+   Google. Warna slate persis panel (#0F172A/#1E293B/#334155), aksen
+   hijau/pink seperlunya, teks lebar rapi, tanpa neon/glow. */
+
+/* Latar halaman penuh slate; main.container bawaan auth dibatasi
+   1100px, jadi wrapper yang mengatur lebar isi. */
+body.auth:has(.public-page) { background: #0F172A; }
+body.auth main.container:has(.public-page) { max-width: none; padding: 0; }
+
+.public-page {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 20px 20px 40px;
+  color: #E2E8F0;
+  font-size: 15px;
+  line-height: 1.65;
+}
+.public-page a { color: #4ADE80; }
+.public-page a:hover { text-decoration: underline; }
+.public-page code {
+  background: #0F172A;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-size: 0.88em;
+  color: #F9A8D4;
+  overflow-wrap: anywhere;
+}
+
+/* Navigasi atas */
+.public-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 6px 0 18px;
+}
+.public-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 19px;
+  font-weight: 700;
+  color: #F1F5F9;
+}
+.public-brand:hover { text-decoration: none; }
+.public-nav-links {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.public-nav-links a { color: #94A3B8; font-size: 14px; font-weight: 500; }
+.public-nav-links a:hover { color: #E2E8F0; text-decoration: none; }
+.public-nav-links a.active { color: #F1F5F9; }
+.public-nav-links a.public-nav-login {
+  color: #0F172A;
+  background: #4ADE80;
+  border-radius: 8px;
+  padding: 7px 14px;
+  font-weight: 600;
+}
+.public-nav-links a.public-nav-login:hover { color: #0F172A; background: #86EFAC; }
+
+/* Hero homepage */
+.public-hero { padding: 28px 0 8px; }
+.public-hero h1 {
+  margin: 0 0 12px;
+  font-size: 40px;
+  line-height: 1.15;
+  color: #F8FAFC;
+}
+.public-lead { margin: 0; font-size: 16.5px; color: #CBD5E1; max-width: 760px; }
+.public-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 22px; }
+.public-btn {
+  display: inline-block;
+  border: 1px solid #334155;
+  background: #1E293B;
+  color: #E2E8F0;
+  border-radius: 8px;
+  padding: 9px 18px;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.public-btn:hover { text-decoration: none; border-color: #475569; color: #F1F5F9; }
+.public-page a.public-btn-primary { background: #4ADE80; border-color: #4ADE80; color: #0F172A; }
+.public-page a.public-btn-primary:hover { background: #86EFAC; border-color: #86EFAC; color: #0F172A; }
+.public-page a.public-brand { color: #F1F5F9; }
+
+/* Kartu isi lebar penuh */
+.public-card {
+  background: #1E293B;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  padding: 24px 28px;
+  margin-top: 20px;
+}
+.public-card h1 {
+  margin: 0 0 14px;
+  font-size: 28px;
+  line-height: 1.25;
+  color: #F8FAFC;
+}
+.public-card h2 {
+  margin: 26px 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #334155;
+  font-size: 18px;
+  color: #F1F5F9;
+}
+.public-card h2:first-of-type { margin-top: 6px; }
+.public-card p { margin: 0 0 12px; color: #CBD5E1; }
+.public-card p:last-child { margin-bottom: 0; }
+
+.public-list { margin: 0 0 12px; padding-left: 22px; color: #CBD5E1; }
+.public-list:last-child { margin-bottom: 0; }
+.public-list li { margin-bottom: 8px; }
+.public-list li:last-child { margin-bottom: 0; }
+.public-list strong, .public-card strong { color: #F1F5F9; }
+
+/* Footer */
+.public-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid #334155;
+  color: #94A3B8;
+  font-size: 13px;
+}
+.public-footer-links { display: inline-flex; gap: 16px; flex-wrap: wrap; }
+.public-footer-links a { color: #94A3B8; }
+.public-footer-links a:hover { color: #E2E8F0; }
+
+/* HP */
+@media (max-width: 640px) {
+  .public-page { padding: 14px 14px 32px; font-size: 14.5px; }
+  .public-nav { padding-bottom: 12px; }
+  .public-nav-links { gap: 12px; }
+  .public-hero { padding-top: 16px; }
+  .public-hero h1 { font-size: 32px; }
+  .public-lead { font-size: 15.5px; }
+  .public-card { padding: 18px 16px; }
+  .public-card h1 { font-size: 24px; }
+  .public-actions .public-btn { flex: 1 1 auto; text-align: center; }
+}

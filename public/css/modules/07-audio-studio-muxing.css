@@ -2014,6 +2014,8 @@ body.sidebar-collapsed .nav-item.active-orange {
 }
 .yt-cred-help summary { cursor: pointer; color: #cbd5e1; font-weight: 600; }
 .yt-cred-help ol { padding-left: 20px; margin: 10px 0 0; }
+.yt-cred-help ol li { margin-bottom: 6px; }
+.yt-cred-help ol ul { padding-left: 18px; margin: 4px 0 2px; }
 .yt-cred-help a { color: #38bdf8; }
 @media (max-width: 768px) {
   .yt-credentials-head { flex-direction: column; }

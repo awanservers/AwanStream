@@ -12,6 +12,9 @@ fallback untuk instalasi lama.
 
 - Akun Google (yang sama dengan channel YouTube tujuan)
 - Channel YouTube (kalau belum ada, buat dulu di [studio.youtube.com](https://studio.youtube.com))
+- Domain sendiri untuk panel (mis. `panel.domain-anda.com` dengan HTTPS)
+  yang kepemilikannya bisa Anda verifikasi di Google Search Console —
+  wajib untuk Branding sebelum app dipublish (langkah 5)
 
 ---
 
@@ -30,48 +33,94 @@ fallback untuk instalasi lama.
 2. Cari **YouTube Data API v3**
 3. Klik → **Enable**
 
-### 3. Setup OAuth Consent Screen
+### 3. Google Auth Platform: Get started + Data access
 
-Wajib sebelum bikin OAuth client.
+Wajib sebelum bikin OAuth client. Menu lama "OAuth consent screen"
+sudah digantikan **Google Auth Platform**.
 
-1. **APIs & Services** → **OAuth consent screen**
-2. User type: pilih **External**, klik **Create**
-3. Isi form:
-   - App name: `AwanStream`
-   - User support email: email kamu
-   - Developer contact: email kamu
-4. **Save and Continue**
-5. **Scopes** → klik **Add or Remove Scopes** → cari & centang:
+1. Sidebar → **Google Auth Platform** → **Get started**
+2. Isi **App name** (mis. `AwanStream`) dan **User support email**
+   (email Anda; alamat ini tampil di layar persetujuan Google)
+3. **Audience**: pilih **External**
+4. Isi **Contact email**, setujui kebijakan, klik **Create**
+5. Menu **Data access** → **Add or remove scopes** → cari & centang:
    - `youtube.upload`
    - `youtube.readonly`
    - `youtube.force-ssl` (wajib untuk event live otomatis: membuat/mengikat/menyiarkan/menutup live broadcast)
-6. **Save and Continue**
-7. **Test users** → klik **Add Users** → tambahkan email Google kamu (yang punya channel)
-8. **Save and Continue** → **Back to Dashboard**
+6. Klik **Update**
 
-> Selama app status "Testing", hanya test users yang bisa connect. Cukup untuk personal use.
+> Scope YouTube hanya muncul di daftar bila **YouTube Data API v3**
+> sudah diaktifkan (langkah 2).
 
-### 4. Buat OAuth Client ID
+### 4. Buat OAuth Client
 
-1. **APIs & Services** → **Credentials**
-2. Klik **Create Credentials** → **OAuth client ID**
-3. Application type: **Web application**
-4. Name: `AwanStream Web Client`
-5. **Authorized redirect URIs** → klik **Add URI**, isi alamat callback panel
-   Anda. Form kredensial di halaman YouTube panel menampilkan alamat persisnya
-   (terisi otomatis dari alamat panel yang sedang Anda buka), contoh:
+1. **Google Auth Platform** → **Clients** → **Create Client**
+2. Application type: **Web application**
+3. Name: `AwanStream Web Client`
+4. **Authorized redirect URIs** → tambahkan alamat callback panel
+   Anda. Form kredensial di halaman YouTube panel menampilkan alamat
+   persisnya (terisi otomatis dari alamat panel yang sedang Anda
+   buka), contoh:
    - Untuk dev lokal: `http://localhost:8080/youtube/callback`
-   - Untuk VPS/domain: `https://your-domain.com/youtube/callback`
-6. Klik **Create**
-7. Copy **Client ID** dan **Client Secret** dari modal yang muncul
+   - Untuk VPS/domain: `https://panel.domain-anda.com/youtube/callback`
+5. Klik **Create**
+6. **Client Secret hanya ditampilkan sekali** saat client dibuat:
+   langsung salin Client ID + Client Secret, atau klik
+   **Download JSON** dan simpan baik-baik.
 
-### 5. Isi form kredensial di panel (cara utama)
+### 5. Branding (App domain) lalu Publish
+
+App External yang dipublish (**In production**) wajib punya link
+App domain di menu **Branding**. AwanStream sudah menyediakan tiga
+halaman publik tanpa login untuk ini — ganti `panel.domain-anda.com`
+dengan domain panel Anda sendiri:
+
+| Kolom Branding | Isi |
+| --- | --- |
+| Authorized domains | `panel.domain-anda.com` |
+| Application home page | `https://panel.domain-anda.com/about` |
+| Application privacy policy link | `https://panel.domain-anda.com/privacy` |
+| Application terms of service link | `https://panel.domain-anda.com/terms` |
+
+Syarat dari Google:
+
+- Homepage harus di **domain terverifikasi milik Anda sendiri**,
+  menjelaskan fungsi app, tidak boleh hanya halaman login, dan harus
+  menautkan privacy policy yang sama. Halaman `/about` memenuhi ini.
+- Privacy policy harus di domain yang sama dan menjelaskan akses,
+  pemakaian, penyimpanan, dan pembagian data Google. Itu isi
+  `/privacy`.
+- **Authorized domains harus diverifikasi kepemilikannya** lewat
+  [Google Search Console](https://search.google.com/search-console)
+  dengan akun yang menjadi **owner/editor** project Google Cloud ini.
+  Verifikasi domain di Search Console dulu (mis. lewat DNS), baru
+  simpan Branding.
+- Form kredensial di halaman YouTube panel menampilkan keempat nilai
+  di atas persis dari alamat panel yang sedang Anda buka (buka panel
+  lewat domain publiknya, bukan localhost), jadi tinggal salin.
+
+Sesudah Branding tersimpan: menu **Audience** → **Publish app**
+sampai statusnya **In production**.
+
+> **Jangan biarkan status Testing.** Di status Testing, izin/refresh
+> token channel **kedaluwarsa dalam 7 hari** — koneksi YouTube akan
+> putus tiap minggu dan jadwal live ikut gagal. Testing juga hanya
+> mengizinkan akun yang didaftarkan sebagai test user.
+>
+> **Publish ≠ verifikasi Google.** Publish (In production) adalah
+> langkah Anda sendiri di menu Audience dan wajib supaya token tidak
+> kedaluwarsa 7 hari. Verifikasi brand/scope adalah peninjauan Google
+> dan **tidak wajib untuk pemakaian sendiri**; konsekuensinya hanya
+> peringatan "Google hasn't verified this app" saat login dan batas
+> total **100 pengguna** untuk app yang belum terverifikasi.
+
+### 6. Isi form kredensial di panel (cara utama)
 
 1. Buka halaman **YouTube** di panel AwanStream.
 2. Di kartu **Kredensial OAuth Google**, tempel **Client ID** dan
-   **Client Secret** dari step 4.
+   **Client Secret** dari langkah 4.
 3. **Redirect URI** sudah terisi otomatis dari alamat panel yang sedang Anda
-   buka — pastikan alamat yang sama persis sudah didaftarkan di step 4.
+   buka — pastikan alamat yang sama persis sudah didaftarkan di langkah 4.
 4. Klik **Simpan Kredensial**. Langsung berlaku, **tanpa restart**.
 
 Client Secret disimpan terenkripsi di database dan tidak pernah ditampilkan
@@ -84,7 +133,7 @@ channel sudah terhubung bisa membuat channel lama perlu dihubungkan ulang;
 token lama tidak dihapus otomatis.
 
 > **Penting:** Redirect URI harus **persis sama** dengan yang didaftarkan di
-> step 4 (case-sensitive, slash sensitive, path persis `/youtube/callback`).
+> langkah 4 (case-sensitive, slash sensitive, path persis `/youtube/callback`).
 
 #### Alternatif: `.env` (fallback)
 
@@ -100,13 +149,13 @@ YOUTUBE_REDIRECT_URI=http://localhost:8080/youtube/callback
 Bila kredensial panel dan `.env` sama-sama ada, yang dipakai adalah
 kredensial **panel**.
 
-### 6. Connect Account
+### 7. Connect Account
 
 1. Buka halaman **YouTube** di panel
 2. Klik **Login dengan YouTube**
 3. Browser akan redirect ke halaman consent Google
 4. Login dengan akun yang punya channel target
-5. Kalau muncul warning "Google hasn't verified this app" — klik **Advanced** → **Go to AwanStream (unsafe)**. Ini wajar untuk app dalam status Testing, aman karena ini app kamu sendiri.
+5. Kalau muncul warning "Google hasn't verified this app" — klik **Advanced** → **Go to AwanStream (unsafe)**. Ini wajar untuk app In production yang belum melewati verifikasi Google (publish tidak sama dengan verifikasi), dan aman karena ini app Anda sendiri.
 6. Setujui akses (upload + read channel info + kelola live broadcast)
 7. Browser redirect kembali ke `/youtube/callback` → AwanStream dapat token → status berubah jadi **Connected**
 
@@ -133,10 +182,23 @@ dari panel atau `.env`) tidak match dengan yang di Google Cloud Console. Cek:
 - Path (`/youtube/callback` exact)
 
 ### "Error 403: access_denied"
-Email kamu belum di-add sebagai test user (lihat step 3 nomor 7).
+Periksa menu **Audience**: status harus **External** dan **In
+production** (bukan Testing — di Testing hanya test user terdaftar
+yang boleh login, dan izinnya kedaluwarsa 7 hari). Pastikan juga Anda
+login dengan akun Google yang punya channel tujuan.
 
-### "OAuth consent screen 'app not verified'"
-Wajar untuk Testing mode. Klik **Advanced** → **Go to AwanStream**. Aman karena app ini punya kamu sendiri.
+### "Google hasn't verified this app" / app not verified
+Wajar untuk app In production yang belum melewati verifikasi
+brand/scope Google; verifikasi itu tidak wajib untuk pemakaian
+sendiri. Klik **Advanced** → **Go to AwanStream**. Aman karena app ini
+punya Anda sendiri. App yang belum terverifikasi dibatasi total 100
+pengguna.
+
+### Koneksi channel putus tiap ±7 hari
+Status app masih **Testing**: refresh token kedaluwarsa 7 hari di
+status itu. Selesaikan **Branding** (langkah 5), lalu **Audience →
+Publish app** sampai In production, kemudian hubungkan ulang channel
+sekali di halaman YouTube panel.
 
 ### Token expired / refresh failed
 - Coba **Disconnect** lalu **Connect** lagi
@@ -153,7 +215,7 @@ channel form jadwal, dan jadwal event untuk channel itu ditolak dengan
 pesan jelas. Perbaikannya: di halaman YouTube hubungkan lagi channel
 yang sama (tombol Connect/Hubungkan) dan setujui izin baru di halaman
 consent Google. Pastikan `youtube.force-ssl` sudah ditambahkan di
-OAuth consent screen (langkah 3) bila Google memintanya. Token baru
+Data access (langkah 3) bila Google memintanya. Token baru
 menggantikan token lama; jadwal yang sudah tersimpan tidak perlu
 dibuat ulang.
 
@@ -186,9 +248,13 @@ Kalau pakai VPS dengan domain & HTTPS:
 2. Daftarkan redirect URI yang sama persis di Google Cloud Console.
    (Cara `.env`: update `YOUTUBE_REDIRECT_URI` lalu restart app.)
 
-Untuk production yang serious (publish app, bukan testing):
-- Submit OAuth consent screen for verification (proses Google review, bisa beberapa minggu)
-- Tanpa verification, max 100 test users
+Untuk app External, **publish** (Audience → Publish app, status In
+production) wajib supaya izin channel tidak kedaluwarsa 7 hari seperti
+di status Testing — lihat langkah 5 (Branding + Publish). Verifikasi
+brand/scope Google adalah proses terpisah (peninjauan Google, bisa
+beberapa minggu) dan tidak wajib untuk pemakaian sendiri; tanpa
+verifikasi, app dibatasi total 100 pengguna dan layar persetujuan
+menampilkan peringatan app belum terverifikasi.
 
 ---
 

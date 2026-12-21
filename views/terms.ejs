@@ -1,0 +1,71 @@
+<%- include('partials/header', { title: 'Syarat Pakai', currentUser: null }) %>
+<div class="public-page">
+  <%- include('partials/public-nav', { activePage: 'terms' }) %>
+
+  <section class="public-card public-doc">
+    <h1>Syarat Pakai AwanStream</h1>
+    <p>
+      AwanStream adalah perangkat lunak <strong>self-hosted</strong> yang
+      dipasang dan dijalankan operator instalasi ini di servernya sendiri
+      untuk mengelola live streaming video rekaman ke platform RTMP dan,
+      bila dihubungkan, integrasi YouTube. Dengan menggunakan instalasi
+      ini, Anda menyetujui ketentuan berikut.
+    </p>
+
+    <h2>Tanggung jawab operator</h2>
+    <ul class="public-list">
+      <li>
+        Operator bertanggung jawab penuh atas instalasi ini: server,
+        keamanan akun panel, kredensial (termasuk kredensial OAuth Google
+        dan stream key), serta pencadangan datanya.
+      </li>
+      <li>
+        Operator bertanggung jawab atas seluruh konten yang diunggah,
+        disiarkan, atau diterbitkan melalui instalasi ini, termasuk
+        memastikan hak atas konten tersebut dan mematuhi hukum yang
+        berlaku.
+      </li>
+      <li>
+        Bila memakai integrasi YouTube, operator wajib mematuhi Ketentuan
+        Layanan YouTube dan kebijakan Google yang berlaku untuk channel
+        yang dihubungkan. AwanStream hanya menjalankan perintah operator
+        (unggah video, pembuatan dan pengelolaan event live) atas izin
+        pemilik channel.
+      </li>
+      <li>
+        Akses panel hanya untuk operator yang diberi akun oleh pengelola
+        instalasi ini. Jangan membagikan kata sandi panel atau kredensial
+        apa pun ke pihak lain.
+      </li>
+    </ul>
+
+    <h2>Tanpa jaminan</h2>
+    <p>
+      AwanStream disediakan <strong>apa adanya</strong> (<em>as is</em>),
+      tanpa jaminan apa pun, tersurat maupun tersirat, termasuk jaminan
+      ketersediaan siaran, kelancaran jadwal, atau kesesuaian untuk tujuan
+      tertentu. Siaran dapat terganggu oleh kondisi server, jaringan, atau
+      platform tujuan (misalnya YouTube), dan hal itu di luar kendali
+      perangkat lunak ini. Sejauh diizinkan hukum, pengembang AwanStream
+      tidak bertanggung jawab atas kerugian yang timbul dari penggunaan
+      instalasi ini.
+    </p>
+
+    <h2>Privasi</h2>
+    <p>
+      Penjelasan data apa saja yang tersimpan di server operator dan data
+      Google apa saja yang diakses aplikasi ini ada di
+      <a href="/privacy">Kebijakan Privasi</a>. Gambaran fungsi aplikasi
+      ada di <a href="/about">halaman Tentang</a>.
+    </p>
+
+    <h2>Perubahan</h2>
+    <p>
+      Ketentuan ini dapat diperbarui mengikuti perubahan fungsi aplikasi.
+      Versi yang berlaku adalah versi yang tampil di halaman ini.
+    </p>
+  </section>
+
+  <%- include('partials/public-footer') %>
+</div>
+<%- include('partials/footer') %>

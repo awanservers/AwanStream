@@ -1,0 +1,18 @@
+<% const _active = typeof activePage !== 'undefined' ? activePage : ''; %>
+<header class="public-nav">
+  <a class="public-brand" href="/about">
+    <svg width="30" height="30" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <rect width="48" height="48" rx="12" fill="#1E293B"/>
+      <path d="M16 14L28 24L16 34V14Z" fill="#4ADE80"/>
+      <path d="M30 17C33.5 19 35.5 21.5 35.5 24C35.5 26.5 33.5 29 30 31" stroke="#F472B6" stroke-width="2.8" stroke-linecap="round"/>
+      <path d="M35 13C40 16 43 19.8 43 24C43 28.2 40 32 35 35" stroke="#334155" stroke-width="2.8" stroke-linecap="round"/>
+    </svg>
+    <span>AwanStream</span>
+  </a>
+  <nav class="public-nav-links" aria-label="Halaman publik">
+    <a href="/about" class="<%= _active === 'about' ? 'active' : '' %>">Tentang</a>
+    <a href="/privacy" class="<%= _active === 'privacy' ? 'active' : '' %>">Kebijakan Privasi</a>
+    <a href="/terms" class="<%= _active === 'terms' ? 'active' : '' %>">Syarat Pakai</a>
+    <a href="/login" class="public-nav-login">Masuk Panel</a>
+  </nav>
+</header>

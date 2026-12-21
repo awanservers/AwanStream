@@ -65,6 +65,17 @@ router.get('/', asyncHandler(async (req, res) => {
   const defaultRedirectUri = host
     ? req.protocol + '://' + host + '/youtube/callback'
     : '/youtube/callback';
+  // URL Branding Google Auth Platform dari origin yang sama persis
+  // dengan redirect URI di atas (req.protocol menghormati
+  // X-Forwarded-Proto hanya dari proxy tepercaya, sama seperti
+  // redirect URI; host hanya ditampilkan ke admin yang login dan
+  // di-escape EJS, tidak dipakai untuk redirect/keputusan keamanan).
+  const panelOrigin = host ? req.protocol + '://' + host : '';
+  // Authorized domain = hostname tanpa port (domain yang harus
+  // diverifikasi kepemilikannya di Search Console).
+  const panelDomain = host
+    ? host.replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1')
+    : '';
 
   res.render('youtube', {
     title: 'YouTube API',
@@ -73,6 +84,8 @@ router.get('/', asyncHandler(async (req, res) => {
     configured,
     credentials,
     defaultRedirectUri,
+    panelOrigin,
+    panelDomain,
     status,
     accounts,
     templates,

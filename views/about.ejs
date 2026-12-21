@@ -1,0 +1,66 @@
+<%- include('partials/header', { title: 'Tentang', currentUser: null }) %>
+<div class="public-page">
+  <%- include('partials/public-nav', { activePage: 'about' }) %>
+
+  <section class="public-hero">
+    <h1>AwanStream</h1>
+    <p class="public-lead">
+      AwanStream adalah aplikasi web <strong>self-hosted</strong> untuk
+      menjalankan <strong>live streaming video rekaman (pre-recorded)</strong>
+      ke platform RTMP seperti YouTube Live, Facebook Live, dan Twitch —
+      lengkap dengan jadwal tayang otomatis. Operator memasang AwanStream
+      di servernya sendiri dan mengelolanya lewat panel web ini; tidak ada
+      layanan pusat yang menampung data pengguna.
+    </p>
+    <div class="public-actions">
+      <a class="public-btn public-btn-primary" href="/login">Masuk Panel</a>
+      <a class="public-btn" href="/privacy">Kebijakan Privasi</a>
+      <a class="public-btn" href="/terms">Syarat Pakai</a>
+    </div>
+  </section>
+
+  <section class="public-card">
+    <h2>Apa yang dilakukan aplikasi ini</h2>
+    <ul class="public-list">
+      <li>
+        <strong>Live RTMP terjadwal.</strong> Video yang sudah disiapkan
+        disiarkan sebagai live stream ke tujuan RTMP pilihan operator,
+        bisa dimulai dan dihentikan otomatis mengikuti jadwal.
+      </li>
+      <li>
+        <strong>Playlist dan audio overlay.</strong> Beberapa video bisa
+        diputar berurutan atau acak sebagai satu siaran panjang, dengan
+        trek audio terpisah yang dicampur ke siaran.
+      </li>
+      <li>
+        <strong>Integrasi YouTube.</strong> Bila operator menghubungkan
+        channel YouTube miliknya, AwanStream dapat mengunggah video ke
+        channel itu serta membuat dan mengelola event live YouTube
+        otomatis dari jadwal — termasuk memasang judul dan thumbnail
+        event. Akses ini hanya berjalan atas izin pemilik channel lewat
+        login Google (OAuth) dan bisa diputuskan kapan saja dari panel.
+      </li>
+      <li>
+        <strong>Panel operator.</strong> Semua pengelolaan (video, audio,
+        playlist, jadwal, tujuan siaran, dan koneksi YouTube) dilakukan
+        operator yang sudah login. Halaman publik ini hanya menjelaskan
+        aplikasi; tidak ada data instalasi yang ditampilkan di sini.
+      </li>
+    </ul>
+  </section>
+
+  <section class="public-card">
+    <h2>Data dan privasi</h2>
+    <p>
+      Karena AwanStream berjalan di server operator sendiri, data aplikasi
+      — termasuk token akses YouTube yang terenkripsi — tersimpan di server
+      itu, bukan di server pengembang AwanStream. Rincian data Google apa
+      saja yang diakses, untuk apa dipakai, dan bagaimana cara memutuskannya
+      ada di <a href="/privacy">Kebijakan Privasi</a>. Ketentuan penggunaan
+      instalasi ini ada di <a href="/terms">Syarat Pakai</a>.
+    </p>
+  </section>
+
+  <%- include('partials/public-footer') %>
+</div>
+<%- include('partials/footer') %>

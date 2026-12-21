@@ -9,6 +9,9 @@ GitHub Release dari entri changelog versi tersebut.
 
 ## [Unreleased]
 
+### Added
+- **Halaman publik /about, /privacy, /terms + panduan OAuth Google Auth Platform**: tiga halaman tanpa login (homepage app yang menjelaskan fungsi live RTMP terjadwal + integrasi YouTube dan menautkan privacy/terms, kebijakan privasi self-hosted yang merinci scope `youtube.upload`/`youtube.readonly`/`youtube.force-ssl`, token terenkripsi di server operator, dan cara memutuskan koneksi, serta syarat pakai) supaya Branding app OAuth External bisa diisi dan app bisa dipublish In production. Panduan di halaman YouTube panel dan `docs/youtube-setup.md` diganti dari versi lama OAuth consent screen/Testing/test user menjadi Google Auth Platform sekarang (Get started, Data access + Update, Clients → Create Client, Client Secret tampil sekali) ditambah langkah Branding sebelum Publish: panel menampilkan Authorized domains + URL `/about`/`/privacy`/`/terms` persis dari alamat panel yang sedang dibuka, verifikasi kepemilikan domain di Search Console oleh owner/editor project, lalu Audience → Publish app; peringatan Testing = izin kedaluwarsa 7 hari, dan publish dibedakan dari verifikasi brand/scope Google (tidak wajib untuk pemakaian sendiri, app belum terverifikasi dibatasi 100 pengguna).
+
 ## [0.2.32] - 2026-12-20
 
 ### Added

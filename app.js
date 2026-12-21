@@ -23,6 +23,7 @@ const { migrateSecrets } = require('./src/secretBox');
 const { toClientStream } = require('./src/streamKeyMask');
 
 const authRoutes = require('./src/routes/auth');
+const publicPageRoutes = require('./src/routes/publicPages');
 const videoRoutes = require('./src/routes/videos');
 const streamRoutes = require('./src/routes/streams');
 const scheduleRoutes = require('./src/routes/schedules');
@@ -315,6 +316,9 @@ console.log(`AwanStream version: v${app.locals.appVersion}` +
 app.use(injectUser);
 
 app.use('/', authRoutes);
+// Halaman publik tanpa login (/about, /privacy, /terms) untuk
+// Branding OAuth Google; harus terbuka juga sebelum setup pertama.
+app.use('/', publicPageRoutes);
 
 app.get('/', requireAuth, (req, res) => {
   const videoCount   = db.prepare('SELECT COUNT(*) c FROM videos').get().c;
